@@ -590,8 +590,19 @@ it('lets managers update agreed client fee and record payments directly inside O
   mockHubData = buildHubFixture();
   const view = setup(`clientCompany=${SETUP_COMPANY}&clientSection=overview`);
 
-  expect(screen.getByText('Billing & payments')).toBeVisible();
+  expect(screen.getByText(/Billing & invoices \(AED\)/i)).toBeVisible();
   expect(screen.getByText('November retainer')).toBeVisible();
+
+  // Payment collection is strictly disallowed inside Clients
+  expect(
+    screen.queryByRole('button', { name: /\+ Record payment/i }),
+  ).not.toBeInTheDocument();
+  expect(
+    screen.queryByRole('button', { name: /Mark paid/i }),
+  ).not.toBeInTheDocument();
+  expect(
+    screen.queryByRole('button', { name: /Edit date/i }),
+  ).not.toBeInTheDocument();
 
   // Edit agreed fee
   await view.user.click(screen.getByRole('button', { name: 'Edit fee' }));
@@ -610,42 +621,111 @@ it('lets managers update agreed client fee and record payments directly inside O
     notes: 'Billed on the 1st',
   });
 
-  // Record a payment directly inside the client
+  // Create a One-off (Normal) invoice -> routes to Finance -> Invoices via saveInvoice
+  mockMutateBusiness.mockResolvedValueOnce({
+    data: {
+      changeDeliveryFinanceV2: {
+        ok: true,
+        invoiceId: 'inv-new-1',
+        invoiceNumber: 'INV-2026-0099',
+      },
+    },
+  });
   await view.user.click(
-    screen.getByRole('button', { name: '+ Record payment' }),
+    screen.getByRole('button', { name: '+ One-off invoice' }),
   );
-  expect(screen.getByLabelText('Entry amount')).toHaveValue(2500);
-  await view.user.click(screen.getByRole('button', { name: 'Save payment' }));
+  expect(screen.getByLabelText('Invoice amount')).toHaveValue(2500);
+  await view.user.click(screen.getByRole('button', { name: 'Create invoice' }));
   expect(mockMutateBusiness).toHaveBeenCalledWith(
     expect.objectContaining({
       variables: expect.objectContaining({
         input: expect.objectContaining({
-          action: 'save',
-          record: expect.objectContaining({
-            kind: 'FINANCE',
-            companyId: SETUP_COMPANY,
-            projectId: SETUP_PROJECT,
-            category: 'INCOME',
-            currency: 'USD',
-            amount: 250000,
-          }),
+          action: 'saveInvoice',
+          clientName: 'Current client company',
+          companyId: SETUP_COMPANY,
+          projectId: SETUP_PROJECT,
+          currency: 'USD',
+          lineItems: [
+            expect.objectContaining({
+              quantity: '1',
+              unitPriceMicros: '2500000000',
+              discountPercent: '0',
+            }),
+          ],
+          clientRequestId: expect.any(String),
         }),
       }),
     }),
   );
+  expect(screen.getByRole('status')).toHaveTextContent(/INV-2026-0099/);
+
+  // Create a Recurring (Monthly) invoice -> routes to Finance -> Recurring Invoices via saveInvoiceSchedule
+  mockMutateBusiness.mockResolvedValueOnce({
+    data: {
+      changeDeliveryFinanceV2: {
+        ok: true,
+        scheduleId: 'sched-new-1',
+      },
+    },
+  });
+  await view.user.click(
+    screen.getByRole('button', { name: '+ Recurring invoice' }),
+  );
+  await view.user.click(
+    screen.getByRole('button', { name: 'Save recurring invoice' }),
+  );
+  expect(mockMutateBusiness).toHaveBeenLastCalledWith(
+    expect.objectContaining({
+      variables: expect.objectContaining({
+        input: expect.objectContaining({
+          action: 'saveInvoiceSchedule',
+          clientName: 'Current client company',
+          companyId: SETUP_COMPANY,
+          projectId: SETUP_PROJECT,
+          currency: 'USD',
+          billingDayOfMonth: 1,
+          dueDayOfMonth: 17,
+          lineItems: [
+            expect.objectContaining({
+              quantity: '1',
+              unitPriceMicros: '2500000000',
+              discountPercent: '0',
+            }),
+          ],
+          clientRequestId: expect.any(String),
+        }),
+      }),
+    }),
+  );
+  expect(screen.getByRole('status')).toHaveTextContent(/Recurring Invoices/i);
 });
 
-it('displays Projected MRR summary on Clients overview and surfaces inline fee save errors inside Billing card', () => {
+it('displays Projected MRR summary on Clients overview in AED with currency switcher and surfaces inline fee save errors inside Billing card', async () => {
   mockData = { ...clientSetupFixture(), selectedCompany: null };
   mockHubData = buildHubFixture();
 
   const overview = setup('');
-  expect(screen.getByText(/Projected MRR \((Nov|November) 2026\)/i)).toBeVisible();
   expect(
-    screen.getByRole('heading', { name: /Projected MRR · (Nov|November) 2026/i }),
+    screen.getByText(/Projected MRR \((Nov|November) 2026\)/i),
+  ).toBeVisible();
+  expect(
+    screen.getByRole('heading', {
+      name: /Projected MRR · (Nov|November) 2026 \(AED\)/i,
+    }),
   ).toBeVisible();
   expect(screen.getByText(/100% of projected MRR/i)).toBeVisible();
   expect(screen.getByText('MRR paid')).toBeVisible();
+
+  // Switch Clients overview display currency from AED to USD
+  await overview.user.selectOptions(
+    screen.getByLabelText(/Clients display currency/i),
+    'USD',
+  );
+  expect(
+    screen.getByRole('heading', {
+      name: /Projected MRR · (Nov|November) 2026 \(USD\)/i,
+    }),
+  ).toBeVisible();
   overview.unmount();
 
   mockData = clientSetupFixture();
@@ -662,12 +742,12 @@ it('displays Projected MRR summary on Clients overview and surfaces inline fee s
   ).toBe(true);
 });
 
-it('lets managers edit payment dates inline and pick a custom payment date when marking an invoice paid', async () => {
+it('directs open client invoices and recurring schedules to Finance for collection and supports clientInvoiceMode deep links', async () => {
   const fixture = buildHubFixture();
   fixture.clients[0].finance!.entries.push({
     id: 'inv-open-1',
-    revision: 1,
-    title: 'December retainer invoice',
+    revision: 0,
+    title: 'INV-2026-0101 · Current client company',
     category: 'RECEIVABLE',
     status: 'OPEN',
     currency: 'USD',
@@ -677,76 +757,69 @@ it('lets managers edit payment dates inline and pick a custom payment date when 
     dueDate: '2026-12-05',
     projectId: SETUP_PROJECT,
     projectName: 'Acme Retainer',
-    externalReference: 'INV-101',
+    externalReference: 'INV-2026-0101',
     notes: '',
     paymentTarget: null,
     payments: [],
   });
+  fixture.clients[0].finance!.recurringSchedules = [
+    {
+      id: 'sched-1',
+      clientName: 'Current client company',
+      clientEmail: 'billing@acme.com',
+      projectId: SETUP_PROJECT,
+      projectName: 'Acme Retainer',
+      currency: 'USD',
+      totalMicros: '2500000000',
+      billingDayOfMonth: 1,
+      dueDayOfMonth: 17,
+      startMonth: '2026-11',
+      endMonth: null,
+      status: 'ACTIVE',
+      notes: '',
+      lineItemsSummary: 'Monthly Growth Retainer',
+    },
+  ];
   mockHubData = fixture;
 
-  const view = setup(`clientCompany=${SETUP_COMPANY}&clientSection=overview`);
+  const view = setup(
+    `clientCompany=${SETUP_COMPANY}&clientSection=overview&clientInvoiceMode=recurring`,
+  );
 
-  // Edit payment date on existing paid entry
-  await view.user.click(screen.getByRole('button', { name: 'Edit date' }));
-  const dateInput = screen.getByLabelText('Payment date');
-  expect(dateInput).toHaveValue('2026-11-01');
-  await view.user.clear(dateInput);
-  await view.user.type(dateInput, '2026-11-18');
-  await view.user.click(screen.getByRole('button', { name: 'Save date' }));
+  // URL mode auto-opens create invoice form in Recurring mode
+  expect(screen.getByText('Create recurring invoice schedule')).toBeVisible();
+  // User can switch between Recurring and One-off right inside the form
+  await view.user.click(
+    screen.getByRole('button', { name: /One-off \(Normal Invoice\)/i }),
+  );
+  expect(screen.getByText('Create one-off invoice')).toBeVisible();
 
-  expect(mockMutateBusiness).toHaveBeenCalledWith({
-    variables: {
-      input: {
-        action: 'updatePaymentDate',
-        target: 'BUSINESS_RECORD',
-        id: 'fin-1',
-        revision: 1,
-        paymentDate: '2026-11-18',
-      },
-    },
+  // Recurring schedule is listed with Manage in Finance -> link
+  expect(screen.getByText('Monthly Growth Retainer')).toBeVisible();
+  const manageLinks = screen.getAllByRole('link', {
+    name: /Manage in Finance →/i,
   });
-  expect(mockRefetch).toHaveBeenCalled();
-  expect(screen.getByRole('status')).toHaveTextContent(
-    /Updated payment date for "November retainer".*Business → Finance/i,
+  expect(manageLinks[0]).toHaveAttribute(
+    'href',
+    '/delivery?view=finance&financeView=documents&financeDocSection=recurring',
   );
 
-  // Mark open invoice paid with a custom payment date
-  await view.user.click(screen.getByRole('button', { name: 'Mark paid' }));
-  const settleDateInput = screen.getByLabelText('Payment date');
-  await view.user.clear(settleDateInput);
-  await view.user.type(settleDateInput, '2026-11-14');
-  await view.user.type(
-    screen.getByLabelText('Payment proof URL'),
-    'https://receipts.example/acme-dec',
-  );
-  await view.user.click(screen.getByRole('button', { name: 'Confirm paid' }));
-
-  expect(mockMutateBusiness).toHaveBeenLastCalledWith({
-    variables: {
-      input: {
-        action: 'transition',
-        id: 'inv-open-1',
-        revision: 1,
-        status: 'PAID',
-        note: 'Payment confirmed for Current client company',
-        evidence: 'https://receipts.example/acme-dec',
-        paymentDate: '2026-11-14',
-      },
-    },
+  // Open invoice links to Finance for collection — no Mark paid button inside Clients
+  expect(
+    screen.queryByRole('button', { name: /Mark paid/i }),
+  ).not.toBeInTheDocument();
+  const collectLink = screen.getByRole('link', {
+    name: /Collect in Finance →/i,
   });
-
-  // Surface inline period-lock error when editing a payment date fails
-  mockMutateBusiness.mockRejectedValueOnce(
-    new Error('Accounting period through 2026-10-31 is locked.'),
+  expect(collectLink).toHaveAttribute(
+    'href',
+    '/delivery?view=finance&financeView=documents',
   );
-  await view.user.click(screen.getByRole('button', { name: 'Edit date' }));
-  const lockedDateInput = screen.getByLabelText('Payment date');
-  await view.user.clear(lockedDateInput);
-  await view.user.type(lockedDateInput, '2026-10-15');
-  await view.user.click(screen.getByRole('button', { name: 'Save date' }));
 
-  expect(screen.getByRole('alert')).toHaveTextContent(
-    'Accounting period through 2026-10-31 is locked.',
+  // Display currency switcher in Client Billing converts AED header to USD
+  await view.user.selectOptions(
+    screen.getByLabelText(/Client billing display currency/i),
+    'USD',
   );
+  expect(screen.getByText(/Billing & invoices \(USD\)/i)).toBeVisible();
 });
-

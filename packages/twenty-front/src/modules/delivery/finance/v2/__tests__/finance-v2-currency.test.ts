@@ -23,6 +23,7 @@ import {
   roundMicrosToCents,
   sanitizeExternalUrl,
   shiftYearMonth,
+  sumAmountsToDisplayMicros,
 } from '@/delivery/finance/v2/finance-v2-currency';
 
 const RATES = {
@@ -275,5 +276,40 @@ describe('finance-v2-currency helpers', () => {
     expect(
       computeDefaultRecurringExpenseDate('bad-month', 5, '2026-11-26', null),
     ).toBe('2026-11-26');
+  });
+
+  it('M11 H6: preserves sub-cent precision in sumAmountsToDisplayMicros for native currencies and rounds converted non-AED display totals cleanly', () => {
+    // Native USD micro-costs ($0.0020 + $0.0020 = $0.0040) must NOT collapse to $0.00
+    expect(
+      sumAmountsToDisplayMicros(
+        [
+          { amountMicros: '2000', currency: 'USD' },
+          { amountMicros: '2000', currency: 'USD' },
+        ],
+        'USD',
+        RATES,
+      ),
+    ).toBe('4000');
+
+    // Converting USD + AED into AED preserves exact micros
+    expect(
+      sumAmountsToDisplayMicros(
+        [
+          { amountMicros: '1000000000', currency: 'USD' },
+          { amountMicros: '1000000000', currency: 'AED' },
+        ],
+        'AED',
+        RATES,
+      ),
+    ).toBe('4672500000');
+
+    // Converting AED into USD rounds cleanly to cents
+    expect(
+      sumAmountsToDisplayMicros(
+        [{ amountMicros: '100000000', currency: 'AED' }],
+        'USD',
+        RATES,
+      ),
+    ).toBe('27230000');
   });
 });

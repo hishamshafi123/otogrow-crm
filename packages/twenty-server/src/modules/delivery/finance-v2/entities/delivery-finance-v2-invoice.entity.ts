@@ -35,6 +35,7 @@ export class DeliveryFinanceV2InvoiceEntity extends WorkspaceRelatedEntity {
   @Column({ type: 'text' }) clientName: string;
   @Column({ type: 'text', default: '' }) clientEmail: string;
   @Column({ type: 'text', default: '' }) clientAddress: string;
+  @Column({ type: 'uuid', nullable: true }) companyId: string | null;
   @Column({ type: 'uuid', nullable: true }) projectId: string | null;
   @Column({ type: 'text', default: 'USD' }) currency: FinanceV2Currency;
   @Column({ type: 'date' }) issueDate: string;

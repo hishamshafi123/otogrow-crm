@@ -52,11 +52,13 @@ export const clientWorkspaceDestination = ({
   projectId,
   section = 'profile',
   search = '',
+  financeCurrency,
 }: {
   companyId?: string | null;
   projectId?: string | null;
   section?: ClientSection;
   search?: string;
+  financeCurrency?: string | null;
 }) => {
   const next = new URLSearchParams({
     view: 'clients',
@@ -66,5 +68,8 @@ export const clientWorkspaceDestination = ({
   if (companyId && projectId) next.set('clientProject', projectId);
   if (section !== 'profile') next.set('clientSection', section);
   if (search) next.set('clientSearch', search);
+  if (financeCurrency && financeCurrency !== 'AED') {
+    next.set('financeCurrency', financeCurrency);
+  }
   return `/delivery?${next}`;
 };

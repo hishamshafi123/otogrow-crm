@@ -50,6 +50,18 @@ import {
   StyledDeliveryStack,
 } from '@/delivery/deliveryStyles';
 import { formatFinanceAmountMicros } from '@/delivery/finance/finance-money';
+import {
+  FINANCE_V2_FALLBACK_FX_RATES,
+  buildExchangeRateNote,
+  convertAedMicrosToDisplay,
+  convertAmountToDisplayMicros,
+  isFinanceV2Currency,
+  sumMinorTotalsToDisplayMicros,
+} from '@/delivery/finance/v2/finance-v2-currency';
+import {
+  FINANCE_V2_CURRENCIES,
+  type FinanceV2Currency,
+} from '@/delivery/finance/v2/finance-v2.types';
 
 type PortfolioFilter =
   | 'all'
@@ -60,6 +72,9 @@ type PortfolioFilter =
 
 type ClientOverviewGridProps = {
   hub: ClientHubSnapshot;
+  displayCurrency?: FinanceV2Currency;
+  exchangeRates?: Record<string, string>;
+  onChangeDisplayCurrency?: (currency: FinanceV2Currency) => void;
   updatingRoster: boolean;
   onOpenPicker: () => void;
   onRemoveClients: (
@@ -73,6 +88,9 @@ type ClientOverviewGridProps = {
 
 export const ClientOverviewGrid = ({
   hub,
+  displayCurrency = 'AED',
+  exchangeRates = FINANCE_V2_FALLBACK_FX_RATES,
+  onChangeDisplayCurrency,
   updatingRoster,
   onOpenPicker,
   onRemoveClients,
@@ -117,8 +135,41 @@ export const ClientOverviewGrid = ({
   }, [filter, hub.clients, queryText]);
 
   const { summary } = hub;
+  const effectiveRates = summary.projectedMrr?.exchangeRates ?? exchangeRates;
+  const formatDisplayFromAed = (aedMicros: string | bigint) =>
+    formatFinanceAmountMicros(
+      convertAedMicrosToDisplay(aedMicros, displayCurrency, effectiveRates),
+      displayCurrency,
+    );
   const openReceivablesText = formatCurrencyTotals(
     summary.totalOpenReceivablesByCurrency,
+  );
+  const openReceivablesDisplayMicros = sumMinorTotalsToDisplayMicros(
+    summary.totalOpenReceivablesByCurrency,
+    displayCurrency,
+    effectiveRates,
+  );
+  const openReceivablesDisplayText =
+    summary.totalOpenReceivablesByCurrency.length > 0
+      ? formatFinanceAmountMicros(openReceivablesDisplayMicros, displayCurrency)
+      : '';
+  const openReceivablesHasOtherCurrency =
+    summary.totalOpenReceivablesByCurrency.some(
+      (entry) => entry.currency !== displayCurrency,
+    );
+  const financeOverviewDestination =
+    displayCurrency === 'AED'
+      ? '/delivery?view=finance'
+      : `/delivery?view=finance&financeCurrency=${displayCurrency}`;
+  const fxNote = buildExchangeRateNote(
+    [
+      ...(summary.projectedMrr?.byCurrency.map((item) => item.currency) ?? []),
+      ...summary.totalOpenReceivablesByCurrency
+        .map((item) => item.currency)
+        .filter((code): code is FinanceV2Currency => isFinanceV2Currency(code)),
+    ],
+    displayCurrency,
+    effectiveRates,
   );
 
   const selectedSet = useMemo(
@@ -182,6 +233,40 @@ export const ClientOverviewGrid = ({
 
   return (
     <StyledDeliveryStack>
+      {summary.canReadFinance && onChangeDisplayCurrency && (
+        <StyledDeliveryRow style={{ justifyContent: 'space-between' }}>
+          <small>
+            {displayCurrency === 'AED' ? (
+              <Trans>
+                All client billing totals roll up automatically into AED.
+              </Trans>
+            ) : (
+              t`Showing client totals in ${displayCurrency}${fxNote ? ` (${fxNote})` : ''}.`
+            )}
+          </small>
+          <label
+            style={{ display: 'inline-flex', alignItems: 'center', gap: '8px' }}
+          >
+            <span>
+              <Trans>Display currency</Trans>
+            </span>
+            <select
+              aria-label={t`Clients display currency`}
+              value={displayCurrency}
+              onChange={(event) =>
+                onChangeDisplayCurrency(event.target.value as FinanceV2Currency)
+              }
+            >
+              {FINANCE_V2_CURRENCIES.map((code) => (
+                <option key={code} value={code}>
+                  {code}
+                </option>
+              ))}
+            </select>
+          </label>
+        </StyledDeliveryRow>
+      )}
+
       <StyledClientKpiGrid aria-label={t`Client portfolio summary`}>
         <StyledClientKpiCard>
           <span>
@@ -243,25 +328,24 @@ export const ClientOverviewGrid = ({
                 {t`Projected MRR (${formatYearMonthLabel(summary.projectedMrr.month)})`}
               </span>
               <strong>
-                {formatFinanceAmountMicros(
+                {formatDisplayFromAed(
                   summary.projectedMrr.projectedMrrAedMicros,
-                  summary.projectedMrr.baseCurrency,
                 )}
               </strong>
               <small>
-                {t`${summary.projectedMrr.collectionPercent}% collected · ${formatFinanceAmountMicros(summary.projectedMrr.remainingAedMicros, summary.projectedMrr.baseCurrency)} remaining`}
+                {t`${summary.projectedMrr.collectionPercent}% collected · ${formatDisplayFromAed(summary.projectedMrr.remainingAedMicros)} remaining`}
               </small>
             </StyledClientKpiCard>
           )}
 
-        {summary.canReadFinance && openReceivablesText && (
+        {summary.canReadFinance && openReceivablesDisplayText && (
           <StyledClientKpiCard>
-            <span>
-              <Trans>Open invoices</Trans>
-            </span>
-            <strong>{openReceivablesText}</strong>
+            <span>{t`Open invoices (${displayCurrency})`}</span>
+            <strong>{openReceivablesDisplayText}</strong>
             <small>
-              <Trans>Unpaid client receivables</Trans>
+              {openReceivablesHasOtherCurrency
+                ? openReceivablesText
+                : t`Unpaid client receivables`}
             </small>
           </StyledClientKpiCard>
         )}
@@ -277,7 +361,7 @@ export const ClientOverviewGrid = ({
             <StyledMrrSummaryTop>
               <div>
                 <h3>
-                  {t`Projected MRR · ${formatYearMonthLabel(summary.projectedMrr.month)}`}
+                  {t`Projected MRR · ${formatYearMonthLabel(summary.projectedMrr.month)} (${displayCurrency})`}
                 </h3>
                 <small>
                   {summary.projectedMrr.mrrClientCount > 0
@@ -285,7 +369,7 @@ export const ClientOverviewGrid = ({
                     : t`No recurring retainers yet — one-time engagements tracked below`}
                 </small>
               </div>
-              <Link to="/delivery?view=finance">
+              <Link to={financeOverviewDestination}>
                 <Trans>Finance overview →</Trans>
               </Link>
             </StyledMrrSummaryTop>
@@ -298,9 +382,8 @@ export const ClientOverviewGrid = ({
                       <Trans>Projected MRR</Trans>
                     </span>
                     <strong>
-                      {formatFinanceAmountMicros(
+                      {formatDisplayFromAed(
                         summary.projectedMrr.projectedMrrAedMicros,
-                        summary.projectedMrr.baseCurrency,
                       )}
                     </strong>
                     <small>
@@ -317,9 +400,8 @@ export const ClientOverviewGrid = ({
                       <Trans>Collected this month</Trans>
                     </span>
                     <strong>
-                      {formatFinanceAmountMicros(
+                      {formatDisplayFromAed(
                         summary.projectedMrr.collectedTowardMrrAedMicros,
-                        summary.projectedMrr.baseCurrency,
                       )}
                     </strong>
                     <small>
@@ -331,9 +413,8 @@ export const ClientOverviewGrid = ({
                       <Trans>Remaining to collect</Trans>
                     </span>
                     <strong>
-                      {formatFinanceAmountMicros(
+                      {formatDisplayFromAed(
                         summary.projectedMrr.remainingAedMicros,
-                        summary.projectedMrr.baseCurrency,
                       )}
                     </strong>
                     <small>
@@ -350,9 +431,8 @@ export const ClientOverviewGrid = ({
                         <Trans>One-time fees (excl. MRR)</Trans>
                       </span>
                       <strong>
-                        {formatFinanceAmountMicros(
+                        {formatDisplayFromAed(
                           summary.projectedMrr.oneTime.totalAedMicros,
-                          summary.projectedMrr.baseCurrency,
                         )}
                       </strong>
                       <small>
@@ -393,7 +473,7 @@ export const ClientOverviewGrid = ({
               summary.projectedMrr.oneTime.clientCount > 0 && (
                 <StyledClientTagRow>
                   <StyledClientTag>
-                    {t`One-time engagements (excluded from MRR): ${formatFinanceAmountMicros(summary.projectedMrr.oneTime.totalAedMicros, summary.projectedMrr.baseCurrency)} (${summary.projectedMrr.oneTime.byCurrency.map((item) => formatMoneyMinor(item.amountMinor, item.currency)).join(' · ')})`}
+                    {t`One-time engagements (excluded from MRR): ${formatDisplayFromAed(summary.projectedMrr.oneTime.totalAedMicros)} (${summary.projectedMrr.oneTime.byCurrency.map((item) => formatMoneyMinor(item.amountMinor, item.currency)).join(' · ')})`}
                   </StyledClientTag>
                 </StyledClientTagRow>
               )}
@@ -546,6 +626,27 @@ export const ClientOverviewGrid = ({
                   client.finance.fee.currency,
                 )}${formatFeeCadenceShort(client.finance.fee.cadence)}`
               : null;
+            const feeDisplayText =
+              client.finance?.fee &&
+              client.finance.fee.currency !== displayCurrency
+                ? `${formatFinanceAmountMicros(
+                    convertAmountToDisplayMicros(
+                      BigInt(Math.round(client.finance.fee.amount)) * 10_000n,
+                      isFinanceV2Currency(client.finance.fee.currency)
+                        ? client.finance.fee.currency
+                        : 'AED',
+                      displayCurrency,
+                      effectiveRates,
+                    ),
+                    displayCurrency,
+                  )}${formatFeeCadenceShort(client.finance.fee.cadence)}`
+                : feeText;
+            const clientOverviewLink = clientWorkspaceDestination({
+              companyId: client.id,
+              section: 'overview',
+              financeCurrency:
+                displayCurrency === 'AED' ? null : displayCurrency,
+            });
 
             return (
               <StyledClientCard
@@ -578,14 +679,7 @@ export const ClientOverviewGrid = ({
                         {cleanupMode ? (
                           client.name
                         ) : (
-                          <Link
-                            to={clientWorkspaceDestination({
-                              companyId: client.id,
-                              section: 'overview',
-                            })}
-                          >
-                            {client.name}
-                          </Link>
+                          <Link to={clientOverviewLink}>{client.name}</Link>
                         )}
                       </h3>
                       <small>
@@ -627,13 +721,15 @@ export const ClientOverviewGrid = ({
                   </div>
                   <div>
                     <span>
-                      {feeText ? (
+                      {feeDisplayText ? (
                         <Trans>Agreed fee</Trans>
                       ) : (
                         <Trans>Projects</Trans>
                       )}
                     </span>
-                    <strong>{feeText ?? client.projects.length}</strong>
+                    <strong title={feeText ?? undefined}>
+                      {feeDisplayText ?? client.projects.length}
+                    </strong>
                   </div>
                 </StyledClientMetricStrip>
 
@@ -692,8 +788,8 @@ export const ClientOverviewGrid = ({
                   />
                 )}
 
-                {((cleanupMode || !onUpdateClientTags) &&
-                (client.tags?.length ?? 0) > 0 ||
+                {(((cleanupMode || !onUpdateClientTags) &&
+                  (client.tags?.length ?? 0) > 0) ||
                   client.services.length > 0 ||
                   client.tasksSummary.blockedCount > 0 ||
                   client.portal.pendingSubmissionsCount > 0 ||
@@ -770,12 +866,7 @@ export const ClientOverviewGrid = ({
 
                 {!cleanupMode && (
                   <StyledClientCardFooter>
-                    <Link
-                      to={clientWorkspaceDestination({
-                        companyId: client.id,
-                        section: 'overview',
-                      })}
-                    >
+                    <Link to={clientOverviewLink}>
                       <Trans>Open client →</Trans>
                     </Link>
                     <StyledClientSubtleButton

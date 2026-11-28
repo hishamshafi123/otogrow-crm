@@ -7,6 +7,8 @@ import {
   parseFinanceAmountMicros,
 } from '@/delivery/finance/finance-money';
 import {
+  buildExchangeRateNote,
+  convertAedMicrosToDisplay,
   createFinanceV2RequestId,
   isFinanceV2AmountMicrosWithinLimit,
   isValidPositiveFxRate,
@@ -35,6 +37,8 @@ import {
 type FinanceV2LiabilitiesTabProps = {
   data: FinanceV2Snapshot;
   busy: boolean;
+  displayCurrency?: FinanceV2Currency;
+  onChangeDisplayCurrency?: (currency: FinanceV2Currency) => void;
   onRunCommand: FinanceV2CommandRunner;
 };
 
@@ -51,9 +55,22 @@ const parseMoney = (raw: string): string | null =>
 export const FinanceV2LiabilitiesTab = ({
   data,
   busy,
+  displayCurrency = 'AED',
+  onChangeDisplayCurrency,
   onRunCommand,
 }: FinanceV2LiabilitiesTabProps) => {
   const { t } = useLingui();
+  const exchangeRates = data.profile.exchangeRates;
+  const formatDisplayFromAed = (aedMicros: string | bigint) =>
+    formatFinanceAmountMicros(
+      convertAedMicrosToDisplay(aedMicros, displayCurrency, exchangeRates),
+      displayCurrency,
+    );
+  const fxNote = buildExchangeRateNote(
+    displayCurrency === 'AED' ? [] : [displayCurrency],
+    displayCurrency,
+    exchangeRates,
+  );
   const [newPersonName, setNewPersonName] = useState('');
   const [newPersonEmail, setNewPersonEmail] = useState('');
   const [formError, setFormError] = useState('');
@@ -172,20 +189,44 @@ export const FinanceV2LiabilitiesTab = ({
       <StyledFinanceV2Panel>
         <StyledFinanceV2HeaderRow>
           <div>
-            <h2>
-              <Trans>Liabilities — Money Owed to People</Trans>
-            </h2>
+            <h2>{t`Liabilities — Money Owed to People (${displayCurrency})`}</h2>
             <small>
-              <Trans>
-                Tracks cash borrowed from founders/people AND any expense or
-                asset paid personally by them. Repayments reduce cash and
-                liabilities without distorting your Profit &amp; Loss.
-              </Trans>
+              {displayCurrency === 'AED' ? (
+                <Trans>
+                  Tracks cash borrowed from founders/people AND any expense or
+                  asset paid personally by them. Totals automatically roll up
+                  into AED.
+                </Trans>
+              ) : (
+                t`Canonical liability balances are tracked in AED, displayed in ${displayCurrency} via workspace FX (${fxNote}).`
+              )}
             </small>
           </div>
-          <strong>
-            {t`Total Owed: ${formatFinanceAmountMicros(data.balanceSheet.totalLiabilitiesAedMicros, 'AED')}`}
-          </strong>
+          <StyledFinanceV2ActionGroup>
+            {onChangeDisplayCurrency && (
+              <label>
+                <Trans>Display currency</Trans>
+                <select
+                  aria-label={t`Liabilities display currency`}
+                  value={displayCurrency}
+                  onChange={(event) =>
+                    onChangeDisplayCurrency(
+                      event.target.value as FinanceV2Currency,
+                    )
+                  }
+                >
+                  {FINANCE_V2_CURRENCIES.map((code) => (
+                    <option key={code} value={code}>
+                      {code}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+            <strong>
+              {t`Total Owed: ${formatDisplayFromAed(data.balanceSheet.totalLiabilitiesAedMicros)}`}
+            </strong>
+          </StyledFinanceV2ActionGroup>
         </StyledFinanceV2HeaderRow>
 
         {formError && !cardPanel && (
@@ -263,10 +304,7 @@ export const FinanceV2LiabilitiesTab = ({
               <StyledFinanceV2StatCard key={person.id}>
                 <small>{t`Owed to ${displayName}`}</small>
                 <strong>
-                  {formatFinanceAmountMicros(
-                    bal?.balanceOwedAedMicros ?? '0',
-                    'AED',
-                  )}
+                  {formatDisplayFromAed(bal?.balanceOwedAedMicros ?? '0')}
                 </strong>
                 {person.personEmail && (
                   <div>
@@ -274,7 +312,7 @@ export const FinanceV2LiabilitiesTab = ({
                   </div>
                 )}
                 <p>
-                  {t`Borrowed: ${formatFinanceAmountMicros(bal?.totalBorrowedAedMicros ?? '0', 'AED')} · Repaid: ${formatFinanceAmountMicros(bal?.totalRepaidAedMicros ?? '0', 'AED')}`}
+                  {t`Borrowed: ${formatDisplayFromAed(bal?.totalBorrowedAedMicros ?? '0')} · Repaid: ${formatDisplayFromAed(bal?.totalRepaidAedMicros ?? '0')}`}
                 </p>
                 {bal && bal.byCurrency.length > 0 && (
                   <p>
@@ -650,43 +688,54 @@ export const FinanceV2LiabilitiesTab = ({
                               <th data-numeric="true">
                                 <Trans>Amount</Trans>
                               </th>
+                              <th data-numeric="true">{displayCurrency}</th>
                             </tr>
                           </thead>
                           <tbody>
-                            {personJournals.slice(0, 20).map((entry) => (
-                              <tr key={entry.id}>
-                                <td>{entry.entryDate}</td>
-                                <td>
-                                  <strong>{entry.title}</strong>
-                                  {entry.notes && (
-                                    <div>
-                                      <small>{entry.notes}</small>
-                                    </div>
-                                  )}
-                                </td>
-                                <td>
-                                  <StyledFinanceV2Pill
-                                    data-tone={
-                                      entry.status === 'VOID'
-                                        ? 'neutral'
-                                        : entry.entryType === 'LOAN_REPAYMENT'
-                                          ? 'success'
-                                          : 'info'
-                                    }
-                                  >
-                                    {entry.status === 'VOID'
-                                      ? t`VOID`
-                                      : entry.entryType.replaceAll('_', ' ')}
-                                  </StyledFinanceV2Pill>
-                                </td>
-                                <td data-numeric="true">
-                                  {formatFinanceAmountMicros(
-                                    entry.amountMicros,
-                                    entry.currency,
-                                  )}
-                                </td>
-                              </tr>
-                            ))}
+                            {personJournals.slice(0, 20).map((entry) => {
+                              const isNegative =
+                                BigInt(entry.amountMicros) < 0n;
+                              const signedAed = isNegative
+                                ? (-BigInt(entry.aedAmountMicros)).toString()
+                                : entry.aedAmountMicros;
+                              return (
+                                <tr key={entry.id}>
+                                  <td>{entry.entryDate}</td>
+                                  <td>
+                                    <strong>{entry.title}</strong>
+                                    {entry.notes && (
+                                      <div>
+                                        <small>{entry.notes}</small>
+                                      </div>
+                                    )}
+                                  </td>
+                                  <td>
+                                    <StyledFinanceV2Pill
+                                      data-tone={
+                                        entry.status === 'VOID'
+                                          ? 'neutral'
+                                          : entry.entryType === 'LOAN_REPAYMENT'
+                                            ? 'success'
+                                            : 'info'
+                                      }
+                                    >
+                                      {entry.status === 'VOID'
+                                        ? t`VOID`
+                                        : entry.entryType.replaceAll('_', ' ')}
+                                    </StyledFinanceV2Pill>
+                                  </td>
+                                  <td data-numeric="true">
+                                    {formatFinanceAmountMicros(
+                                      entry.amountMicros,
+                                      entry.currency,
+                                    )}
+                                  </td>
+                                  <td data-numeric="true">
+                                    {formatDisplayFromAed(signedAed)}
+                                  </td>
+                                </tr>
+                              );
+                            })}
                           </tbody>
                         </StyledFinanceV2Table>
                       </StyledFinanceV2TableWrap>

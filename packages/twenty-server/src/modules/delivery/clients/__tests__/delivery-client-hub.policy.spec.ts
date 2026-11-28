@@ -725,4 +725,237 @@ describe('delivery-client-hub.policy', () => {
       },
     ]);
   });
+
+  it('matches Finance V2 recurring invoice schedules by project or unique company name and orders active first', () => {
+    const companyA = randomUUID();
+    const companyB = randomUUID();
+    const projectA = randomUUID();
+    const activeScheduleId = randomUUID();
+    const pausedScheduleId = randomUUID();
+    const nameMatchedScheduleId = randomUUID();
+
+    const snapshot = buildClientHubSnapshot({
+      companies: [
+        {
+          id: companyA,
+          name: 'Apex Studio',
+          domainName: 'apex.ae',
+          updatedAt: '2026-11-26T00:00:00.000Z',
+          sourceToken: 'a'.repeat(64),
+        },
+        {
+          id: companyB,
+          name: 'Nova Retail',
+          domainName: 'nova.ae',
+          updatedAt: '2026-11-26T00:00:00.000Z',
+          sourceToken: 'b'.repeat(64),
+        },
+      ],
+      roster: { includedIds: [companyA, companyB], excludedIds: [] },
+      projects: [
+        {
+          id: projectA,
+          name: 'Apex Social',
+          companyId: companyA,
+          memberIds: [],
+        },
+      ],
+      tasks: [],
+      engagements: [],
+      links: [],
+      shares: [],
+      businessRecords: [],
+      financeV2InvoiceSchedules: [
+        {
+          id: pausedScheduleId,
+          clientName: 'Apex Studio',
+          clientEmail: '',
+          projectId: projectA,
+          currency: 'AED',
+          totalMicros: '4000000000',
+          billingDayOfMonth: 5,
+          dueDayOfMonth: 15,
+          startMonth: '2026-12',
+          endMonth: null,
+          status: 'PAUSED',
+          notes: '',
+          lineItemsSummary: 'Paused Add-on',
+        },
+        {
+          id: activeScheduleId,
+          clientName: 'Apex Studio',
+          clientEmail: 'ap@apex.ae',
+          projectId: projectA,
+          currency: 'USD',
+          totalMicros: '2000000000',
+          billingDayOfMonth: 1,
+          dueDayOfMonth: 17,
+          startMonth: '2026-11',
+          endMonth: null,
+          status: 'ACTIVE',
+          notes: '',
+          lineItemsSummary: 'Monthly Retainer',
+        },
+        {
+          id: nameMatchedScheduleId,
+          clientName: 'nova retail',
+          clientEmail: '',
+          projectId: null,
+          currency: 'AED',
+          totalMicros: '6500000000',
+          billingDayOfMonth: 1,
+          dueDayOfMonth: 10,
+          startMonth: '2026-11',
+          endMonth: null,
+          status: 'ACTIVE',
+          notes: '',
+          lineItemsSummary: 'SEO Retainer',
+        },
+      ],
+      memberNamesById: new Map(),
+      canReadFinance: true,
+      canManageFinance: true,
+    });
+
+    const apex = snapshot.clients.find((client) => client.id === companyA);
+    const nova = snapshot.clients.find((client) => client.id === companyB);
+
+    expect(
+      apex?.finance?.recurringSchedules.map((schedule) => schedule.id),
+    ).toEqual([activeScheduleId, pausedScheduleId]);
+    expect(nova?.finance?.recurringSchedules).toEqual([
+      expect.objectContaining({
+        id: nameMatchedScheduleId,
+        projectId: null,
+        projectName: null,
+        lineItemsSummary: 'SEO Retainer',
+      }),
+    ]);
+
+    const restricted = buildClientHubSnapshot({
+      companies: [
+        {
+          id: companyA,
+          name: 'Apex Studio',
+          domainName: 'apex.ae',
+          updatedAt: '2026-11-26T00:00:00.000Z',
+          sourceToken: 'a'.repeat(64),
+        },
+      ],
+      roster: { includedIds: [companyA], excludedIds: [] },
+      projects: [],
+      tasks: [],
+      engagements: [],
+      links: [],
+      shares: [],
+      businessRecords: [],
+      financeV2InvoiceSchedules: [
+        {
+          id: activeScheduleId,
+          clientName: 'Apex Studio',
+          clientEmail: '',
+          projectId: null,
+          currency: 'USD',
+          totalMicros: '2000000000',
+          billingDayOfMonth: 1,
+          dueDayOfMonth: 17,
+          startMonth: '2026-11',
+          endMonth: null,
+          status: 'ACTIVE',
+          notes: '',
+          lineItemsSummary: 'Monthly Retainer',
+        },
+      ],
+      memberNamesById: new Map(),
+      canReadFinance: false,
+      canManageFinance: false,
+    });
+    expect(restricted.clients[0]?.finance).toBeNull();
+  });
+
+  it('matches invoices and recurring schedules via explicit companyId even for duplicate client names and ignores READY drafts for overdue counts', () => {
+    const company1 = randomUUID();
+    const company2 = randomUUID();
+    const invoiceId = randomUUID();
+    const scheduleId = randomUUID();
+
+    const snapshot = buildClientHubSnapshot({
+      companies: [
+        {
+          id: company1,
+          name: 'Acme Holdings',
+          domainName: 'acme-ae.example',
+          updatedAt: '2026-11-26T00:00:00.000Z',
+          sourceToken: 'a'.repeat(64),
+        },
+        {
+          id: company2,
+          name: 'Acme Holdings',
+          domainName: 'acme-us.example',
+          updatedAt: '2026-11-26T00:00:00.000Z',
+          sourceToken: 'b'.repeat(64),
+        },
+      ],
+      roster: { includedIds: [company1, company2], excludedIds: [] },
+      projects: [],
+      tasks: [],
+      engagements: [],
+      links: [],
+      shares: [],
+      businessRecords: [],
+      financeV2Invoices: [
+        {
+          id: invoiceId,
+          invoiceNumber: 'INV-2026-0055',
+          clientName: 'Acme Holdings',
+          companyId: company2,
+          projectId: null,
+          currency: 'USD',
+          issueDate: '2026-10-01',
+          dueDate: '2026-10-15',
+          totalMicros: '1500000000',
+          paidMicros: '0',
+          status: 'READY',
+          notes: '',
+          lineItemsSummary: 'Brand Strategy Sprint',
+        },
+      ],
+      financeV2InvoiceSchedules: [
+        {
+          id: scheduleId,
+          clientName: 'Acme Holdings',
+          clientEmail: '',
+          companyId: company2,
+          projectId: null,
+          currency: 'AED',
+          totalMicros: '8000000000',
+          billingDayOfMonth: 1,
+          dueDayOfMonth: 17,
+          startMonth: '2026-11',
+          endMonth: null,
+          status: 'ACTIVE',
+          notes: '',
+          lineItemsSummary: 'Monthly Retainer',
+        },
+      ],
+      memberNamesById: new Map(),
+      canReadFinance: true,
+      canManageFinance: true,
+      now: new Date('2026-11-28T01:00:00Z'),
+      timeZone: 'Asia/Dubai',
+    });
+
+    const first = snapshot.clients.find((client) => client.id === company1);
+    const second = snapshot.clients.find((client) => client.id === company2);
+    expect(first?.finance?.entries).toHaveLength(0);
+    expect(first?.finance?.recurringSchedules).toHaveLength(0);
+    expect(second?.finance?.entries).toHaveLength(1);
+    expect(second?.finance?.entries[0]?.title).toBe(
+      'INV-2026-0055 · Brand Strategy Sprint',
+    );
+    // READY draft invoice is NOT counted overdue
+    expect(second?.finance?.overdueReceivablesCount).toBe(0);
+    expect(second?.finance?.recurringSchedules).toHaveLength(1);
+    expect(snapshot.today).toBe('2026-11-28');
+  });
 });

@@ -23,6 +23,7 @@ import {
   StyledFinanceV2Panel,
 } from '@/delivery/finance/v2/finance-v2.styles';
 import {
+  getMonthRange,
   isFinanceV2Currency,
   isValidIsoDate,
   isValidYearMonth,
@@ -60,17 +61,6 @@ const LEGACY_FINANCE_VIEW_ALIASES: Record<string, FinanceV2TabId> = {
   exports: 'setup',
 };
 
-const monthBounds = (
-  yearMonth: string,
-): { fromDate: string; toDate: string } => {
-  const [year, month] = yearMonth.split('-').map(Number);
-  const lastDay = new Date(Date.UTC(year, month, 0)).getUTCDate();
-  return {
-    fromDate: `${yearMonth}-01`,
-    toDate: `${yearMonth}-${String(lastDay).padStart(2, '0')}`,
-  };
-};
-
 export const DeliveryFinanceV2Workspace = ({
   onChanged,
 }: DeliveryFinanceV2WorkspaceProps) => {
@@ -91,7 +81,7 @@ export const DeliveryFinanceV2Workspace = ({
   const legacyMonthParam = params.get('financeMonth');
   const legacyMonthRange =
     legacyMonthParam && isValidYearMonth(legacyMonthParam)
-      ? monthBounds(legacyMonthParam)
+      ? getMonthRange(legacyMonthParam)
       : null;
 
   const fromDate =
@@ -104,6 +94,11 @@ export const DeliveryFinanceV2Workspace = ({
     params.get('financePayrollMonth') ??
     (legacyMonthRange ? legacyMonthParam! : undefined);
   const requestedCurrency = params.get('financeCurrency');
+  const requestedDocSection = params.get('financeDocSection');
+  const activeDocSection: 'invoices' | 'recurring' | 'quotes' =
+    requestedDocSection === 'recurring' || requestedDocSection === 'quotes'
+      ? requestedDocSection
+      : 'invoices';
 
   const query = useQuery<{ deliveryFinanceV2: FinanceV2Snapshot }>(
     GET_DELIVERY_FINANCE_V2,
@@ -153,6 +148,15 @@ export const DeliveryFinanceV2Workspace = ({
     setParams(next);
   };
 
+  const setActiveDocSection = (
+    nextSection: 'invoices' | 'recurring' | 'quotes',
+  ) => {
+    const next = new URLSearchParams(params);
+    if (nextSection === 'invoices') next.delete('financeDocSection');
+    else next.set('financeDocSection', nextSection);
+    setParams(next);
+  };
+
   const tabOptions: { value: FinanceV2TabId; label: string }[] = [
     { value: 'dashboard', label: t`Dashboard (P&L & Balance Sheet)` },
     { value: 'documents', label: t`Quotes & Invoices` },
@@ -170,6 +174,7 @@ export const DeliveryFinanceV2Workspace = ({
     if (nextTab === 'dashboard') next.delete('financeView');
     else next.set('financeView', nextTab);
     if (nextTab !== 'expenses') next.delete('financeCategory');
+    if (nextTab !== 'documents') next.delete('financeDocSection');
     return `/delivery?${next.toString()}`;
   };
 
@@ -202,6 +207,10 @@ export const DeliveryFinanceV2Workspace = ({
         return isEdit
           ? t`Invoice updated and PDF refreshed.`
           : t`Invoice created and PDF saved. Revenue counts once payment is recorded.`;
+      case 'saveInvoiceSchedule':
+        return isEdit
+          ? t`Recurring invoice schedule updated.`
+          : t`Recurring invoice schedule created — appears in Recurring Invoices.`;
       case 'recordInvoicePayment':
         return t`Payment recorded — Company Cash and P&L Revenue updated.`;
       case 'saveCompanyProfile':
@@ -417,6 +426,10 @@ export const DeliveryFinanceV2Workspace = ({
         <FinanceV2QuotesInvoicesTab
           data={data}
           busy={busy}
+          displayCurrency={displayCurrency}
+          onChangeDisplayCurrency={setDisplayCurrency}
+          activeSection={activeDocSection}
+          onChangeSection={setActiveDocSection}
           onRunCommand={runCommand}
         />
       )}
@@ -425,6 +438,8 @@ export const DeliveryFinanceV2Workspace = ({
         <FinanceV2ExpensesTab
           data={data}
           busy={busy}
+          displayCurrency={displayCurrency}
+          onChangeDisplayCurrency={setDisplayCurrency}
           selectedCategory={params.get('financeCategory')}
           onClearCategory={() => {
             const next = new URLSearchParams(params);
@@ -463,12 +478,20 @@ export const DeliveryFinanceV2Workspace = ({
         <FinanceV2LiabilitiesTab
           data={data}
           busy={busy}
+          displayCurrency={displayCurrency}
+          onChangeDisplayCurrency={setDisplayCurrency}
           onRunCommand={runCommand}
         />
       )}
 
       {data && activeTab === 'setup' && (
-        <FinanceV2SetupTab data={data} busy={busy} onRunCommand={runCommand} />
+        <FinanceV2SetupTab
+          data={data}
+          busy={busy}
+          displayCurrency={displayCurrency}
+          onChangeDisplayCurrency={setDisplayCurrency}
+          onRunCommand={runCommand}
+        />
       )}
     </StyledFinanceWorkspace>
   );

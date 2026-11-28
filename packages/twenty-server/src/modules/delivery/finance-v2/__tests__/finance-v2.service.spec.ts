@@ -4380,5 +4380,147 @@ describe('DeliveryFinanceV2Service End-to-End Accounting, Payroll, Quotes & Auto
       }),
     ).rejects.toThrow(/locked/i);
   });
-});
 
+  it('M11: deduplicates saveInvoice and saveInvoiceSchedule retries via clientRequestId without burning invoice numbers', async () => {
+    const nowUtc = new Date('2026-11-24T10:00:00Z');
+    const { service } = setup();
+
+    const firstInv = await service.command(
+      workspace,
+      adminMemberId,
+      userWorkspaceId,
+      {
+        action: 'saveInvoice',
+        clientName: 'Belfort Studio',
+        currency: 'USD',
+        issueDate: '2026-11-24',
+        dueDate: '2026-12-08',
+        lineItems: [
+          {
+            label: 'Launch Campaign',
+            quantity: '1',
+            unitPriceMicros: '1500000000',
+            discountPercent: '0',
+          },
+        ],
+        clientRequestId: 'client-inv-req-001',
+      },
+      nowUtc,
+    );
+    const retryInv = await service.command(
+      workspace,
+      adminMemberId,
+      userWorkspaceId,
+      {
+        action: 'saveInvoice',
+        clientName: 'Belfort Studio',
+        currency: 'USD',
+        issueDate: '2026-11-24',
+        dueDate: '2026-12-08',
+        lineItems: [
+          {
+            label: 'Launch Campaign',
+            quantity: '1',
+            unitPriceMicros: '1500000000',
+            discountPercent: '0',
+          },
+        ],
+        clientRequestId: 'client-inv-req-001',
+      },
+      nowUtc,
+    );
+    expect(retryInv).toMatchObject({
+      ok: true,
+      invoiceId: firstInv.invoiceId,
+      invoiceNumber: firstInv.invoiceNumber,
+      idempotent: true,
+    });
+
+    const secondInv = await service.command(
+      workspace,
+      adminMemberId,
+      userWorkspaceId,
+      {
+        action: 'saveInvoice',
+        clientName: 'Second Co',
+        currency: 'AED',
+        issueDate: '2026-11-24',
+        dueDate: '2026-12-08',
+        lineItems: [
+          {
+            label: 'Audit',
+            quantity: '1',
+            unitPriceMicros: '3000000000',
+            discountPercent: '0',
+          },
+        ],
+        clientRequestId: 'client-inv-req-002',
+      },
+      nowUtc,
+    );
+    expect(firstInv.invoiceNumber).toBe('INV-2026-0001');
+    expect(secondInv.invoiceNumber).toBe('INV-2026-0002');
+
+    const firstSched = await service.command(
+      workspace,
+      adminMemberId,
+      userWorkspaceId,
+      {
+        action: 'saveInvoiceSchedule',
+        clientName: 'Belfort Studio',
+        currency: 'USD',
+        lineItems: [
+          {
+            label: 'Monthly Retainer',
+            quantity: '1',
+            unitPriceMicros: '2500000000',
+            discountPercent: '0',
+          },
+        ],
+        billingDayOfMonth: 1,
+        dueDayOfMonth: 17,
+        startMonth: '2026-11',
+        clientRequestId: 'client-sched-req-001',
+      },
+      nowUtc,
+    );
+    const retrySched = await service.command(
+      workspace,
+      adminMemberId,
+      userWorkspaceId,
+      {
+        action: 'saveInvoiceSchedule',
+        clientName: 'Belfort Studio',
+        currency: 'USD',
+        lineItems: [
+          {
+            label: 'Monthly Retainer',
+            quantity: '1',
+            unitPriceMicros: '2500000000',
+            discountPercent: '0',
+          },
+        ],
+        billingDayOfMonth: 1,
+        dueDayOfMonth: 17,
+        startMonth: '2026-11',
+        clientRequestId: 'client-sched-req-001',
+      },
+      nowUtc,
+    );
+    expect(retrySched).toMatchObject({
+      ok: true,
+      scheduleId: firstSched.scheduleId,
+      idempotent: true,
+    });
+
+    const snap = await service.snapshot(
+      workspace,
+      adminMemberId,
+      userWorkspaceId,
+      { fromDate: '2026-11-01', toDate: '2026-11-30', asOfDate: '2026-11-30' },
+      nowUtc,
+    );
+    expect(snap.invoices).toHaveLength(2);
+    expect(snap.invoiceSchedules).toHaveLength(1);
+  });
+});

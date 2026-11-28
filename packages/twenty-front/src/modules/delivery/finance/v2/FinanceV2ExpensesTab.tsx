@@ -8,8 +8,11 @@ import {
 } from '@/delivery/finance/finance-money';
 import {
   addDaysIso,
+  buildExchangeRateNote,
   computeDefaultRecurringExpenseDate,
   computeDefaultReversalDate,
+  convertAedMicrosToDisplay,
+  convertAmountToDisplayMicros,
   createFinanceV2RequestId,
   isFinanceV2AmountMicrosWithinLimit,
   isValidHttpUrl,
@@ -18,16 +21,19 @@ import {
   isValidYearMonth,
   sanitizeExternalUrl,
   shiftYearMonth,
+  sumAmountsToDisplayMicros,
 } from '@/delivery/finance/v2/finance-v2-currency';
 import {
   StyledFinanceV2ActionGroup,
   StyledFinanceV2FormGrid,
   StyledFinanceV2HeaderRow,
+  StyledFinanceV2HeroGrid,
   StyledFinanceV2InlineEditor,
   StyledFinanceV2Notice,
   StyledFinanceV2Panel,
   StyledFinanceV2Pill,
   StyledFinanceV2Stack,
+  StyledFinanceV2StatCard,
   StyledFinanceV2SubTabButton,
   StyledFinanceV2SubTabs,
   StyledFinanceV2Table,
@@ -45,6 +51,8 @@ import {
 type FinanceV2ExpensesTabProps = {
   data: FinanceV2Snapshot;
   busy: boolean;
+  displayCurrency?: FinanceV2Currency;
+  onChangeDisplayCurrency?: (currency: FinanceV2Currency) => void;
   selectedCategory?: string | null;
   onClearCategory?: () => void;
   onRunCommand: FinanceV2CommandRunner;
@@ -76,17 +84,54 @@ const ALL_CATEGORY_LABELS = new Map(
   ),
 );
 
-const EXPENSE_ENTRY_TYPES = new Set([
+const DIRECT_AND_INDIRECT_EXPENSE_TYPES = new Set([
   'EXPENSE',
-  'ASSET_PURCHASE',
   'RECURRING_EXPENSE',
   'PAYROLL_BASE',
   'PAYROLL_OVERTIME',
   'PAYROLL_LEAVE_REDUCTION',
   'PAYROLL_BONUS',
   'AI_COST',
-  'REVERSAL',
 ]);
+
+const NON_EXPENSE_CATEGORIES = new Set([
+  'OPENING',
+  'LOAN_IN',
+  'LOAN_REPAYMENT',
+  'FX_CONVERSION',
+  'INVOICE_PAYMENT',
+  'SERVICE_REVENUE',
+]);
+
+const isExpenseJournalEntry = (item: FinanceV2Journal): boolean => {
+  if (DIRECT_AND_INDIRECT_EXPENSE_TYPES.has(item.entryType)) return true;
+  if (item.entryType === 'REVERSAL') {
+    if (item.reversalOfEntryType) {
+      return DIRECT_AND_INDIRECT_EXPENSE_TYPES.has(item.reversalOfEntryType);
+    }
+    return !NON_EXPENSE_CATEGORIES.has(item.category);
+  }
+  return false;
+};
+
+const isAssetJournalEntry = (item: FinanceV2Journal): boolean => {
+  if (item.entryType === 'ASSET_PURCHASE') return true;
+  if (item.entryType === 'REVERSAL') {
+    if (item.reversalOfEntryType) {
+      return item.reversalOfEntryType === 'ASSET_PURCHASE';
+    }
+    return item.category.startsWith('ASSET_');
+  }
+  return false;
+};
+
+const isExpenseOrAssetJournalEntry = (item: FinanceV2Journal): boolean =>
+  isExpenseJournalEntry(item) || isAssetJournalEntry(item);
+
+const isRevenueInflowJournalEntry = (item: FinanceV2Journal): boolean =>
+  item.entryType === 'INVOICE_PAYMENT' ||
+  (item.entryType === 'REVERSAL' &&
+    item.reversalOfEntryType === 'INVOICE_PAYMENT');
 
 const parseMoney = (raw: string): string | null =>
   parseFinanceAmountMicros(raw.replaceAll(',', '').trim());
@@ -94,11 +139,32 @@ const parseMoney = (raw: string): string | null =>
 export const FinanceV2ExpensesTab = ({
   data,
   busy,
+  displayCurrency = 'AED',
+  onChangeDisplayCurrency,
   selectedCategory,
   onClearCategory,
   onRunCommand,
 }: FinanceV2ExpensesTabProps) => {
   const { t } = useLingui();
+  const exchangeRates = data.profile.exchangeRates;
+  const formatDisplayFromAed = (aedMicros: string | bigint) =>
+    formatFinanceAmountMicros(
+      convertAedMicrosToDisplay(aedMicros, displayCurrency, exchangeRates),
+      displayCurrency,
+    );
+  const formatDisplayFromNative = (
+    amountMicros: string | bigint,
+    fromCurrency: FinanceV2Currency,
+  ) =>
+    formatFinanceAmountMicros(
+      convertAmountToDisplayMicros(
+        amountMicros,
+        fromCurrency,
+        displayCurrency,
+        exchangeRates,
+      ),
+      displayCurrency,
+    );
   const [section, setSection] = useState<'ledger' | 'recurring' | 'ai'>(
     'ledger',
   );
@@ -334,7 +400,7 @@ export const FinanceV2ExpensesTab = ({
   const baseJournals =
     ledgerFilter === 'all'
       ? data.journals
-      : data.journals.filter((item) => EXPENSE_ENTRY_TYPES.has(item.entryType));
+      : data.journals.filter((item) => isExpenseOrAssetJournalEntry(item));
 
   const visibleJournals = baseJournals.filter((item) => {
     if (activeCategoryFilter && item.category !== activeCategoryFilter) {
@@ -1015,6 +1081,76 @@ export const FinanceV2ExpensesTab = ({
       (rule) => rule.id === expensingRecId && canExpenseRecurringRule(rule),
     );
 
+  const signedAedBigInt = (item: FinanceV2Journal): bigint => {
+    const rawAed = BigInt(item.aedAmountMicros);
+    const absAed = rawAed < 0n ? -rawAed : rawAed;
+    return BigInt(item.amountMicros) < 0n ? -absAed : absAed;
+  };
+
+  let visiblePostedExpenseAed = 0n;
+  let visiblePostedAssetAed = 0n;
+  let visiblePostedInflowAed = 0n;
+  let visiblePostedCount = 0;
+  for (const item of visibleJournals) {
+    if (item.status !== 'POSTED') continue;
+    visiblePostedCount += 1;
+    const signed = signedAedBigInt(item);
+    if (isAssetJournalEntry(item)) {
+      visiblePostedAssetAed += signed;
+    } else if (isExpenseJournalEntry(item)) {
+      visiblePostedExpenseAed += signed;
+    } else if (isRevenueInflowJournalEntry(item)) {
+      visiblePostedInflowAed += signed;
+    }
+  }
+  const visiblePostedExpenseAndAssetAed =
+    visiblePostedExpenseAed + visiblePostedAssetAed;
+
+  const activeCurrentMonthRecurringRules = data.recurringExpenses.filter(
+    (rule) => {
+      if (rule.status !== 'ACTIVE') return false;
+      const targetMonth = rule.currentMonthTargetMonth ?? currentMonth;
+      return (
+        rule.startMonth <= targetMonth &&
+        (!rule.endMonth || rule.endMonth >= targetMonth)
+      );
+    },
+  );
+  const activeRecurringMonthlyDisplayMicros = sumAmountsToDisplayMicros(
+    activeCurrentMonthRecurringRules.map((rule) => ({
+      amountMicros: rule.amountMicros,
+      currency: rule.currency,
+    })),
+    displayCurrency,
+    exchangeRates,
+  );
+  const expensedThisMonthCount = activeCurrentMonthRecurringRules.filter(
+    (rule) => rule.currentMonthStatus === 'POSTED',
+  ).length;
+  const aiPendingDisplayMicros = sumAmountsToDisplayMicros(
+    data.aiSpendCandidates.map((spend) => ({
+      amountMicros: spend.amountMicros,
+      currency: spend.currency ?? 'USD',
+    })),
+    displayCurrency,
+    exchangeRates,
+  );
+  const ledgerFxNote = buildExchangeRateNote(
+    displayCurrency === 'AED' ? [] : [displayCurrency],
+    displayCurrency,
+    exchangeRates,
+  );
+  const recurringFxNote = buildExchangeRateNote(
+    activeCurrentMonthRecurringRules.map((rule) => rule.currency),
+    displayCurrency,
+    exchangeRates,
+  );
+  const aiFxNote = buildExchangeRateNote(
+    data.aiSpendCandidates.map((spend) => spend.currency ?? 'USD'),
+    displayCurrency,
+    exchangeRates,
+  );
+
   return (
     <StyledFinanceV2Stack>
       <StyledFinanceV2HeaderRow>
@@ -1031,7 +1167,9 @@ export const FinanceV2ExpensesTab = ({
             data-active={section === 'recurring' ? 'true' : undefined}
             onClick={() => switchSection('recurring')}
           >
-            {t`Recurring Bills & Salaries (${data.recurringExpenses.length})`}
+            {data.canViewPayroll
+              ? t`Recurring Bills & Salaries (${data.recurringExpenses.length})`
+              : t`Recurring Bills (${data.recurringExpenses.length})`}
           </StyledFinanceV2SubTabButton>
           <StyledFinanceV2SubTabButton
             type="button"
@@ -1042,33 +1180,55 @@ export const FinanceV2ExpensesTab = ({
           </StyledFinanceV2SubTabButton>
         </StyledFinanceV2SubTabs>
 
-        {data.canManage && section === 'ledger' && (
-          <StyledDeliveryButton
-            type="button"
-            data-primary="true"
-            onClick={() => {
-              const nextOpen = !showAddForm;
-              closeAllPanels();
-              setShowAddForm(nextOpen);
-            }}
-          >
-            <Trans>+ Record Expense or Asset</Trans>
-          </StyledDeliveryButton>
-        )}
-        {data.canManage && section === 'recurring' && (
-          <StyledDeliveryButton
-            type="button"
-            data-primary="true"
-            onClick={() => {
-              const wasEditing = Boolean(editingRecId);
-              const nextOpen = wasEditing ? true : !showRecurringForm;
-              closeAllPanels();
-              setShowRecurringForm(nextOpen);
-            }}
-          >
-            <Trans>+ New Recurring Bill</Trans>
-          </StyledDeliveryButton>
-        )}
+        <StyledFinanceV2ActionGroup>
+          {onChangeDisplayCurrency && (
+            <label>
+              <Trans>Display currency</Trans>
+              <select
+                aria-label={t`Expenses display currency`}
+                value={displayCurrency}
+                onChange={(event) =>
+                  onChangeDisplayCurrency(
+                    event.target.value as FinanceV2Currency,
+                  )
+                }
+              >
+                {FINANCE_V2_CURRENCIES.map((code) => (
+                  <option key={code} value={code}>
+                    {code}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+          {data.canManage && section === 'ledger' && (
+            <StyledDeliveryButton
+              type="button"
+              data-primary="true"
+              onClick={() => {
+                const nextOpen = !showAddForm;
+                closeAllPanels();
+                setShowAddForm(nextOpen);
+              }}
+            >
+              <Trans>+ Record Expense or Asset</Trans>
+            </StyledDeliveryButton>
+          )}
+          {data.canManage && section === 'recurring' && (
+            <StyledDeliveryButton
+              type="button"
+              data-primary="true"
+              onClick={() => {
+                const wasEditing = Boolean(editingRecId);
+                const nextOpen = wasEditing ? true : !showRecurringForm;
+                closeAllPanels();
+                setShowRecurringForm(nextOpen);
+              }}
+            >
+              <Trans>+ New Recurring Bill</Trans>
+            </StyledDeliveryButton>
+          )}
+        </StyledFinanceV2ActionGroup>
       </StyledFinanceV2HeaderRow>
 
       {formError &&
@@ -1266,7 +1426,9 @@ export const FinanceV2ExpensesTab = ({
               <h3>
                 {ledgerFilter === 'all'
                   ? t`All Posted & Voided Ledger Entries`
-                  : t`Day-to-Day Expenses, Payroll Adjustments & Assets`}
+                  : data.canViewPayroll
+                    ? t`Day-to-Day Expenses, Payroll Adjustments & Assets`
+                    : t`Day-to-Day Expenses & Assets`}
               </h3>
               <StyledFinanceV2SubTabs>
                 <StyledFinanceV2SubTabButton
@@ -1366,6 +1528,84 @@ export const FinanceV2ExpensesTab = ({
                 )}
               </StyledFinanceV2Notice>
             )}
+            {visibleJournals.length > 0 && (
+              <StyledFinanceV2HeroGrid>
+                {ledgerFilter === 'expenses' ? (
+                  <>
+                    <StyledFinanceV2StatCard data-highlight="true">
+                      <small>{t`Visible Expenses & Assets (${displayCurrency})`}</small>
+                      <strong>
+                        {formatDisplayFromAed(visiblePostedExpenseAndAssetAed)}
+                      </strong>
+                      <p>
+                        {t`${visiblePostedCount} posted entries`}
+                        {ledgerFxNote ? ` · ${ledgerFxNote}` : ''}
+                      </p>
+                    </StyledFinanceV2StatCard>
+                    <StyledFinanceV2StatCard>
+                      <small>{t`Expenses (${displayCurrency})`}</small>
+                      <strong>
+                        {formatDisplayFromAed(visiblePostedExpenseAed)}
+                      </strong>
+                      <p>
+                        {data.canViewPayroll ? (
+                          <Trans>
+                            Direct, indirect, payroll &amp; AI costs
+                          </Trans>
+                        ) : (
+                          <Trans>Direct, indirect &amp; AI costs</Trans>
+                        )}
+                      </p>
+                    </StyledFinanceV2StatCard>
+                    <StyledFinanceV2StatCard>
+                      <small>{t`Asset Purchases (${displayCurrency})`}</small>
+                      <strong>
+                        {formatDisplayFromAed(visiblePostedAssetAed)}
+                      </strong>
+                      <p>
+                        <Trans>Capitalized equipment &amp; assets</Trans>
+                      </p>
+                    </StyledFinanceV2StatCard>
+                  </>
+                ) : (
+                  <>
+                    <StyledFinanceV2StatCard>
+                      <small>
+                        <Trans>Visible Posted Entries</Trans>
+                      </small>
+                      <strong>{visiblePostedCount}</strong>
+                      <p>
+                        <Trans>
+                          Includes cash inflows, expenses, assets, loans &amp;
+                          opening balances
+                        </Trans>
+                      </p>
+                    </StyledFinanceV2StatCard>
+                    <StyledFinanceV2StatCard>
+                      <small>{t`Client Payments Inflow (${displayCurrency})`}</small>
+                      <strong>
+                        {formatDisplayFromAed(visiblePostedInflowAed)}
+                      </strong>
+                      <p>
+                        <Trans>Posted invoice payments in this view</Trans>
+                      </p>
+                    </StyledFinanceV2StatCard>
+                    <StyledFinanceV2StatCard data-highlight="true">
+                      <small>{t`Expenses & Assets (${displayCurrency})`}</small>
+                      <strong>
+                        {formatDisplayFromAed(visiblePostedExpenseAndAssetAed)}
+                      </strong>
+                      <p>
+                        {ledgerFxNote
+                          ? ledgerFxNote
+                          : t`Expenses & asset purchases in this view`}
+                      </p>
+                    </StyledFinanceV2StatCard>
+                  </>
+                )}
+              </StyledFinanceV2HeroGrid>
+            )}
+
             {visibleJournals.length === 0 ? (
               <p>
                 <Trans>No entries recorded in this view yet.</Trans>
@@ -1390,9 +1630,7 @@ export const FinanceV2ExpensesTab = ({
                       <th data-numeric="true">
                         <Trans>Amount</Trans>
                       </th>
-                      <th data-numeric="true">
-                        <Trans>AED</Trans>
-                      </th>
+                      <th data-numeric="true">{displayCurrency}</th>
                       <th>
                         <Trans>Actions</Trans>
                       </th>
@@ -1409,10 +1647,8 @@ export const FinanceV2ExpensesTab = ({
                           .map((j) => j.reversalOfJournalId!),
                       );
                       return visibleJournals.map((item) => {
-                        const isNegative = BigInt(item.amountMicros) < 0n;
-                        const signedAedMicros = isNegative
-                          ? (-BigInt(item.aedAmountMicros)).toString()
-                          : item.aedAmountMicros;
+                        const signedAedMicros =
+                          signedAedBigInt(item).toString();
                         const safeReceiptUrl = sanitizeExternalUrl(
                           item.receiptUrl,
                         );
@@ -1526,10 +1762,7 @@ export const FinanceV2ExpensesTab = ({
                                   )}
                               </td>
                               <td data-numeric="true">
-                                {formatFinanceAmountMicros(
-                                  signedAedMicros,
-                                  'AED',
-                                )}
+                                {formatDisplayFromAed(signedAedMicros)}
                               </td>
                               <td>
                                 <StyledFinanceV2ActionGroup>
@@ -1788,6 +2021,19 @@ export const FinanceV2ExpensesTab = ({
                       });
                     })()}
                   </tbody>
+                  <tfoot>
+                    <tr>
+                      <td colSpan={5}>
+                        {ledgerFilter === 'expenses'
+                          ? t`Total posted expenses & assets (${visiblePostedCount})`
+                          : t`Posted entries in view: ${visiblePostedCount} (Expenses & assets)`}
+                      </td>
+                      <td data-numeric="true">
+                        {formatDisplayFromAed(visiblePostedExpenseAndAssetAed)}
+                      </td>
+                      <td />
+                    </tr>
+                  </tfoot>
                 </StyledFinanceV2Table>
               </StyledFinanceV2TableWrap>
             )}
@@ -1807,6 +2053,32 @@ export const FinanceV2ExpensesTab = ({
             <h3>
               <Trans>Active &amp; Paused Recurring Expenses</Trans>
             </h3>
+            {data.recurringExpenses.length > 0 && (
+              <StyledFinanceV2HeroGrid>
+                <StyledFinanceV2StatCard data-highlight="true">
+                  <small>{t`Active Monthly Total (${displayCurrency})`}</small>
+                  <strong>
+                    {formatFinanceAmountMicros(
+                      activeRecurringMonthlyDisplayMicros,
+                      displayCurrency,
+                    )}
+                  </strong>
+                  <p>
+                    {t`${activeCurrentMonthRecurringRules.length} active this month`}
+                    {recurringFxNote ? ` · ${recurringFxNote}` : ''}
+                  </p>
+                </StyledFinanceV2StatCard>
+                <StyledFinanceV2StatCard>
+                  <small>{t`Expensed in ${currentMonth}`}</small>
+                  <strong>
+                    {t`${expensedThisMonthCount} / ${activeCurrentMonthRecurringRules.length}`}
+                  </strong>
+                  <p>
+                    <Trans>Active bills posted for current month</Trans>
+                  </p>
+                </StyledFinanceV2StatCard>
+              </StyledFinanceV2HeroGrid>
+            )}
             {data.recurringExpenses.length === 0 ? (
               <p>
                 <Trans>No recurring expenses configured yet.</Trans>
@@ -1828,6 +2100,7 @@ export const FinanceV2ExpensesTab = ({
                       <th data-numeric="true">
                         <Trans>Amount</Trans>
                       </th>
+                      <th data-numeric="true">{displayCurrency}</th>
                       <th>
                         <Trans>Status</Trans>
                       </th>
@@ -1895,6 +2168,12 @@ export const FinanceV2ExpensesTab = ({
                             <td>{t`Day ${rule.dayOfMonth}`}</td>
                             <td data-numeric="true">
                               {formatFinanceAmountMicros(
+                                rule.amountMicros,
+                                rule.currency,
+                              )}
+                            </td>
+                            <td data-numeric="true">
+                              {formatDisplayFromNative(
                                 rule.amountMicros,
                                 rule.currency,
                               )}
@@ -2061,7 +2340,7 @@ export const FinanceV2ExpensesTab = ({
                           </tr>
                           {isExpensingThisRule && (
                             <tr>
-                              <td colSpan={7}>
+                              <td colSpan={8}>
                                 <StyledFinanceV2InlineEditor>
                                   <form
                                     noValidate
@@ -2165,7 +2444,7 @@ export const FinanceV2ExpensesTab = ({
                           )}
                           {isEditingThisRule && (
                             <tr>
-                              <td colSpan={7}>
+                              <td colSpan={8}>
                                 <StyledFinanceV2InlineEditor>
                                   {renderRecurringFormBody()}
                                 </StyledFinanceV2InlineEditor>
@@ -2174,7 +2453,7 @@ export const FinanceV2ExpensesTab = ({
                           )}
                           {isConfirmingStop && (
                             <tr>
-                              <td colSpan={7}>
+                              <td colSpan={8}>
                                 <StyledFinanceV2InlineEditor>
                                   <p>
                                     {t`Stop "${rule.title}"? Future monthly auto-posts will stop until you resume it, and existing ledger entries remain untouched.`}
@@ -2212,6 +2491,20 @@ export const FinanceV2ExpensesTab = ({
                       );
                     })}
                   </tbody>
+                  <tfoot>
+                    <tr>
+                      <td colSpan={4}>
+                        {t`Active monthly total (${activeCurrentMonthRecurringRules.length})`}
+                      </td>
+                      <td data-numeric="true">
+                        {formatFinanceAmountMicros(
+                          activeRecurringMonthlyDisplayMicros,
+                          displayCurrency,
+                        )}
+                      </td>
+                      <td colSpan={3} />
+                    </tr>
+                  </tfoot>
                 </StyledFinanceV2Table>
               </StyledFinanceV2TableWrap>
             )}
@@ -2310,6 +2603,7 @@ export const FinanceV2ExpensesTab = ({
                     <th data-numeric="true">
                       <Trans>Amount</Trans>
                     </th>
+                    <th data-numeric="true">{displayCurrency}</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -2339,9 +2633,29 @@ export const FinanceV2ExpensesTab = ({
                           spend.currency ?? 'USD',
                         )}
                       </td>
+                      <td data-numeric="true">
+                        {formatDisplayFromNative(
+                          spend.amountMicros,
+                          spend.currency ?? 'USD',
+                        )}
+                      </td>
                     </tr>
                   ))}
                 </tbody>
+                <tfoot>
+                  <tr>
+                    <td colSpan={4}>
+                      {t`Pending AI costs total (${data.aiSpendCandidates.length})`}
+                      {aiFxNote ? ` · ${aiFxNote}` : ''}
+                    </td>
+                    <td data-numeric="true">
+                      {formatFinanceAmountMicros(
+                        aiPendingDisplayMicros,
+                        displayCurrency,
+                      )}
+                    </td>
+                  </tr>
+                </tfoot>
               </StyledFinanceV2Table>
             </StyledFinanceV2TableWrap>
           )}

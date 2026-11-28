@@ -423,12 +423,14 @@ export const financeV2CommandSchema = z.discriminatedUnion('action', [
       clientName: nonEmptyText,
       clientEmail: optionalEmail,
       clientAddress: optionalText,
+      companyId: patchableUuid,
       projectId: patchableUuid,
       currency: financeV2CurrencySchema,
       issueDate: financeV2IsoDateSchema,
       dueDate: financeV2IsoDateSchema,
       lineItems: z.array(documentLineItemInputSchema).min(1).max(100),
       notes: patchableText,
+      clientRequestId: optionalClientRequestId,
     })
     .strict(),
   z
@@ -438,6 +440,7 @@ export const financeV2CommandSchema = z.discriminatedUnion('action', [
       clientName: nonEmptyText,
       clientEmail: optionalEmail,
       clientAddress: optionalText,
+      companyId: patchableUuid,
       projectId: patchableUuid,
       currency: financeV2CurrencySchema,
       lineItems: z.array(documentLineItemInputSchema).min(1).max(100),
@@ -446,6 +449,7 @@ export const financeV2CommandSchema = z.discriminatedUnion('action', [
       startMonth: financeV2MonthSchema,
       endMonth: patchableMonth,
       notes: patchableText,
+      clientRequestId: optionalClientRequestId,
     })
     .strict(),
   z

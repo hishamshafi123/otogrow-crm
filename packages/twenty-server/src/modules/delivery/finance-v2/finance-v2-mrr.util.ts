@@ -93,6 +93,7 @@ export type ProjectedMrrSnapshot = {
 export type ProjectedMrrInvoiceSource = {
   id: string;
   clientName: string;
+  companyId?: string | null;
   projectId: string | null;
   currency: string;
   status: string;
@@ -134,12 +135,14 @@ export const normalizeFinanceExchangeRates = (
   return merged;
 };
 
-const resolveFxRate = (
+export const resolveFxRate = (
   exchangeRates: Record<string, string>,
   currency: FinanceV2Currency,
 ): string => {
   if (currency === FINANCE_V2_BASE_CURRENCY) return '1';
-  return exchangeRates[currency] ?? FINANCE_V2_DEFAULT_FX_RATES[currency] ?? '1';
+  return (
+    exchangeRates[currency] ?? FINANCE_V2_DEFAULT_FX_RATES[currency] ?? '1'
+  );
 };
 
 export const computeProjectedMrrSnapshot = ({
@@ -314,10 +317,15 @@ export const computeProjectedMrrSnapshot = ({
       if (!targetCompanyId && invoiceId) {
         const invoice = financeV2InvoiceById.get(invoiceId);
         if (invoice) {
+          const explicitCompany =
+            invoice.companyId && activeClientIdSet.has(invoice.companyId)
+              ? invoice.companyId
+              : null;
           const projectCompany = invoice.projectId
             ? (projectCompanyById.get(invoice.projectId) ?? null)
             : null;
           targetCompanyId =
+            explicitCompany ??
             projectCompany ??
             companyIdByUniqueName.get(
               invoice.clientName.trim().toLocaleLowerCase(),

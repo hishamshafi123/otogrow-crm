@@ -10,6 +10,8 @@ import {
   parseFinanceAmountMicros,
 } from '@/delivery/finance/finance-money';
 import {
+  convertAedMicrosToDisplay,
+  convertAmountToDisplayMicros,
   createFinanceV2RequestId,
   isFinanceV2AmountMicrosWithinLimit,
   isValidIsoDate,
@@ -40,6 +42,8 @@ import { REACT_APP_SERVER_BASE_URL } from '~/config';
 type FinanceV2SetupTabProps = {
   data: FinanceV2Snapshot;
   busy: boolean;
+  displayCurrency?: FinanceV2Currency;
+  onChangeDisplayCurrency?: (currency: FinanceV2Currency) => void;
   onRunCommand: FinanceV2CommandRunner;
 };
 
@@ -65,11 +69,22 @@ const parseMoney = (raw: string): string | null =>
 export const FinanceV2SetupTab = ({
   data,
   busy,
+  displayCurrency = 'AED',
+  onChangeDisplayCurrency,
   onRunCommand,
 }: FinanceV2SetupTabProps) => {
   const { t } = useLingui();
   const store = useStore();
   const { profile } = data;
+  const formatDisplayFromAed = (aedMicros: string | bigint) =>
+    formatFinanceAmountMicros(
+      convertAedMicrosToDisplay(
+        aedMicros,
+        displayCurrency,
+        profile.exchangeRates,
+      ),
+      displayCurrency,
+    );
 
   const [formError, setFormError] = useState('');
   const [companyName, setCompanyName] = useState(profile.companyName);
@@ -244,9 +259,31 @@ export const FinanceV2SetupTab = ({
   )
     ? openPersonId
     : '';
-  const openingBalanceJournals = data.journals.filter(
-    (entry) => entry.entryType === 'OPENING_BALANCE',
-  );
+  const openingBalanceJournals =
+    data.openingBalances ??
+    data.journals
+      .filter((entry) => entry.entryType === 'OPENING_BALANCE')
+      .map((entry) => {
+        const targetAcc = data.accounts.find(
+          (account) =>
+            (entry.targetAccountId && account.id === entry.targetAccountId) ||
+            (entry.targetAccountName &&
+              account.name === entry.targetAccountName),
+        );
+        const openingKind: 'CASH' | 'FIXED_ASSET' | 'PERSON_LIABILITY' =
+          targetAcc?.subType === 'PERSON_LIABILITY'
+            ? 'PERSON_LIABILITY'
+            : targetAcc?.subType === 'FIXED_ASSET'
+              ? 'FIXED_ASSET'
+              : 'CASH';
+        return { ...entry, openingKind };
+      });
+  const activeOpeningNetEquityAed = openingBalanceJournals
+    .filter((entry) => entry.status === 'POSTED' && !entry.isReversed)
+    .reduce((sum, entry) => {
+      const aed = BigInt(entry.aedAmountMicros);
+      return entry.openingKind === 'PERSON_LIABILITY' ? sum - aed : sum + aed;
+    }, 0n);
 
   const handleLogoUpload = (event: ChangeEvent<HTMLInputElement>) => {
     setFormError('');
@@ -461,6 +498,26 @@ export const FinanceV2SetupTab = ({
                   </Trans>
                 </small>
               </div>
+              {onChangeDisplayCurrency && (
+                <label>
+                  <Trans>Display currency</Trans>
+                  <select
+                    aria-label={t`Setup display currency`}
+                    value={displayCurrency}
+                    onChange={(event) =>
+                      onChangeDisplayCurrency(
+                        event.target.value as FinanceV2Currency,
+                      )
+                    }
+                  >
+                    {FINANCE_V2_CURRENCIES.map((code) => (
+                      <option key={code} value={code}>
+                        {code}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              )}
               {displayedLogoSrc && (
                 <StyledFinanceV2ActionGroup>
                   <StyledFinanceV2LogoPreview
@@ -633,6 +690,17 @@ export const FinanceV2SetupTab = ({
                     item.defaultRateMicros,
                     item.currency,
                   )}
+                  {item.currency !== displayCurrency
+                    ? ` (≈ ${formatFinanceAmountMicros(
+                        convertAmountToDisplayMicros(
+                          item.defaultRateMicros,
+                          item.currency,
+                          displayCurrency,
+                          profile.exchangeRates,
+                        ),
+                        displayCurrency,
+                      )})`
+                    : ''}
                   {item.description ? ` (${item.description})` : ''}
                 </span>
                 {data.canManage && (
@@ -949,41 +1017,74 @@ export const FinanceV2SetupTab = ({
                       <th data-numeric="true">
                         <Trans>Amount</Trans>
                       </th>
-                      <th data-numeric="true">
-                        <Trans>AED</Trans>
-                      </th>
+                      <th data-numeric="true">{displayCurrency}</th>
                     </tr>
                   </thead>
                   <tbody>
-                    {openingBalanceJournals.map((entry) => (
-                      <tr key={entry.id}>
-                        <td>{entry.entryDate}</td>
-                        <td>
-                          <strong>{entry.title}</strong>
-                          {entry.status === 'VOID' && (
-                            <>
-                              {' '}
-                              <StyledFinanceV2Pill data-tone="neutral">
-                                <Trans>VOID</Trans>
-                              </StyledFinanceV2Pill>
-                            </>
-                          )}
-                        </td>
-                        <td data-numeric="true">
-                          {formatFinanceAmountMicros(
-                            entry.amountMicros,
-                            entry.currency,
-                          )}
-                        </td>
-                        <td data-numeric="true">
-                          {formatFinanceAmountMicros(
-                            entry.aedAmountMicros,
-                            'AED',
-                          )}
-                        </td>
-                      </tr>
-                    ))}
+                    {openingBalanceJournals.map((entry) => {
+                      const isLiability =
+                        entry.openingKind === 'PERSON_LIABILITY';
+                      const signedAed = isLiability
+                        ? (-BigInt(entry.aedAmountMicros)).toString()
+                        : entry.aedAmountMicros;
+                      return (
+                        <tr key={entry.id}>
+                          <td>{entry.entryDate}</td>
+                          <td>
+                            <strong>{entry.title}</strong>
+                            {isLiability && (
+                              <>
+                                {' '}
+                                <StyledFinanceV2Pill data-tone="warning">
+                                  <Trans>Liability</Trans>
+                                </StyledFinanceV2Pill>
+                              </>
+                            )}
+                            {entry.status === 'VOID' && (
+                              <>
+                                {' '}
+                                <StyledFinanceV2Pill data-tone="neutral">
+                                  <Trans>VOID</Trans>
+                                </StyledFinanceV2Pill>
+                              </>
+                            )}
+                            {entry.isReversed && (
+                              <>
+                                {' '}
+                                <StyledFinanceV2Pill data-tone="neutral">
+                                  <Trans>REVERSED</Trans>
+                                </StyledFinanceV2Pill>
+                              </>
+                            )}
+                          </td>
+                          <td data-numeric="true">
+                            {isLiability ? '-' : ''}
+                            {formatFinanceAmountMicros(
+                              entry.amountMicros,
+                              entry.currency,
+                            )}
+                          </td>
+                          <td data-numeric="true">
+                            {formatDisplayFromAed(signedAed)}
+                          </td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
+                  <tfoot>
+                    <tr>
+                      <td colSpan={3}>
+                        {t`Net opening equity (${displayCurrency})`}
+                      </td>
+                      <td data-numeric="true">
+                        {formatDisplayFromAed(
+                          data.openingBalances
+                            ? activeOpeningNetEquityAed
+                            : data.balanceSheet.openingEquityAedMicros,
+                        )}
+                      </td>
+                    </tr>
+                  </tfoot>
                 </StyledFinanceV2Table>
               </StyledFinanceV2TableWrap>
             </StyledFinanceV2Stack>

@@ -26,11 +26,27 @@ import {
   StyledDeliveryRow,
   StyledDeliveryStack,
 } from '@/delivery/deliveryStyles';
+import { formatFinanceAmountMicros } from '@/delivery/finance/finance-money';
+import {
+  FINANCE_V2_FALLBACK_FX_RATES,
+  convertAedMicrosToDisplay,
+  convertAmountToDisplayMicros,
+  isFinanceV2Currency,
+  sumAmountsToDisplayMicros,
+  sumMinorTotalsToDisplayMicros,
+} from '@/delivery/finance/v2/finance-v2-currency';
+import { type FinanceV2Currency } from '@/delivery/finance/v2/finance-v2.types';
 
 type ClientSelectedOverviewProps = {
   companyId: string;
   companyName: string;
   hubClient: ClientHubItem | null;
+  today?: string;
+  displayCurrency?: FinanceV2Currency;
+  exchangeRates?: Record<string, string>;
+  onChangeDisplayCurrency?: (currency: FinanceV2Currency) => void;
+  initialInvoiceMode?: 'one_off' | 'recurring' | null;
+  onConsumeInvoiceMode?: () => void;
   updatingRoster: boolean;
   rosterError?: string | null;
   onUpdateRoster: (input: ClientRosterUpdateInput) => Promise<boolean>;
@@ -41,6 +57,12 @@ export const ClientSelectedOverview = ({
   companyId,
   companyName,
   hubClient,
+  today,
+  displayCurrency = 'AED',
+  exchangeRates = FINANCE_V2_FALLBACK_FX_RATES,
+  onChangeDisplayCurrency,
+  initialInvoiceMode = null,
+  onConsumeInvoiceMode,
   updatingRoster,
   rosterError,
   onUpdateRoster,
@@ -67,16 +89,98 @@ export const ClientSelectedOverview = ({
     );
   }
 
+  const resolvedToday =
+    today ??
+    new Intl.DateTimeFormat('en-CA', {
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).format(new Date());
+  const currentMonth = resolvedToday.slice(0, 7);
+
   const openReceivablesText = hubClient.finance
     ? formatCurrencyTotals(hubClient.finance.openReceivablesByCurrency)
     : '';
   const collectedText = hubClient.finance
     ? formatCurrencyTotals(hubClient.finance.collectedByCurrency)
     : '';
+  const collectedHasOtherCurrency = Boolean(
+    hubClient.finance?.collectedByCurrency.some(
+      (entry) => entry.currency !== displayCurrency,
+    ),
+  );
+  const openHasOtherCurrency = Boolean(
+    hubClient.finance?.openReceivablesByCurrency.some(
+      (entry) => entry.currency !== displayCurrency,
+    ),
+  );
+  const collectedDisplayText =
+    hubClient.finance && hubClient.finance.collectedByCurrency.length > 0
+      ? formatFinanceAmountMicros(
+          hubClient.finance.collectedAedMicros !== undefined
+            ? convertAedMicrosToDisplay(
+                hubClient.finance.collectedAedMicros,
+                displayCurrency,
+                exchangeRates,
+              )
+            : sumMinorTotalsToDisplayMicros(
+                hubClient.finance.collectedByCurrency,
+                displayCurrency,
+                exchangeRates,
+              ),
+          displayCurrency,
+        )
+      : '';
+  const openReceivablesDisplayText =
+    hubClient.finance && hubClient.finance.openReceivablesByCurrency.length > 0
+      ? formatFinanceAmountMicros(
+          sumMinorTotalsToDisplayMicros(
+            hubClient.finance.openReceivablesByCurrency,
+            displayCurrency,
+            exchangeRates,
+          ),
+          displayCurrency,
+        )
+      : '';
+  const activeRecurringSchedules = (
+    hubClient.finance?.recurringSchedules ?? []
+  ).filter(
+    (schedule) =>
+      schedule.status === 'ACTIVE' &&
+      schedule.startMonth <= currentMonth &&
+      (!schedule.endMonth || schedule.endMonth >= currentMonth),
+  );
+  const activeRecurringDisplayText =
+    activeRecurringSchedules.length > 0
+      ? formatFinanceAmountMicros(
+          sumAmountsToDisplayMicros(
+            activeRecurringSchedules.map((schedule) => ({
+              amountMicros: schedule.totalMicros,
+              currency: schedule.currency,
+            })),
+            displayCurrency,
+            exchangeRates,
+          ),
+          displayCurrency,
+        )
+      : '';
   const feeText = hubClient.finance?.fee
     ? `${formatMoneyMinor(
         hubClient.finance.fee.amount,
         hubClient.finance.fee.currency,
+      )}${formatFeeCadenceShort(hubClient.finance.fee.cadence)}`
+    : '';
+  const feeDisplayText = hubClient.finance?.fee
+    ? `${formatFinanceAmountMicros(
+        convertAmountToDisplayMicros(
+          BigInt(Math.round(hubClient.finance.fee.amount)) * 10_000n,
+          isFinanceV2Currency(hubClient.finance.fee.currency)
+            ? hubClient.finance.fee.currency
+            : 'AED',
+          displayCurrency,
+          exchangeRates,
+        ),
+        displayCurrency,
       )}${formatFeeCadenceShort(hubClient.finance.fee.cadence)}`
     : '';
 
@@ -192,22 +296,30 @@ export const ClientSelectedOverview = ({
                 : undefined
             }
           >
-            <span>
-              <Trans>Billing &amp; collected</Trans>
-            </span>
+            <span>{t`Billing & collected (${displayCurrency})`}</span>
             <strong>
-              {collectedText || feeText || openReceivablesText || '—'}
+              {collectedDisplayText ||
+                openReceivablesDisplayText ||
+                activeRecurringDisplayText ||
+                feeDisplayText ||
+                '—'}
             </strong>
             <small>
-              {openReceivablesText
-                ? t`Open invoices: ${openReceivablesText}`
-                : collectedText
-                  ? feeText
-                    ? t`Total collected · Fee ${feeText}`
-                    : t`Total collected`
-                  : feeText
-                    ? t`Agreed fee · No payments yet`
-                    : t`Set fee or record payment below`}
+              {openReceivablesDisplayText
+                ? t`Open invoices: ${openReceivablesDisplayText}${openHasOtherCurrency && openReceivablesText ? ` (${openReceivablesText})` : ''}`
+                : collectedDisplayText
+                  ? activeRecurringDisplayText
+                    ? t`Collected · Recurring ${activeRecurringDisplayText}/mo`
+                    : feeText
+                      ? t`Total collected · Fee ${feeText}`
+                      : collectedHasOtherCurrency && collectedText
+                        ? t`Total collected (${collectedText})`
+                        : t`Total collected`
+                  : activeRecurringDisplayText
+                    ? t`Active recurring schedule (${activeRecurringDisplayText}/mo)`
+                    : feeText
+                      ? t`Agreed fee (${feeText}) · Create invoice below`
+                      : t`Create a one-off or recurring invoice below`}
             </small>
           </StyledClientKpiCard>
         )}
@@ -245,9 +357,16 @@ export const ClientSelectedOverview = ({
 
       {hubClient.finance && (
         <ClientBillingSection
+          key={companyId}
           companyId={companyId}
           companyName={companyName}
           hubClient={hubClient}
+          today={resolvedToday}
+          displayCurrency={displayCurrency}
+          exchangeRates={exchangeRates}
+          onChangeDisplayCurrency={onChangeDisplayCurrency}
+          initialInvoiceMode={initialInvoiceMode}
+          onConsumeInvoiceMode={onConsumeInvoiceMode}
           updatingRoster={updatingRoster}
           rosterError={rosterError}
           onUpdateRoster={onUpdateRoster}

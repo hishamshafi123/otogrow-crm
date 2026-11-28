@@ -555,10 +555,11 @@ describe('DeliveryFinanceV2Workspace (G6 & G8)', () => {
     renderWorkspace('/delivery?view=finance&financeView=expenses');
 
     // H10: Signed negative AED appears next to negative PAYROLL_LEAVE_REDUCTION
-    expect(
-      screen.getByText(/Arjun — Unpaid Leave Reduction/i),
-    ).toBeInTheDocument();
-    expect(screen.getByText(/-AED\s+25\.096154/)).toBeInTheDocument();
+    const leaveRow = screen
+      .getByText(/Arjun — Unpaid Leave Reduction/i)
+      .closest('tr')!;
+    expect(leaveRow).toBeInTheDocument();
+    expect(within(leaveRow).getByText(/-AED\s+25\.096154/)).toBeInTheDocument();
     expect(screen.queryByText('Existing USD profits')).not.toBeInTheDocument();
 
     // C6: All Ledger reveals Opening Balance & Void confirmation requires reason
@@ -1778,9 +1779,287 @@ describe('DeliveryFinanceV2Workspace (G6 & G8)', () => {
     expect(screen.getByRole('link', { name: 'Alpha Studio' })).toBeVisible();
     expect(screen.getByRole('link', { name: 'Beta Global' })).toBeVisible();
     expect(screen.getByText(/44% collected/i)).toBeVisible();
+    expect(screen.getByText('One-Time Agreed Fees (Excl. MRR)')).toBeVisible();
+  });
+
+  it('M11: shows unified AED totals by default and switchable display currency across Quotes & Invoices, Expenses, Liabilities, and Setup, plus recurring sub-tab deep link', async () => {
+    const user = userEvent.setup();
+    const snapWithDocs = {
+      ...sampleSnapshot,
+      invoiceSchedules: [
+        {
+          id: 'sched-1',
+          clientName: 'Acme Corp',
+          clientEmail: 'billing@acme.com',
+          projectId: null,
+          currency: 'USD' as const,
+          lineItems: [
+            {
+              id: 'sli-1',
+              label: 'Monthly Retainer',
+              description: '',
+              quantity: '1',
+              unitPriceMicros: '1000000000',
+              discountPercent: '0',
+              lineTotalMicros: '1000000000',
+            },
+          ],
+          subtotalMicros: '1000000000',
+          discountTotalMicros: '0',
+          totalMicros: '1000000000',
+          billingDayOfMonth: 1,
+          dueDayOfMonth: 17,
+          startMonth: '2026-11',
+          endMonth: null,
+          notes: '',
+          status: 'ACTIVE' as const,
+        },
+      ],
+      quotes: [
+        {
+          id: 'quote-1',
+          quoteNumber: 'QUO-2026-0001',
+          clientName: 'Beta LLC',
+          clientEmail: 'finance@beta.com',
+          clientAddress: '',
+          projectId: null,
+          currency: 'USD' as const,
+          issueDate: '2026-11-10',
+          validUntil: '2026-12-10',
+          lineItems: [
+            {
+              id: 'qli-1',
+              label: 'Website Redesign',
+              description: '',
+              quantity: '1',
+              unitPriceMicros: '500000000',
+              discountPercent: '0',
+              lineTotalMicros: '500000000',
+            },
+          ],
+          subtotalMicros: '500000000',
+          discountTotalMicros: '0',
+          totalMicros: '500000000',
+          notes: '',
+          terms: '',
+          status: 'SENT' as const,
+          sentAt: null,
+          sentVia: null,
+          voidReason: null,
+        },
+      ],
+    };
+    mockUseQuery.mockReturnValue({
+      data: { deliveryFinanceV2: snapWithDocs },
+      loading: false,
+      error: undefined,
+      refetch: jest.fn(async () => undefined),
+    });
+
+    // Deep link directly into Recurring Invoices sub-tab with default AED totals
+    const router = renderWorkspace(
+      '/delivery?view=finance&financeView=documents&financeDocSection=recurring',
+    );
+    expect(screen.getByText(/Active Monthly Total \(AED\)/i)).toBeVisible();
+    // 1,000 USD * 3.6725 = 3,672.50 AED
+    expect(screen.getAllByText(/AED\s*3,672\.50/).length).toBeGreaterThan(0);
+
+    // Switch Quotes & Invoices display currency to USD -> persists in URL
+    await user.selectOptions(
+      screen.getByLabelText(/Quotes and invoices display currency/i),
+      'USD',
+    );
+    expect(router.state.location.search).toContain('financeCurrency=USD');
+    expect(screen.getByText(/Active Monthly Total \(USD\)/i)).toBeVisible();
+    expect(screen.getAllByText(/\$1,000\.00/).length).toBeGreaterThan(0);
+
+    // Switch to Invoices sub-tab -> shows USD totals & updates URL
+    await user.click(screen.getByRole('button', { name: /^Invoices \(/i }));
+    expect(router.state.location.search).not.toContain('financeDocSection=');
+    expect(screen.getByText(/Total Invoiced \(USD\)/i)).toBeVisible();
+    expect(screen.getByText(/Balance Due \(USD\)/i)).toBeVisible();
+
+    // Switch to Quotes sub-tab -> shows USD quote totals
+    await user.click(screen.getByRole('button', { name: /^Quotes \(/i }));
+    expect(screen.getByText(/Total Quoted \(USD\)/i)).toBeVisible();
+
+    // Expenses tab inherits USD and supports switching back to AED
+    await user.click(screen.getByRole('link', { name: /Expenses & Assets/i }));
     expect(
-      screen.getByText('One-Time Agreed Fees (Excl. MRR)'),
+      screen.getByText(/Visible Expenses & Assets \(USD\)/i),
     ).toBeVisible();
+    await user.selectOptions(
+      screen.getByLabelText(/Expenses display currency/i),
+      'AED',
+    );
+    expect(router.state.location.search).not.toContain('financeCurrency=');
+    expect(
+      screen.getByText(/Visible Expenses & Assets \(AED\)/i),
+    ).toBeVisible();
+
+    // Liabilities tab shows AED by default and supports switching to USD
+    await user.click(
+      screen.getByRole('link', { name: /Liabilities \(People\)/i }),
+    );
+    expect(
+      screen.getByText(/Liabilities — Money Owed to People \(AED\)/i),
+    ).toBeVisible();
+    await user.selectOptions(
+      screen.getByLabelText(/Liabilities display currency/i),
+      'USD',
+    );
+    expect(
+      screen.getByText(/Liabilities — Money Owed to People \(USD\)/i),
+    ).toBeVisible();
+
+    // Setup tab inherits USD for opening balances table & net opening equity total row
+    await user.click(screen.getByRole('link', { name: /Setup & Exports/i }));
+    expect(screen.getByLabelText(/Setup display currency/i)).toHaveValue('USD');
+    expect(screen.getByText(/Net opening equity \(USD\)/i)).toBeVisible();
+  });
+
+  it('M11 rework: excludes non-expense reversals from Expenses & Assets, buckets Asset reversals into Asset Purchases, and signs Opening Liabilities in Net Opening Equity', async () => {
+    const user = userEvent.setup();
+    const reworkSnap = {
+      ...sampleSnapshot,
+      journals: [
+        ...sampleSnapshot.journals,
+        {
+          id: 'j-asset-1',
+          entryDate: '2026-11-10',
+          entryType: 'ASSET_PURCHASE',
+          category: 'ASSET_EQUIPMENT',
+          title: 'Studio Camera',
+          notes: '',
+          currency: 'AED' as const,
+          amountMicros: '5000000000',
+          fxRateToAed: '1',
+          aedAmountMicros: '5000000000',
+          fundingAccountId: 'cash-aed',
+          fundingAccountName: 'Company Cash (AED)',
+          targetAccountId: 'asset-eq',
+          targetAccountName: 'Equipment & Assets',
+          projectId: null,
+          receiptUrl: null,
+          status: 'POSTED' as const,
+          voidReason: null,
+        },
+        {
+          id: 'j-asset-rev',
+          entryDate: '2026-11-12',
+          entryType: 'REVERSAL',
+          category: 'ASSET_EQUIPMENT',
+          title: 'Reversal: Studio Camera',
+          notes: '',
+          currency: 'AED' as const,
+          amountMicros: '-5000000000',
+          fxRateToAed: '1',
+          aedAmountMicros: '5000000000',
+          fundingAccountId: 'cash-aed',
+          fundingAccountName: 'Company Cash (AED)',
+          targetAccountId: 'asset-eq',
+          targetAccountName: 'Equipment & Assets',
+          projectId: null,
+          receiptUrl: null,
+          status: 'POSTED' as const,
+          reversalOfJournalId: 'j-asset-1',
+          reversalOfEntryType: 'ASSET_PURCHASE',
+          voidReason: null,
+        },
+        {
+          id: 'j-rev-payment',
+          entryDate: '2026-11-15',
+          entryType: 'REVERSAL',
+          category: 'INVOICE_PAYMENT',
+          title: 'Reversal: Client Payment',
+          notes: '',
+          currency: 'AED' as const,
+          amountMicros: '-50000000000',
+          fxRateToAed: '1',
+          aedAmountMicros: '50000000000',
+          fundingAccountId: null,
+          fundingAccountName: null,
+          targetAccountId: 'cash-aed',
+          targetAccountName: 'Company Cash (AED)',
+          projectId: null,
+          receiptUrl: null,
+          status: 'POSTED' as const,
+          reversalOfJournalId: 'j-pay-1',
+          reversalOfEntryType: 'INVOICE_PAYMENT',
+          voidReason: null,
+        },
+      ],
+      openingBalances: [
+        {
+          id: 'open-cash',
+          entryDate: '2026-01-01',
+          entryType: 'OPENING_BALANCE',
+          category: 'OPENING',
+          title: 'Opening Cash',
+          notes: '',
+          currency: 'AED' as const,
+          amountMicros: '100000000000',
+          fxRateToAed: '1',
+          aedAmountMicros: '100000000000',
+          fundingAccountId: null,
+          fundingAccountName: null,
+          targetAccountId: 'cash-aed',
+          targetAccountName: 'Company Cash (AED)',
+          projectId: null,
+          receiptUrl: null,
+          status: 'POSTED' as const,
+          isReversed: false,
+          openingKind: 'CASH' as const,
+          voidReason: null,
+        },
+        {
+          id: 'open-liab',
+          entryDate: '2026-01-01',
+          entryType: 'OPENING_BALANCE',
+          category: 'OPENING',
+          title: 'Opening Owed to Founder',
+          notes: '',
+          currency: 'AED' as const,
+          amountMicros: '20000000000',
+          fxRateToAed: '1',
+          aedAmountMicros: '20000000000',
+          fundingAccountId: null,
+          fundingAccountName: null,
+          targetAccountId: 'liab-hisham',
+          targetAccountName: 'Owed to Hisham',
+          projectId: null,
+          receiptUrl: null,
+          status: 'POSTED' as const,
+          isReversed: false,
+          openingKind: 'PERSON_LIABILITY' as const,
+          voidReason: null,
+        },
+      ],
+    };
+    mockUseQuery.mockReturnValue({
+      data: { deliveryFinanceV2: reworkSnap },
+      loading: false,
+      error: undefined,
+      refetch: jest.fn(async () => undefined),
+    });
+
+    renderWorkspace('/delivery?view=finance&financeView=expenses');
+
+    // Invoice payment reversal must NOT appear in Expenses & Assets view
+    expect(
+      screen.queryByText('Reversal: Client Payment'),
+    ).not.toBeInTheDocument();
+    // Asset purchase + Asset reversal net to AED 0.00 under Asset Purchases card
+    const assetCard = screen
+      .getByText(/Asset Purchases \(AED\)/i)
+      .closest('article')!;
+    expect(within(assetCard).getByText(/AED\s*0\.00/)).toBeInTheDocument();
+
+    // Setup tab subtracts Opening Liability (100k - 20k = 80k Net Opening Equity)
+    await user.click(screen.getByRole('link', { name: /Setup & Exports/i }));
+    const openTable = screen
+      .getByText('Opening Owed to Founder')
+      .closest('table')!;
+    expect(within(openTable).getByText(/AED\s*80,000\.00/)).toBeInTheDocument();
   });
 });
-

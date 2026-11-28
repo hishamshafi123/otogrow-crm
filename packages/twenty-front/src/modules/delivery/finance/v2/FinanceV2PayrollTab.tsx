@@ -1095,38 +1095,112 @@ export const FinanceV2PayrollTab = ({
                     })}
                   </tbody>
                   <tfoot>
-                    <tr>
-                      <td>
-                        {t`Active Total (${displayCurrency})`}
-                        {pausedHeadcount > 0
-                          ? ` · ${t`${activeHeadcount} active`}`
-                          : ''}
-                      </td>
-                      <td data-numeric="true">
-                        {formatUnified(unifiedBaseTotal)}
-                      </td>
-                      <td data-numeric="true">—</td>
-                      <td>—</td>
-                      <td data-numeric="true">
-                        {unifiedDeductionTotal > 0n
-                          ? `-${formatUnified(unifiedDeductionTotal)}`
-                          : '—'}
-                      </td>
-                      <td data-numeric="true">
-                        {unifiedOvertimeTotal > 0n
-                          ? `+${formatUnified(unifiedOvertimeTotal)}`
-                          : '—'}
-                      </td>
-                      <td data-numeric="true">
-                        {unifiedBonusTotal > 0n
-                          ? `+${formatUnified(unifiedBonusTotal)}`
-                          : '—'}
-                      </td>
-                      <td data-numeric="true">
-                        {formatUnified(unifiedNetTotal)}
-                      </td>
-                      <td />
-                    </tr>
+                    {(() => {
+                      const isFiltered =
+                        Boolean(queryLower) || currencyFilter !== 'ALL';
+                      let visibleBase = 0n;
+                      let visibleDeduction = 0n;
+                      let visibleOvertime = 0n;
+                      let visibleBonus = 0n;
+                      let visibleNet = 0n;
+                      let visibleActiveCount = 0;
+                      for (const row of filteredSummaries) {
+                        const prof = profileById.get(row.profileId);
+                        if (prof && !prof.active) continue;
+                        visibleActiveCount += 1;
+                        visibleBase += BigInt(
+                          convertCurrencyMicros(
+                            row.baseSalaryMicros,
+                            row.currency,
+                            displayCurrency,
+                            exchangeRates,
+                          ),
+                        );
+                        visibleDeduction += BigInt(
+                          convertCurrencyMicros(
+                            row.unpaidLeaveDeductionMicros,
+                            row.currency,
+                            displayCurrency,
+                            exchangeRates,
+                          ),
+                        );
+                        visibleOvertime += BigInt(
+                          convertCurrencyMicros(
+                            row.overtimePayMicros,
+                            row.currency,
+                            displayCurrency,
+                            exchangeRates,
+                          ),
+                        );
+                        visibleBonus += BigInt(
+                          convertCurrencyMicros(
+                            row.bonusTotalMicros,
+                            row.currency,
+                            displayCurrency,
+                            exchangeRates,
+                          ),
+                        );
+                        visibleNet += BigInt(
+                          convertCurrencyMicros(
+                            row.netPayableMicros,
+                            row.currency,
+                            displayCurrency,
+                            exchangeRates,
+                          ),
+                        );
+                      }
+                      const footerBase = isFiltered
+                        ? visibleBase
+                        : unifiedBaseTotal;
+                      const footerDeduction = isFiltered
+                        ? visibleDeduction
+                        : unifiedDeductionTotal;
+                      const footerOvertime = isFiltered
+                        ? visibleOvertime
+                        : unifiedOvertimeTotal;
+                      const footerBonus = isFiltered
+                        ? visibleBonus
+                        : unifiedBonusTotal;
+                      const footerNet = isFiltered
+                        ? visibleNet
+                        : unifiedNetTotal;
+                      return (
+                        <tr>
+                          <td>
+                            {isFiltered
+                              ? t`Filtered Active Total (${displayCurrency}) · ${visibleActiveCount}`
+                              : t`Active Total (${displayCurrency})`}
+                            {!isFiltered && pausedHeadcount > 0
+                              ? ` · ${t`${activeHeadcount} active`}`
+                              : ''}
+                          </td>
+                          <td data-numeric="true">
+                            {formatUnified(footerBase)}
+                          </td>
+                          <td data-numeric="true">—</td>
+                          <td>—</td>
+                          <td data-numeric="true">
+                            {footerDeduction > 0n
+                              ? `-${formatUnified(footerDeduction)}`
+                              : '—'}
+                          </td>
+                          <td data-numeric="true">
+                            {footerOvertime > 0n
+                              ? `+${formatUnified(footerOvertime)}`
+                              : '—'}
+                          </td>
+                          <td data-numeric="true">
+                            {footerBonus > 0n
+                              ? `+${formatUnified(footerBonus)}`
+                              : '—'}
+                          </td>
+                          <td data-numeric="true">
+                            {formatUnified(footerNet)}
+                          </td>
+                          <td />
+                        </tr>
+                      );
+                    })()}
                   </tfoot>
                 </StyledFinanceV2Table>
               </StyledFinanceV2TableWrap>
@@ -1350,12 +1424,33 @@ export const FinanceV2PayrollTab = ({
                         </StyledFinanceV2Pill>
                       </td>
                       <td>
-                        {entry.bonusAmountMicros && prof
-                          ? formatFinanceAmountMicros(
+                        {entry.bonusAmountMicros && prof ? (
+                          <>
+                            {formatFinanceAmountMicros(
                               entry.bonusAmountMicros,
                               prof.currency,
-                            )
-                          : t`${entry.days ?? '0'} day(s)`}
+                            )}
+                            {prof.currency !== displayCurrency && (
+                              <div>
+                                <small>
+                                  {`≈ ${formatFinanceAmountMicros(
+                                    roundMicrosToCents(
+                                      convertCurrencyMicros(
+                                        entry.bonusAmountMicros,
+                                        prof.currency,
+                                        displayCurrency,
+                                        exchangeRates,
+                                      ),
+                                    ),
+                                    displayCurrency,
+                                  )}`}
+                                </small>
+                              </div>
+                            )}
+                          </>
+                        ) : (
+                          t`${entry.days ?? '0'} day(s)`
+                        )}
                       </td>
                       <td>
                         {entry.note}

@@ -117,6 +117,65 @@ export const convertAedMicrosToDisplay = (
   return displayCurrency === 'AED' ? converted : roundMicrosToCents(converted);
 };
 
+export const convertAmountToDisplayMicros = (
+  amountMicros: string | bigint,
+  fromCurrency: FinanceV2Currency,
+  displayCurrency: FinanceV2Currency,
+  exchangeRates: Record<string, string>,
+): string => {
+  const converted = convertCurrencyMicros(
+    amountMicros,
+    fromCurrency,
+    displayCurrency,
+    exchangeRates,
+  );
+  return fromCurrency === displayCurrency
+    ? converted
+    : roundMicrosToCents(converted);
+};
+
+export const sumAmountsToDisplayMicros = (
+  items: readonly { amountMicros: string | bigint; currency: string }[],
+  displayCurrency: FinanceV2Currency,
+  exchangeRates: Record<string, string>,
+): string => {
+  let total = 0n;
+  let convertedAny = false;
+  for (const item of items) {
+    const sourceCurrency: FinanceV2Currency = isFinanceV2Currency(item.currency)
+      ? item.currency
+      : 'AED';
+    if (sourceCurrency !== displayCurrency) {
+      convertedAny = true;
+    }
+    total += BigInt(
+      convertCurrencyMicros(
+        item.amountMicros,
+        sourceCurrency,
+        displayCurrency,
+        exchangeRates,
+      ),
+    );
+  }
+  return convertedAny && displayCurrency !== 'AED'
+    ? roundMicrosToCents(total)
+    : total.toString();
+};
+
+export const sumMinorTotalsToDisplayMicros = (
+  totals: readonly { currency: string; amount: number }[],
+  displayCurrency: FinanceV2Currency,
+  exchangeRates: Record<string, string>,
+): string =>
+  sumAmountsToDisplayMicros(
+    totals.map((entry) => ({
+      currency: entry.currency,
+      amountMicros: BigInt(Math.round(entry.amount)) * 10_000n,
+    })),
+    displayCurrency,
+    exchangeRates,
+  );
+
 const formatHundredths = (hundredths: bigint): string => {
   const negative = hundredths < 0n;
   const abs = negative ? -hundredths : hundredths;

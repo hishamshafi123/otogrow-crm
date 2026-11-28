@@ -20,6 +20,11 @@ import { ClientRosterPickerModal } from '@/delivery/client-workspace/ClientRoste
 import { ClientTagEditor } from '@/delivery/client-workspace/ClientTagEditor';
 import { type ClientHubItem } from '@/delivery/client-workspace/client-hub.types';
 import {
+  FINANCE_V2_FALLBACK_FX_RATES,
+  isFinanceV2Currency,
+} from '@/delivery/finance/v2/finance-v2-currency';
+import { type FinanceV2Currency } from '@/delivery/finance/v2/finance-v2.types';
+import {
   clientInitials,
   formatFeeCadenceShort,
   formatMoneyMinor,
@@ -74,6 +79,19 @@ const ClientWorkspaceDirectory = () => {
   const [lastRemoved, setLastRemoved] = useState<
     Pick<ClientHubItem, 'id' | 'name'>[]
   >([]);
+  const [lastAddedIds, setLastAddedIds] = useState<string[]>([]);
+  const [lastObservedCompanyId, setLastObservedCompanyId] = useState<
+    string | null
+  >(selection.companyId);
+  if (lastObservedCompanyId !== selection.companyId) {
+    setLastObservedCompanyId(selection.companyId);
+    if (
+      lastAddedIds.length > 0 &&
+      (!selection.companyId || !lastAddedIds.includes(selection.companyId))
+    ) {
+      setLastAddedIds([]);
+    }
+  }
 
   const state = useClientSetup(
     {
@@ -130,6 +148,48 @@ const ClientWorkspaceDirectory = () => {
         : null,
     [company, hubData],
   );
+  const lastAddedClients = useMemo(
+    () =>
+      hubData && lastAddedIds.length > 0
+        ? hubData.clients.filter((item) => lastAddedIds.includes(item.id))
+        : [],
+    [hubData, lastAddedIds],
+  );
+
+  const baseFinanceCurrency: FinanceV2Currency = isFinanceV2Currency(
+    hubData?.summary.projectedMrr?.baseCurrency,
+  )
+    ? hubData.summary.projectedMrr.baseCurrency
+    : 'AED';
+  const requestedFinanceCurrency = params.get('financeCurrency');
+  const displayCurrency: FinanceV2Currency = isFinanceV2Currency(
+    requestedFinanceCurrency,
+  )
+    ? requestedFinanceCurrency
+    : baseFinanceCurrency;
+  const exchangeRates =
+    hubData?.summary.projectedMrr?.exchangeRates ??
+    FINANCE_V2_FALLBACK_FX_RATES;
+
+  const setDisplayCurrency = (nextCurrency: FinanceV2Currency) => {
+    const next = new URLSearchParams(params);
+    if (nextCurrency === baseFinanceCurrency) next.delete('financeCurrency');
+    else next.set('financeCurrency', nextCurrency);
+    setParams(next);
+  };
+
+  const requestedInvoiceMode = params.get('clientInvoiceMode');
+  const initialInvoiceMode: 'one_off' | 'recurring' | null =
+    requestedInvoiceMode === 'recurring' || requestedInvoiceMode === 'one_off'
+      ? requestedInvoiceMode
+      : null;
+
+  const clearInvoiceMode = () => {
+    if (!params.has('clientInvoiceMode')) return;
+    const next = new URLSearchParams(params);
+    next.delete('clientInvoiceMode');
+    setParams(next);
+  };
 
   const handleRemoveClients = async (
     clients: Pick<ClientHubItem, 'id' | 'name'>[],
@@ -164,7 +224,10 @@ const ClientWorkspaceDirectory = () => {
       action: 'add',
       companyIds: [company.id],
     });
-    if (ok) setLastRemoved([]);
+    if (ok) {
+      setLastRemoved([]);
+      setLastAddedIds([company.id]);
+    }
   };
 
   const activeClientCount = hubData?.summary.totalClients ?? null;
@@ -176,6 +239,13 @@ const ClientWorkspaceDirectory = () => {
         selectedHubClient.finance.fee.currency,
       )}${formatFeeCadenceShort(selectedHubClient.finance.fee.cadence)}`
     : null;
+
+  const allClientsDestination =
+    displayCurrency === 'AED'
+      ? '/delivery?view=clients'
+      : `/delivery?view=clients&financeCurrency=${displayCurrency}`;
+  const financeCurrencyParam =
+    displayCurrency === 'AED' ? '' : `&financeCurrency=${displayCurrency}`;
 
   return (
     <StyledDeliveryStack>
@@ -252,6 +322,51 @@ const ClientWorkspaceDirectory = () => {
         </StyledUndoBanner>
       )}
 
+      {lastAddedClients.length > 0 && hubData?.summary.canManageFinance && (
+        <StyledUndoBanner role="status">
+          <div>
+            <p>
+              {lastAddedClients.length === 1
+                ? t`Added ${lastAddedClients[0].name} to Clients. Create an invoice now — choose recurring or one-off:`
+                : t`Added ${lastAddedClients.length} clients. Choose a client to set up recurring or one-off invoicing:`}
+            </p>
+            <StyledDeliveryRow style={{ marginTop: '6px' }}>
+              {lastAddedClients.slice(0, 4).map((addedClient) => (
+                <StyledDeliveryRow key={addedClient.id}>
+                  {lastAddedClients.length > 1 && (
+                    <strong>{addedClient.name}:</strong>
+                  )}
+                  <Link
+                    data-primary="true"
+                    to={`/delivery?view=clients&clientView=workspace&clientCompany=${addedClient.id}&clientSection=overview&clientInvoiceMode=recurring${financeCurrencyParam}`}
+                    onClick={() => setLastAddedIds([])}
+                  >
+                    <Trans>+ Recurring Invoice</Trans>
+                  </Link>
+                  <Link
+                    to={`/delivery?view=clients&clientView=workspace&clientCompany=${addedClient.id}&clientSection=overview&clientInvoiceMode=one_off${financeCurrencyParam}`}
+                    onClick={() => setLastAddedIds([])}
+                  >
+                    <Trans>+ One-off Invoice</Trans>
+                  </Link>
+                </StyledDeliveryRow>
+              ))}
+              {lastAddedClients.length > 4 && (
+                <small>
+                  {t`+${lastAddedClients.length - 4} more added — open any client card below to create an invoice.`}
+                </small>
+              )}
+            </StyledDeliveryRow>
+          </div>
+          <StyledDeliveryButton
+            type="button"
+            onClick={() => setLastAddedIds([])}
+          >
+            <Trans>Dismiss</Trans>
+          </StyledDeliveryButton>
+        </StyledUndoBanner>
+      )}
+
       {hub.updateError && !pickerOpen && <p role="alert">{hub.updateError}</p>}
 
       {!selection.valid ? (
@@ -299,6 +414,9 @@ const ClientWorkspaceDirectory = () => {
               {hubData && (
                 <ClientOverviewGrid
                   hub={hubData}
+                  displayCurrency={displayCurrency}
+                  exchangeRates={exchangeRates}
+                  onChangeDisplayCurrency={setDisplayCurrency}
                   updatingRoster={hub.updating}
                   onOpenPicker={() => {
                     hub.clearUpdateError();
@@ -321,7 +439,7 @@ const ClientWorkspaceDirectory = () => {
           {isInnerClientView && available && data && !company && (
             <StyledDeliveryStack>
               <StyledClientBackRow>
-                <Link to="/delivery?view=clients">
+                <Link to={allClientsDestination}>
                   <Trans>← All clients</Trans>
                 </Link>
               </StyledClientBackRow>
@@ -349,7 +467,7 @@ const ClientWorkspaceDirectory = () => {
               inert={!available || undefined}
             >
               <StyledClientBackRow>
-                <Link to="/delivery?view=clients">
+                <Link to={allClientsDestination}>
                   <Trans>← All clients</Trans>
                 </Link>
                 <StyledDeliveryRow>
@@ -469,7 +587,12 @@ const ClientWorkspaceDirectory = () => {
                   <Link
                     key={section}
                     aria-current={activeTab === section ? 'page' : undefined}
-                    to={clientWorkspaceDestination({ ...selection, section })}
+                    to={clientWorkspaceDestination({
+                      ...selection,
+                      section,
+                      financeCurrency:
+                        displayCurrency === 'AED' ? null : displayCurrency,
+                    })}
                   >
                     {tabLabels[section]}
                   </Link>
@@ -478,9 +601,16 @@ const ClientWorkspaceDirectory = () => {
 
               {activeTab === 'overview' && (
                 <ClientSelectedOverview
+                  key={company.id}
                   companyId={company.id}
                   companyName={company.name}
                   hubClient={selectedHubClient}
+                  today={hubData?.today}
+                  displayCurrency={displayCurrency}
+                  exchangeRates={exchangeRates}
+                  onChangeDisplayCurrency={setDisplayCurrency}
+                  initialInvoiceMode={initialInvoiceMode}
+                  onConsumeInvoiceMode={clearInvoiceMode}
                   updatingRoster={hub.updating}
                   rosterError={hub.updateError}
                   onUpdateRoster={hub.updateRoster}
@@ -669,6 +799,11 @@ const ClientWorkspaceDirectory = () => {
           const ok = await hub.updateRoster(input);
           if (ok) {
             setLastRemoved([]);
+            if (input.action === 'set' && input.addIds.length > 0) {
+              setLastAddedIds(input.addIds);
+            } else if (input.action === 'add' && input.companyIds.length > 0) {
+              setLastAddedIds(input.companyIds);
+            }
             void state.query.refetch();
           }
           return ok;

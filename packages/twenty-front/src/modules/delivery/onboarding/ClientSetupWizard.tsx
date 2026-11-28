@@ -130,8 +130,7 @@ export const ClientSetupWizard = ({
   const company = current?.selectedCompany;
   const project = current?.projects.find((item) => item.id === projectId);
   const existingPlan = current?.servicePlans.find((item) => item.id === planId);
-  const hasExistingProjects =
-    context.projects.length > 0 || Boolean(projectId);
+  const hasExistingProjects = context.projects.length > 0 || Boolean(projectId);
   const effectiveProjectMode: 'NEW' | 'REUSE' | '' =
     projectMode || (!hasExistingProjects ? 'NEW' : '');
   const effectivePlanMode: 'NEW' | 'REUSE' | '' =
@@ -166,13 +165,13 @@ export const ClientSetupWizard = ({
     effectiveProjectMode === 'REUSE' ? (project?.memberIds ?? []) : memberIds;
   const projectReady = Boolean(
     company &&
-      (effectiveProjectMode === 'REUSE'
-        ? project
-        : effectiveProjectMode === 'NEW' &&
-          projectName.trim() &&
-          memberIds.every((id) =>
-            current?.members.some((member) => member.id === id),
-          )),
+    (effectiveProjectMode === 'REUSE'
+      ? project
+      : effectiveProjectMode === 'NEW' &&
+        projectName.trim() &&
+        memberIds.every((id) =>
+          current?.members.some((member) => member.id === id),
+        )),
   );
   const planRequirements = useServicePlanRequirements(
     plan,
@@ -189,16 +188,16 @@ export const ClientSetupWizard = ({
   const workReady = !firstTask || setupTaskReady(task, context.members, team);
   const stale = Boolean(
     (companyId && openedCompanyToken !== company?.sourceToken) ||
-      (projectId && openedProject?.revision !== project?.revision) ||
-      (planId && openedPlan?.revision !== existingPlan?.revision),
+    (projectId && openedProject?.revision !== project?.revision) ||
+    (planId && openedPlan?.revision !== existingPlan?.revision),
   );
   const editable = Boolean(
     current &&
-      !receipt &&
-      !attempt &&
-      !recoveryOnly &&
-      !state.busy &&
-      !companyRecoveryRequired,
+    !receipt &&
+    !attempt &&
+    !recoveryOnly &&
+    !state.busy &&
+    !companyRecoveryRequired,
   );
   const dirty =
     !receipt &&
@@ -337,7 +336,14 @@ export const ClientSetupWizard = ({
       ? (existingPlan?.name ?? '')
       : plan.name.trim();
 
-  if (receipt) return <ClientSetupReceipt receipt={receipt} />;
+  if (receipt)
+    return (
+      <ClientSetupReceipt
+        receipt={receipt}
+        companyId={company?.id ?? companyId}
+        companyName={company?.name ?? null}
+      />
+    );
   if (recoveryOnly || attempt)
     return (
       <StyledSetupShell>
@@ -465,11 +471,7 @@ export const ClientSetupWizard = ({
                 <Trans>Team</Trans>:
               </span>
               <span className="ctx-value">
-                <Plural
-                  value={team.length}
-                  one="# member"
-                  other="# members"
-                />
+                <Plural value={team.length} one="# member" other="# members" />
               </span>
             </span>
           )}

@@ -923,9 +923,8 @@ export class DeliveryFinanceV2Service {
       BigInt(invoice.totalMicros),
       BigInt(invoice.paidMicros),
     );
-    const { renderFinanceV2PdfBuffer } = await import(
-      'src/modules/delivery/finance-v2/finance-v2-pdf.util'
-    );
+    const { renderFinanceV2PdfBuffer } =
+      await import('src/modules/delivery/finance-v2/finance-v2-pdf.util');
     return renderFinanceV2PdfBuffer({
       kind: 'INVOICE',
       documentNumber: invoice.invoiceNumber,
@@ -1003,9 +1002,8 @@ export class DeliveryFinanceV2Service {
     profile: DeliveryFinanceV2ProfileEntity,
     quote: DeliveryFinanceV2QuoteEntity,
   ): Promise<Buffer> {
-    const { renderFinanceV2PdfBuffer } = await import(
-      'src/modules/delivery/finance-v2/finance-v2-pdf.util'
-    );
+    const { renderFinanceV2PdfBuffer } =
+      await import('src/modules/delivery/finance-v2/finance-v2-pdf.util');
     return renderFinanceV2PdfBuffer({
       kind: 'QUOTE',
       documentNumber: quote.quoteNumber,
@@ -1428,6 +1426,7 @@ export class DeliveryFinanceV2Service {
             clientName: schedule.clientName,
             clientEmail: schedule.clientEmail,
             clientAddress: schedule.clientAddress,
+            companyId: schedule.companyId ?? null,
             projectId: schedule.projectId,
             currency: schedule.currency,
             issueDate,
@@ -2054,852 +2053,944 @@ export class DeliveryFinanceV2Service {
         const currentMonth = monthOfDate(today);
         const fromDate = query.fromDate ?? firstDayOfMonth(currentMonth);
         const toDate = query.toDate ?? today;
-      if (fromDate > toDate) {
-        throw new BadRequestException(
-          'P&L "From" date cannot be later than "To" date.',
-        );
-      }
-      const asOfDate = query.asOfDate ?? today;
-      const payrollMonth = query.payrollMonth ?? currentMonth;
+        if (fromDate > toDate) {
+          throw new BadRequestException(
+            'P&L "From" date cannot be later than "To" date.',
+          );
+        }
+        const asOfDate = query.asOfDate ?? today;
+        const payrollMonth = query.payrollMonth ?? currentMonth;
 
-      const accounts = await manager
-        .getRepository(DeliveryFinanceV2AccountEntity)
-        .find({
-          where: { workspaceId: workspace.id },
-          order: { accountType: 'ASC', name: 'ASC' },
-        });
-      const accountById = new Map(accounts.map((item) => [item.id, item]));
-      const personEmails = new Map(
-        accounts
-          .filter((item) => item.subType === 'PERSON_LIABILITY')
-          .map((item) => [item.id, item.personEmail]),
-      );
-
-      const ledgerLines = await this.loadLedgerLines(manager, workspace.id);
-      const profitAndLoss = calculateProfitAndLoss(
-        ledgerLines,
-        fromDate,
-        toDate,
-        { redactPayrollBreakdown: !canViewPayroll },
-      );
-      const balanceSheet = calculateBalanceSheet(
-        ledgerLines,
-        asOfDate,
-        personEmails,
-      );
-
-      // G6-ACCESS-PRIVACY + M9 SQL pagination: exclude payroll-sensitive journals in SQL *before* LIMIT 500
-      // so high-volume payroll rows never crowd out non-payroll ledger entries for non-admin finance managers.
-      const journalRepo = manager.getRepository(DeliveryFinanceV2JournalEntity);
-      let journals: DeliveryFinanceV2JournalEntity[];
-      if (typeof journalRepo.createQueryBuilder === 'function') {
-        const qb = journalRepo
-          .createQueryBuilder('journal')
-          .where('journal."workspaceId" = :workspaceId', {
-            workspaceId: workspace.id,
+        const accounts = await manager
+          .getRepository(DeliveryFinanceV2AccountEntity)
+          .find({
+            where: { workspaceId: workspace.id },
+            order: { accountType: 'ASC', name: 'ASC' },
           });
-        if (!canViewPayroll) {
-          qb.andWhere('journal."entryType" NOT IN (:...payrollTypes)', {
-            payrollTypes: PAYROLL_JOURNAL_TYPE_LIST,
-          }).andWhere(
-            "UPPER(journal.\"category\") <> 'DIRECT_SALARY' AND UPPER(journal.\"category\") NOT LIKE 'PAYROLL\\_%' ESCAPE '\\'",
-          );
+        const accountById = new Map(accounts.map((item) => [item.id, item]));
+        const personEmails = new Map(
+          accounts
+            .filter((item) => item.subType === 'PERSON_LIABILITY')
+            .map((item) => [item.id, item.personEmail]),
+        );
+
+        const ledgerLines = await this.loadLedgerLines(manager, workspace.id);
+        const profitAndLoss = calculateProfitAndLoss(
+          ledgerLines,
+          fromDate,
+          toDate,
+          { redactPayrollBreakdown: !canViewPayroll },
+        );
+        const balanceSheet = calculateBalanceSheet(
+          ledgerLines,
+          asOfDate,
+          personEmails,
+        );
+
+        // G6-ACCESS-PRIVACY + M9 SQL pagination: exclude payroll-sensitive journals in SQL *before* LIMIT 500
+        // so high-volume payroll rows never crowd out non-payroll ledger entries for non-admin finance managers.
+        const journalRepo = manager.getRepository(
+          DeliveryFinanceV2JournalEntity,
+        );
+        let journals: DeliveryFinanceV2JournalEntity[];
+        if (typeof journalRepo.createQueryBuilder === 'function') {
+          const qb = journalRepo
+            .createQueryBuilder('journal')
+            .where('journal."workspaceId" = :workspaceId', {
+              workspaceId: workspace.id,
+            });
+          if (!canViewPayroll) {
+            qb.andWhere('journal."entryType" NOT IN (:...payrollTypes)', {
+              payrollTypes: PAYROLL_JOURNAL_TYPE_LIST,
+            }).andWhere(
+              "UPPER(journal.\"category\") <> 'DIRECT_SALARY' AND UPPER(journal.\"category\") NOT LIKE 'PAYROLL\\_%' ESCAPE '\\'",
+            );
+          }
+          journals = await qb
+            .orderBy('journal.entryDate', 'DESC')
+            .addOrderBy('journal.createdAt', 'DESC')
+            .take(500)
+            .getMany();
+          if (!canViewPayroll) {
+            journals = journals.filter(
+              (item) => !isPayrollSensitiveJournal(item),
+            );
+          }
+        } else {
+          const fetched = await journalRepo.find({
+            where: { workspaceId: workspace.id },
+            order: { entryDate: 'DESC', createdAt: 'DESC' },
+          });
+          journals = (
+            canViewPayroll
+              ? fetched
+              : fetched.filter((item) => !isPayrollSensitiveJournal(item))
+          ).slice(0, 500);
         }
-        journals = await qb
-          .orderBy('journal.entryDate', 'DESC')
-          .addOrderBy('journal.createdAt', 'DESC')
-          .take(500)
-          .getMany();
-        if (!canViewPayroll) {
-          journals = journals.filter(
-            (item) => !isPayrollSensitiveJournal(item),
-          );
-        }
-      } else {
-        const fetched = await journalRepo.find({
-          where: { workspaceId: workspace.id },
-          order: { entryDate: 'DESC', createdAt: 'DESC' },
+
+        const postedReversalJournals = await journalRepo.findBy({
+          workspaceId: workspace.id,
+          entryType: 'REVERSAL',
+          status: 'POSTED',
         });
-        journals = (
-          canViewPayroll
-            ? fetched
-            : fetched.filter((item) => !isPayrollSensitiveJournal(item))
-        ).slice(0, 500);
-      }
+        const reversedJournalIds = new Set(
+          postedReversalJournals
+            .map((rev) => rev.reversalOfJournalId)
+            .filter((id): id is string => Boolean(id)),
+        );
 
-      const postedReversalJournals = await journalRepo.findBy({
-        workspaceId: workspace.id,
-        entryType: 'REVERSAL',
-        status: 'POSTED',
-      });
-      const reversedJournalIds = new Set(
-        postedReversalJournals
-          .map((rev) => rev.reversalOfJournalId)
-          .filter((id): id is string => Boolean(id)),
-      );
-
-      const allRecurringExpenses = await manager
-        .getRepository(DeliveryFinanceV2RecurringExpenseEntity)
-        .find({
-          where: { workspaceId: workspace.id },
-          order: { status: 'ASC', dayOfMonth: 'ASC', title: 'ASC' },
-        });
-
-      const allPayrollProfiles = await manager
-        .getRepository(DeliveryFinanceV2PayrollProfileEntity)
-        .find({
-          where: { workspaceId: workspace.id },
-          order: { active: 'DESC', employeeName: 'ASC' },
-        });
-      const payrollLinkedRecurringIds = new Set(
-        allPayrollProfiles
-          .map((p) => p.recurringExpenseId)
-          .filter((id): id is string => Boolean(id)),
-      );
-
-      // G6-ACCESS-PRIVACY: Individual employee salaries, payroll adjustments, and internal paid leave rules
-      // are returned strictly to workspace administrators.
-      const recurringExpenses = canViewPayroll
-        ? allRecurringExpenses
-        : allRecurringExpenses.filter(
-            (rule) =>
-              !isPayrollSensitiveRecurring(rule, payrollLinkedRecurringIds),
-          );
-
-      const payrollProfiles = canViewPayroll ? allPayrollProfiles : [];
-
-      const payrollEntries = canViewPayroll
-        ? await manager
-            .getRepository(DeliveryFinanceV2PayrollEntryEntity)
-            .find({
-              where: { workspaceId: workspace.id, month: payrollMonth },
-              order: { eventDate: 'DESC', createdAt: 'DESC' },
-            })
-        : [];
-
-      const payrollSummaries = payrollProfiles.map((prof) =>
-        calculateMonthlyPayroll({
-          profileId: prof.id,
-          employeeName: prof.employeeName,
-          month: payrollMonth,
-          currency: prof.currency,
-          baseSalaryMicros: BigInt(prof.baseSalaryMicros),
-          workingDaysPerMonth: prof.workingDaysPerMonth,
-          paidLeavesPerMonth: prof.paidLeavesPerMonth,
-          entries: payrollEntries.filter(
-            (entry) => entry.profileId === prof.id,
-          ),
-        }),
-      );
-
-      const quotes = await manager
-        .getRepository(DeliveryFinanceV2QuoteEntity)
-        .find({
-          where: { workspaceId: workspace.id },
-          order: { issueDate: 'DESC', createdAt: 'DESC' },
-          take: 250,
-        });
-
-      const invoiceSchedules = await manager
-        .getRepository(DeliveryFinanceV2InvoiceScheduleEntity)
-        .find({
-          where: { workspaceId: workspace.id },
-          order: { status: 'ASC', billingDayOfMonth: 'ASC', clientName: 'ASC' },
-        });
-
-      // Load ALL invoices for accurate unpaid/overdue totals (no silent truncation).
-      const allInvoices = await manager
-        .getRepository(DeliveryFinanceV2InvoiceEntity)
-        .find({
-          where: { workspaceId: workspace.id },
-          order: { dueDate: 'DESC', createdAt: 'DESC' },
-        });
-
-      const invoicePaymentJournals = await manager
-        .getRepository(DeliveryFinanceV2JournalEntity)
-        .find({
+        // Load all OPENING_BALANCE journals independently so they are never truncated after 500 ledger entries.
+        const allOpeningBalanceJournals = await journalRepo.find({
           where: {
             workspaceId: workspace.id,
-            entryType: 'INVOICE_PAYMENT',
+            entryType: 'OPENING_BALANCE',
           },
           order: { entryDate: 'DESC', createdAt: 'DESC' },
         });
-      const paymentsByInvoiceId = new Map<
-        string,
-        {
-          journalId: string;
-          paymentDate: string;
-          amountMicros: string;
-          aedAmountMicros: string;
-          currency: FinanceV2Currency;
-          status: string;
-          reversed: boolean;
-        }[]
-      >();
-      for (const journal of invoicePaymentJournals) {
-        if (
-          journal.sourceRefType === 'INVOICE_PAYMENT' &&
-          journal.sourceRefId
-        ) {
-          const [invoiceId] = journal.sourceRefId.split(':');
-          const list = paymentsByInvoiceId.get(invoiceId) ?? [];
-          list.push({
-            journalId: journal.id,
-            paymentDate: journal.entryDate,
-            amountMicros: journal.amountMicros,
-            aedAmountMicros: journal.aedAmountMicros,
-            currency: journal.currency,
-            status: journal.status,
-            reversed: reversedJournalIds.has(journal.id),
-          });
-          paymentsByInvoiceId.set(invoiceId, list);
+
+        // Resolve original entryType for every REVERSAL row so Expenses & Assets filters and buckets reversals accurately.
+        const journalEntryTypeById = new Map<string, string>();
+        for (const item of journals) {
+          journalEntryTypeById.set(item.id, item.entryType);
         }
-      }
+        for (const item of allOpeningBalanceJournals) {
+          journalEntryTypeById.set(item.id, item.entryType);
+        }
+        const missingOriginalIds = [
+          ...new Set(
+            journals
+              .filter(
+                (item) =>
+                  item.entryType === 'REVERSAL' &&
+                  item.reversalOfJournalId &&
+                  !journalEntryTypeById.has(item.reversalOfJournalId),
+              )
+              .map((item) => item.reversalOfJournalId!),
+          ),
+        ];
+        if (missingOriginalIds.length > 0) {
+          const originals = await Promise.all(
+            missingOriginalIds.map((id) =>
+              journalRepo.findOneBy({ workspaceId: workspace.id, id }),
+            ),
+          );
+          for (const original of originals) {
+            if (original) {
+              journalEntryTypeById.set(original.id, original.entryType);
+            }
+          }
+        }
 
-      let pendingUnpaidAed = BigInt('0');
-      let pendingUnpaidCount = 0;
-      let overdueAed = BigInt('0');
-      let overdueCount = 0;
+        const allRecurringExpenses = await manager
+          .getRepository(DeliveryFinanceV2RecurringExpenseEntity)
+          .find({
+            where: { workspaceId: workspace.id },
+            order: { status: 'ASC', dayOfMonth: 'ASC', title: 'ASC' },
+          });
 
-      const enrichedInvoices = allInvoices.map((invoice) => {
-        const total = BigInt(invoice.totalMicros);
-        const paid = BigInt(invoice.paidMicros);
-        const outstanding = total > paid ? total - paid : BigInt('0');
-        const overdueDays = calculateOverdueDays(
-          invoice.dueDate,
-          today,
-          invoice.status,
-          total,
-          paid,
+        const allPayrollProfiles = await manager
+          .getRepository(DeliveryFinanceV2PayrollProfileEntity)
+          .find({
+            where: { workspaceId: workspace.id },
+            order: { active: 'DESC', employeeName: 'ASC' },
+          });
+        const payrollLinkedRecurringIds = new Set(
+          allPayrollProfiles
+            .map((p) => p.recurringExpenseId)
+            .filter((id): id is string => Boolean(id)),
         );
-        if (invoice.status !== 'VOID' && outstanding > BigInt('0')) {
+
+        // G6-ACCESS-PRIVACY: Individual employee salaries, payroll adjustments, and internal paid leave rules
+        // are returned strictly to workspace administrators.
+        const recurringExpenses = canViewPayroll
+          ? allRecurringExpenses
+          : allRecurringExpenses.filter(
+              (rule) =>
+                !isPayrollSensitiveRecurring(rule, payrollLinkedRecurringIds),
+            );
+
+        const payrollProfiles = canViewPayroll ? allPayrollProfiles : [];
+
+        const payrollEntries = canViewPayroll
+          ? await manager
+              .getRepository(DeliveryFinanceV2PayrollEntryEntity)
+              .find({
+                where: { workspaceId: workspace.id, month: payrollMonth },
+                order: { eventDate: 'DESC', createdAt: 'DESC' },
+              })
+          : [];
+
+        const payrollSummaries = payrollProfiles.map((prof) =>
+          calculateMonthlyPayroll({
+            profileId: prof.id,
+            employeeName: prof.employeeName,
+            month: payrollMonth,
+            currency: prof.currency,
+            baseSalaryMicros: BigInt(prof.baseSalaryMicros),
+            workingDaysPerMonth: prof.workingDaysPerMonth,
+            paidLeavesPerMonth: prof.paidLeavesPerMonth,
+            entries: payrollEntries.filter(
+              (entry) => entry.profileId === prof.id,
+            ),
+          }),
+        );
+
+        const quotes = await manager
+          .getRepository(DeliveryFinanceV2QuoteEntity)
+          .find({
+            where: { workspaceId: workspace.id },
+            order: { issueDate: 'DESC', createdAt: 'DESC' },
+            take: 250,
+          });
+
+        const invoiceSchedules = await manager
+          .getRepository(DeliveryFinanceV2InvoiceScheduleEntity)
+          .find({
+            where: { workspaceId: workspace.id },
+            order: {
+              status: 'ASC',
+              billingDayOfMonth: 'ASC',
+              clientName: 'ASC',
+            },
+          });
+
+        // Load ALL invoices for accurate unpaid/overdue totals (no silent truncation).
+        const allInvoices = await manager
+          .getRepository(DeliveryFinanceV2InvoiceEntity)
+          .find({
+            where: { workspaceId: workspace.id },
+            order: { dueDate: 'DESC', createdAt: 'DESC' },
+          });
+
+        const invoicePaymentJournals = await manager
+          .getRepository(DeliveryFinanceV2JournalEntity)
+          .find({
+            where: {
+              workspaceId: workspace.id,
+              entryType: 'INVOICE_PAYMENT',
+            },
+            order: { entryDate: 'DESC', createdAt: 'DESC' },
+          });
+        const paymentsByInvoiceId = new Map<
+          string,
+          {
+            journalId: string;
+            paymentDate: string;
+            amountMicros: string;
+            aedAmountMicros: string;
+            currency: FinanceV2Currency;
+            status: string;
+            reversed: boolean;
+          }[]
+        >();
+        for (const journal of invoicePaymentJournals) {
+          if (
+            journal.sourceRefType === 'INVOICE_PAYMENT' &&
+            journal.sourceRefId
+          ) {
+            const [invoiceId] = journal.sourceRefId.split(':');
+            const list = paymentsByInvoiceId.get(invoiceId) ?? [];
+            list.push({
+              journalId: journal.id,
+              paymentDate: journal.entryDate,
+              amountMicros: journal.amountMicros,
+              aedAmountMicros: journal.aedAmountMicros,
+              currency: journal.currency,
+              status: journal.status,
+              reversed: reversedJournalIds.has(journal.id),
+            });
+            paymentsByInvoiceId.set(invoiceId, list);
+          }
+        }
+
+        let pendingUnpaidAed = BigInt('0');
+        let pendingUnpaidCount = 0;
+        let overdueAed = BigInt('0');
+        let overdueCount = 0;
+
+        const enrichedInvoices = allInvoices.map((invoice) => {
+          const total = BigInt(invoice.totalMicros);
+          const paid = BigInt(invoice.paidMicros);
+          const outstanding = total > paid ? total - paid : BigInt('0');
+          const overdueDays = calculateOverdueDays(
+            invoice.dueDate,
+            today,
+            invoice.status,
+            total,
+            paid,
+          );
+          if (invoice.status !== 'VOID' && outstanding > BigInt('0')) {
+            const fx = this.resolveFxRate(profile, invoice.currency);
+            const outstandingAed = convertToAedMicros(
+              outstanding,
+              invoice.currency,
+              fx,
+            );
+            pendingUnpaidAed += outstandingAed;
+            pendingUnpaidCount += 1;
+            if (overdueDays > 0) {
+              overdueAed += outstandingAed;
+              overdueCount += 1;
+            }
+          }
+          return {
+            ...invoice,
+            outstandingMicros: outstanding.toString(),
+            overdueDays,
+            payments: paymentsByInvoiceId.get(invoice.id) ?? [],
+            sentAt: invoice.sentAt?.toISOString() ?? null,
+            voidedAt: invoice.voidedAt?.toISOString() ?? null,
+            createdAt: invoice.createdAt.toISOString(),
+            updatedAt: invoice.updatedAt.toISOString(),
+          };
+        });
+
+        // Keep open/unpaid (and most overdue) invoices ahead of paid/voided before slicing for UI display.
+        const sortedInvoices = [...enrichedInvoices].sort((left, right) => {
+          const leftOpen = left.status !== 'PAID' && left.status !== 'VOID';
+          const rightOpen = right.status !== 'PAID' && right.status !== 'VOID';
+          if (leftOpen !== rightOpen) return leftOpen ? -1 : 1;
+          if (leftOpen && left.overdueDays !== right.overdueDays) {
+            return right.overdueDays - left.overdueDays;
+          }
+          return right.dueDate.localeCompare(left.dueDate);
+        });
+
+        // Query exact imported AI spend refs without journal slice truncation.
+        const settledAiSpends = await manager
+          .getRepository(OtogrowAiSpendEntity)
+          .find({
+            where: { workspaceId: workspace.id, state: 'SETTLED' },
+            order: { createdAt: 'DESC' },
+            take: 100,
+          });
+        const candidateSpendIds = settledAiSpends.map((s) => s.id);
+        const importedAiRows =
+          candidateSpendIds.length > 0
+            ? await manager
+                .getRepository(DeliveryFinanceV2JournalEntity)
+                .findBy({
+                  workspaceId: workspace.id,
+                  sourceRefType: 'AI_SPEND',
+                  sourceRefId: In(candidateSpendIds),
+                  status: 'POSTED',
+                })
+            : [];
+        const importedAiRefs = new Set(
+          importedAiRows
+            .map((item) => item.sourceRefId)
+            .filter((value): value is string => Boolean(value)),
+        );
+        const aiSpendCandidates = settledAiSpends
+          .filter(
+            (spend) =>
+              !importedAiRefs.has(spend.id) &&
+              BigInt(spend.actualMicroUsd ?? spend.reservedMicroUsd) >
+                BigInt('0'),
+          )
+          .map((spend) => ({
+            id: spend.id,
+            sourceKind: spend.sourceKind,
+            clientName: spend.clientName,
+            taskName: spend.taskName,
+            amountMicros: spend.actualMicroUsd ?? spend.reservedMicroUsd,
+            currency: 'USD' as FinanceV2Currency,
+            occurredAt: todayIsoDate(
+              spend.settledAt ?? spend.createdAt,
+              profile.timezone,
+            ),
+          }));
+
+        const projects = await manager
+          .getRepository(DeliveryProjectEntity)
+          .find({
+            where: { workspaceId: workspace.id },
+            order: { name: 'ASC' },
+          });
+        const activeMembers = await this.access.listActiveMembers(
+          workspace.id,
+          manager,
+        );
+
+        const previousRange = calculatePreviousPeriodRange(fromDate, toDate);
+        const previousPnl = calculateProfitAndLoss(
+          ledgerLines,
+          previousRange.fromDate,
+          previousRange.toDate,
+        );
+        const monthlyTrend = calculateMonthlyTrend(
+          ledgerLines,
+          toDate.slice(0, 7),
+          6,
+        );
+        const burnAndRunway = calculateBurnAndRunway(
+          ledgerLines,
+          fromDate,
+          toDate,
+          asOfDate,
+          BigInt(balanceSheet.totalCashAedMicros),
+        );
+
+        const agingTotals: Record<
+          FinanceV2InvoiceAgingBucket['key'],
+          { count: number; aed: bigint }
+        > = {
+          NOT_DUE: { count: 0, aed: BigInt('0') },
+          DAYS_1_15: { count: 0, aed: BigInt('0') },
+          DAYS_16_30: { count: 0, aed: BigInt('0') },
+          DAYS_31_PLUS: { count: 0, aed: BigInt('0') },
+        };
+        for (const invoice of enrichedInvoices) {
+          const outstanding = BigInt(invoice.outstandingMicros);
+          if (invoice.status === 'VOID' || outstanding <= BigInt('0')) continue;
           const fx = this.resolveFxRate(profile, invoice.currency);
           const outstandingAed = convertToAedMicros(
             outstanding,
             invoice.currency,
             fx,
           );
-          pendingUnpaidAed += outstandingAed;
-          pendingUnpaidCount += 1;
-          if (overdueDays > 0) {
-            overdueAed += outstandingAed;
-            overdueCount += 1;
-          }
+          const bucketKey: FinanceV2InvoiceAgingBucket['key'] =
+            invoice.overdueDays === 0
+              ? 'NOT_DUE'
+              : invoice.overdueDays <= 15
+                ? 'DAYS_1_15'
+                : invoice.overdueDays <= 30
+                  ? 'DAYS_16_30'
+                  : 'DAYS_31_PLUS';
+          agingTotals[bucketKey].count += 1;
+          agingTotals[bucketKey].aed += outstandingAed;
         }
-        return {
-          ...invoice,
-          outstandingMicros: outstanding.toString(),
-          overdueDays,
-          payments: paymentsByInvoiceId.get(invoice.id) ?? [],
-          sentAt: invoice.sentAt?.toISOString() ?? null,
-          voidedAt: invoice.voidedAt?.toISOString() ?? null,
-          createdAt: invoice.createdAt.toISOString(),
-          updatedAt: invoice.updatedAt.toISOString(),
-        };
-      });
-
-      // Keep open/unpaid (and most overdue) invoices ahead of paid/voided before slicing for UI display.
-      const sortedInvoices = [...enrichedInvoices].sort((left, right) => {
-        const leftOpen = left.status !== 'PAID' && left.status !== 'VOID';
-        const rightOpen = right.status !== 'PAID' && right.status !== 'VOID';
-        if (leftOpen !== rightOpen) return leftOpen ? -1 : 1;
-        if (leftOpen && left.overdueDays !== right.overdueDays) {
-          return right.overdueDays - left.overdueDays;
-        }
-        return right.dueDate.localeCompare(left.dueDate);
-      });
-
-      // Query exact imported AI spend refs without journal slice truncation.
-      const settledAiSpends = await manager
-        .getRepository(OtogrowAiSpendEntity)
-        .find({
-          where: { workspaceId: workspace.id, state: 'SETTLED' },
-          order: { createdAt: 'DESC' },
-          take: 100,
-        });
-      const candidateSpendIds = settledAiSpends.map((s) => s.id);
-      const importedAiRows =
-        candidateSpendIds.length > 0
-          ? await manager.getRepository(DeliveryFinanceV2JournalEntity).findBy({
-              workspaceId: workspace.id,
-              sourceRefType: 'AI_SPEND',
-              sourceRefId: In(candidateSpendIds),
-              status: 'POSTED',
-            })
-          : [];
-      const importedAiRefs = new Set(
-        importedAiRows
-          .map((item) => item.sourceRefId)
-          .filter((value): value is string => Boolean(value)),
-      );
-      const aiSpendCandidates = settledAiSpends
-        .filter(
-          (spend) =>
-            !importedAiRefs.has(spend.id) &&
-            BigInt(spend.actualMicroUsd ?? spend.reservedMicroUsd) >
-              BigInt('0'),
-        )
-        .map((spend) => ({
-          id: spend.id,
-          sourceKind: spend.sourceKind,
-          clientName: spend.clientName,
-          taskName: spend.taskName,
-          amountMicros: spend.actualMicroUsd ?? spend.reservedMicroUsd,
-          currency: 'USD' as FinanceV2Currency,
-          occurredAt: todayIsoDate(
-            spend.settledAt ?? spend.createdAt,
-            profile.timezone,
-          ),
+        const invoiceAging: FinanceV2InvoiceAgingBucket[] = (
+          ['NOT_DUE', 'DAYS_1_15', 'DAYS_16_30', 'DAYS_31_PLUS'] as const
+        ).map((key) => ({
+          key,
+          count: agingTotals[key].count,
+          aedMicros: agingTotals[key].aed.toString(),
         }));
 
-      const projects = await manager.getRepository(DeliveryProjectEntity).find({
-        where: { workspaceId: workspace.id },
-        order: { name: 'ASC' },
-      });
-      const activeMembers = await this.access.listActiveMembers(
-        workspace.id,
-        manager,
-      );
+        const windowStart = today;
+        const windowEnd = addDaysToIsoDate(today, 29);
+        const startMonth = windowStart.slice(0, 7);
+        const endMonth = windowEnd.slice(0, 7);
+        const windowMonths = [
+          ...new Set([
+            previousYearMonth(startMonth),
+            startMonth,
+            nextYearMonth(startMonth),
+            endMonth,
+          ]),
+        ];
 
-      const previousRange = calculatePreviousPeriodRange(fromDate, toDate);
-      const previousPnl = calculateProfitAndLoss(
-        ledgerLines,
-        previousRange.fromDate,
-        previousRange.toDate,
-      );
-      const monthlyTrend = calculateMonthlyTrend(
-        ledgerLines,
-        toDate.slice(0, 7),
-        6,
-      );
-      const burnAndRunway = calculateBurnAndRunway(
-        ledgerLines,
-        fromDate,
-        toDate,
-        asOfDate,
-        BigInt(balanceSheet.totalCashAedMicros),
-      );
-
-      const agingTotals: Record<
-        FinanceV2InvoiceAgingBucket['key'],
-        { count: number; aed: bigint }
-      > = {
-        NOT_DUE: { count: 0, aed: BigInt('0') },
-        DAYS_1_15: { count: 0, aed: BigInt('0') },
-        DAYS_16_30: { count: 0, aed: BigInt('0') },
-        DAYS_31_PLUS: { count: 0, aed: BigInt('0') },
-      };
-      for (const invoice of enrichedInvoices) {
-        const outstanding = BigInt(invoice.outstandingMicros);
-        if (invoice.status === 'VOID' || outstanding <= BigInt('0')) continue;
-        const fx = this.resolveFxRate(profile, invoice.currency);
-        const outstandingAed = convertToAedMicros(
-          outstanding,
-          invoice.currency,
-          fx,
+        // Exclude recurring bills & payroll base occurrences that were already posted or voided.
+        const existingRecurringJournals = await manager
+          .getRepository(DeliveryFinanceV2JournalEntity)
+          .find({
+            where: {
+              workspaceId: workspace.id,
+              sourceRefType: 'RECURRING_EXPENSE',
+            },
+          });
+        const existingRecurringRefs = new Set(
+          existingRecurringJournals
+            .map((item) => item.sourceRefId)
+            .filter((value): value is string => Boolean(value)),
         );
-        const bucketKey: FinanceV2InvoiceAgingBucket['key'] =
-          invoice.overdueDays === 0
-            ? 'NOT_DUE'
-            : invoice.overdueDays <= 15
-              ? 'DAYS_1_15'
-              : invoice.overdueDays <= 30
-                ? 'DAYS_16_30'
-                : 'DAYS_31_PLUS';
-        agingTotals[bucketKey].count += 1;
-        agingTotals[bucketKey].aed += outstandingAed;
-      }
-      const invoiceAging: FinanceV2InvoiceAgingBucket[] = (
-        ['NOT_DUE', 'DAYS_1_15', 'DAYS_16_30', 'DAYS_31_PLUS'] as const
-      ).map((key) => ({
-        key,
-        count: agingTotals[key].count,
-        aedMicros: agingTotals[key].aed.toString(),
-      }));
 
-      const windowStart = today;
-      const windowEnd = addDaysToIsoDate(today, 29);
-      const startMonth = windowStart.slice(0, 7);
-      const endMonth = windowEnd.slice(0, 7);
-      const windowMonths = [
-        ...new Set([
-          previousYearMonth(startMonth),
-          startMonth,
-          nextYearMonth(startMonth),
-          endMonth,
-        ]),
-      ];
-
-      // Exclude recurring bills & payroll base occurrences that were already posted or voided.
-      const existingRecurringJournals = await manager
-        .getRepository(DeliveryFinanceV2JournalEntity)
-        .find({
-          where: {
-            workspaceId: workspace.id,
-            sourceRefType: 'RECURRING_EXPENSE',
-          },
-        });
-      const existingRecurringRefs = new Set(
-        existingRecurringJournals
-          .map((item) => item.sourceRefId)
-          .filter((value): value is string => Boolean(value)),
-      );
-
-      let upcomingRecurringAed = BigInt('0');
-      let upcomingRecurringCount = 0;
-      const recurringById = new Map(
-        allRecurringExpenses.map((rule) => [rule.id, rule]),
-      );
-      for (const rule of recurringExpenses) {
-        if (
-          rule.status !== 'ACTIVE' ||
-          isPayrollSensitiveRecurring(rule, payrollLinkedRecurringIds)
-        ) {
-          continue;
-        }
-        for (const month of windowMonths) {
-          if (month < rule.startMonth) continue;
-          if (rule.endMonth && month > rule.endMonth) continue;
-          if (existingRecurringRefs.has(`${rule.id}:${month}`)) continue;
-          const scheduledDate = resolveScheduledDateForMonth(
-            month,
-            rule.dayOfMonth,
-          );
-          if (scheduledDate >= windowStart && scheduledDate <= windowEnd) {
-            upcomingRecurringAed += convertToAedMicros(
-              BigInt(rule.amountMicros),
-              rule.currency,
-              this.resolveFxRate(profile, rule.currency),
-            );
-            upcomingRecurringCount += 1;
+        let upcomingRecurringAed = BigInt('0');
+        let upcomingRecurringCount = 0;
+        const recurringById = new Map(
+          allRecurringExpenses.map((rule) => [rule.id, rule]),
+        );
+        for (const rule of recurringExpenses) {
+          if (
+            rule.status !== 'ACTIVE' ||
+            isPayrollSensitiveRecurring(rule, payrollLinkedRecurringIds)
+          ) {
+            continue;
           }
-        }
-      }
-
-      let upcomingPayrollAed: bigint | null = canViewPayroll
-        ? BigInt('0')
-        : null;
-      let upcomingPayrollCount: number | null = canViewPayroll ? 0 : null;
-      if (canViewPayroll) {
-        for (const prof of payrollProfiles) {
-          if (!prof.active) continue;
-          const linkedRule = prof.recurringExpenseId
-            ? recurringById.get(prof.recurringExpenseId)
-            : undefined;
-          if (linkedRule && linkedRule.status !== 'ACTIVE') continue;
-          for (const serviceMonth of windowMonths) {
-            if (linkedRule && serviceMonth < linkedRule.startMonth) continue;
-            if (linkedRule?.endMonth && serviceMonth > linkedRule.endMonth) {
-              continue;
-            }
-            if (
-              linkedRule &&
-              existingRecurringRefs.has(`${linkedRule.id}:${serviceMonth}`)
-            ) {
-              continue;
-            }
-            const settlementMonth = resolvePayrollSettlementMonth(
-              serviceMonth,
-              prof.payDayOfMonth,
-              prof.payTiming,
-            );
+          for (const month of windowMonths) {
+            if (month < rule.startMonth) continue;
+            if (rule.endMonth && month > rule.endMonth) continue;
+            if (existingRecurringRefs.has(`${rule.id}:${month}`)) continue;
             const scheduledDate = resolveScheduledDateForMonth(
-              settlementMonth,
-              prof.payDayOfMonth,
+              month,
+              rule.dayOfMonth,
             );
             if (scheduledDate >= windowStart && scheduledDate <= windowEnd) {
-              upcomingPayrollAed =
-                (upcomingPayrollAed ?? BigInt('0')) +
-                convertToAedMicros(
-                  BigInt(prof.baseSalaryMicros),
-                  prof.currency,
-                  this.resolveFxRate(profile, prof.currency),
-                );
-              upcomingPayrollCount = (upcomingPayrollCount ?? 0) + 1;
+              upcomingRecurringAed += convertToAedMicros(
+                BigInt(rule.amountMicros),
+                rule.currency,
+                this.resolveFxRate(profile, rule.currency),
+              );
+              upcomingRecurringCount += 1;
             }
           }
         }
-      }
 
-      let expectedReceivablesAed = BigInt('0');
-      let expectedReceivableCount = 0;
-      const generatedScheduleMonths = new Set<string>();
-      for (const invoice of enrichedInvoices) {
-        // Include VOID invoices too so voided scheduled invoices are never re-counted as upcoming.
-        if (invoice.scheduleId && invoice.scheduleMonth) {
-          generatedScheduleMonths.add(
-            `${invoice.scheduleId}:${invoice.scheduleMonth}`,
-          );
+        let upcomingPayrollAed: bigint | null = canViewPayroll
+          ? BigInt('0')
+          : null;
+        let upcomingPayrollCount: number | null = canViewPayroll ? 0 : null;
+        if (canViewPayroll) {
+          for (const prof of payrollProfiles) {
+            if (!prof.active) continue;
+            const linkedRule = prof.recurringExpenseId
+              ? recurringById.get(prof.recurringExpenseId)
+              : undefined;
+            if (linkedRule && linkedRule.status !== 'ACTIVE') continue;
+            for (const serviceMonth of windowMonths) {
+              if (linkedRule && serviceMonth < linkedRule.startMonth) continue;
+              if (linkedRule?.endMonth && serviceMonth > linkedRule.endMonth) {
+                continue;
+              }
+              if (
+                linkedRule &&
+                existingRecurringRefs.has(`${linkedRule.id}:${serviceMonth}`)
+              ) {
+                continue;
+              }
+              const settlementMonth = resolvePayrollSettlementMonth(
+                serviceMonth,
+                prof.payDayOfMonth,
+                prof.payTiming,
+              );
+              const scheduledDate = resolveScheduledDateForMonth(
+                settlementMonth,
+                prof.payDayOfMonth,
+              );
+              if (scheduledDate >= windowStart && scheduledDate <= windowEnd) {
+                upcomingPayrollAed =
+                  (upcomingPayrollAed ?? BigInt('0')) +
+                  convertToAedMicros(
+                    BigInt(prof.baseSalaryMicros),
+                    prof.currency,
+                    this.resolveFxRate(profile, prof.currency),
+                  );
+                upcomingPayrollCount = (upcomingPayrollCount ?? 0) + 1;
+              }
+            }
+          }
         }
-        const outstanding = BigInt(invoice.outstandingMicros);
-        if (
-          invoice.status !== 'VOID' &&
-          outstanding > BigInt('0') &&
-          invoice.dueDate >= windowStart &&
-          invoice.dueDate <= windowEnd
-        ) {
-          expectedReceivablesAed += convertToAedMicros(
-            outstanding,
-            invoice.currency,
-            this.resolveFxRate(profile, invoice.currency),
-          );
-          expectedReceivableCount += 1;
-        }
-      }
-      for (const schedule of invoiceSchedules) {
-        if (schedule.status !== 'ACTIVE') continue;
-        for (const month of windowMonths) {
-          if (month < schedule.startMonth) continue;
-          if (schedule.endMonth && month > schedule.endMonth) continue;
-          if (generatedScheduleMonths.has(`${schedule.id}:${month}`)) continue;
-          const { dueDate } = resolveRecurringInvoiceDates(
-            month,
-            schedule.billingDayOfMonth,
-            schedule.dueDayOfMonth,
-          );
-          if (dueDate >= windowStart && dueDate <= windowEnd) {
+
+        let expectedReceivablesAed = BigInt('0');
+        let expectedReceivableCount = 0;
+        const generatedScheduleMonths = new Set<string>();
+        for (const invoice of enrichedInvoices) {
+          // Include VOID invoices too so voided scheduled invoices are never re-counted as upcoming.
+          if (invoice.scheduleId && invoice.scheduleMonth) {
+            generatedScheduleMonths.add(
+              `${invoice.scheduleId}:${invoice.scheduleMonth}`,
+            );
+          }
+          const outstanding = BigInt(invoice.outstandingMicros);
+          if (
+            invoice.status !== 'VOID' &&
+            outstanding > BigInt('0') &&
+            invoice.dueDate >= windowStart &&
+            invoice.dueDate <= windowEnd
+          ) {
             expectedReceivablesAed += convertToAedMicros(
-              BigInt(schedule.totalMicros),
-              schedule.currency,
-              this.resolveFxRate(profile, schedule.currency),
+              outstanding,
+              invoice.currency,
+              this.resolveFxRate(profile, invoice.currency),
             );
             expectedReceivableCount += 1;
           }
         }
-      }
-
-      const payrollMonthRevenueAedMicros = canViewPayroll
-        ? calculateProfitAndLoss(
-            ledgerLines,
-            `${payrollMonth}-01`,
-            resolveMonthLastDate(payrollMonth),
-          ).revenueAedMicros
-        : null;
-      const projectNamesById = new Map(
-        projects.map((project) => [project.id, project.name]),
-      );
-      const projectProfitability = calculateProjectProfitability(
-        ledgerLines,
-        fromDate,
-        toDate,
-        projectNamesById,
-        canViewPayroll,
-      );
-
-      const operations = await manager
-        .getRepository(DeliveryOperationsEntity)
-        .findOneBy({ workspaceId: workspace.id });
-      const clientRoster = normalizeClientRoster(operations?.state.clientRoster);
-      const clientFees = operations?.state.clientFees ?? {};
-      const engagements = operations?.state.clients?.engagements ?? [];
-      const effectiveClientIds = resolveEffectiveClientCompanyIds(
-        clientRoster,
-        projects.map((project) => project.companyId),
-        engagements.map((engagement) => engagement.companyId),
-      );
-      let activeClientsForMrr: { id: string; name: string }[] = [];
-      if (effectiveClientIds.length > 0) {
-        let companyRows:
-          | { id: string; name: string; deletedAt?: Date | string | null }[]
-          | null = null;
-        try {
-          const queried = await manager.query(
-            `SELECT id, name, "deletedAt" FROM ${this.delivery.schema(workspace)}."company" WHERE id = ANY($1::uuid[])`,
-            [effectiveClientIds],
-          );
-          if (Array.isArray(queried)) {
-            companyRows = queried as {
-              id: string;
-              name: string;
-              deletedAt?: Date | string | null;
-            }[];
-          }
-        } catch {
-          companyRows = null;
-        }
-        if (companyRows && companyRows.length > 0) {
-          activeClientsForMrr = companyRows
-            .filter((row) => !row.deletedAt)
-            .map((row) => ({
-              id: row.id,
-              name: row.name?.trim() || 'Client',
-            }));
-        } else {
-          const projectNameByCompanyId = new Map<string, string>();
-          for (const project of projects) {
-            if (project.companyId && !projectNameByCompanyId.has(project.companyId)) {
-              projectNameByCompanyId.set(project.companyId, project.name);
+        for (const schedule of invoiceSchedules) {
+          if (schedule.status !== 'ACTIVE') continue;
+          for (const month of windowMonths) {
+            if (month < schedule.startMonth) continue;
+            if (schedule.endMonth && month > schedule.endMonth) continue;
+            if (generatedScheduleMonths.has(`${schedule.id}:${month}`))
+              continue;
+            const { dueDate } = resolveRecurringInvoiceDates(
+              month,
+              schedule.billingDayOfMonth,
+              schedule.dueDayOfMonth,
+            );
+            if (dueDate >= windowStart && dueDate <= windowEnd) {
+              expectedReceivablesAed += convertToAedMicros(
+                BigInt(schedule.totalMicros),
+                schedule.currency,
+                this.resolveFxRate(profile, schedule.currency),
+              );
+              expectedReceivableCount += 1;
             }
           }
-          activeClientsForMrr = effectiveClientIds.map((companyId) => ({
-            id: companyId,
-            name: projectNameByCompanyId.get(companyId) ?? 'Client',
-          }));
         }
-      }
 
-      const projectedMrr = computeProjectedMrrSnapshot({
-        workspaceId: workspace.id,
-        activeClients: activeClientsForMrr,
-        clientFees,
-        projects: projects.map((project) => ({
-          id: project.id,
-          companyId: project.companyId,
-        })),
-        businessRecords: operations?.state.business?.records ?? [],
-        financeV2Invoices: allInvoices.map((invoice) => ({
-          id: invoice.id,
-          clientName: invoice.clientName,
-          projectId: invoice.projectId,
-          currency: invoice.currency,
-          status: invoice.status,
-        })),
-        financeV2PaymentJournals: invoicePaymentJournals.map((journal) => ({
-          id: journal.id,
-          entryDate: journal.entryDate,
-          currency: journal.currency,
-          amountMicros: journal.amountMicros,
-          aedAmountMicros: journal.aedAmountMicros,
-          projectId: journal.projectId,
-          sourceRefType: journal.sourceRefType,
-          sourceRefId: journal.sourceRefId,
-          status: journal.status,
-          reversed: reversedJournalIds.has(journal.id),
-        })),
-        exchangeRates: profile.exchangeRates,
-        timeZone: profile.timezone,
-        month: currentMonth,
-      });
-
-      const analytics: FinanceV2Analytics = {
-        previousPeriod: {
-          fromDate: previousRange.fromDate,
-          toDate: previousRange.toDate,
-          revenueAedMicros: previousPnl.revenueAedMicros,
-          totalExpenseAedMicros: previousPnl.totalExpenseAedMicros,
-          grossProfitAedMicros: previousPnl.grossProfitAedMicros,
-          netProfitAedMicros: previousPnl.netProfitAedMicros,
-        },
-        monthlyTrend,
-        burnAndRunway,
-        invoiceAging,
-        upcomingCommitments30d: {
-          windowStart,
-          windowEnd,
-          recurringExpensesAedMicros: upcomingRecurringAed.toString(),
-          recurringExpenseCount: upcomingRecurringCount,
-          payrollAedMicros:
-            upcomingPayrollAed !== null ? upcomingPayrollAed.toString() : null,
-          payrollCount: upcomingPayrollCount,
-          expectedReceivablesAedMicros: expectedReceivablesAed.toString(),
-          expectedReceivableCount,
-        },
-        payrollMonthRevenueAedMicros,
-        projectProfitability,
-        projectedMrr,
-      };
-
-      const payrollProfileByRecurringId = new Map<
-        string,
-        DeliveryFinanceV2PayrollProfileEntity
-      >();
-      for (const prof of allPayrollProfiles) {
-        if (prof.recurringExpenseId) {
-          payrollProfileByRecurringId.set(prof.recurringExpenseId, prof);
-        }
-      }
-      const recurringCurrentMonthStatusByRuleId = new Map<
-        string,
-        {
-          payTiming: 'SAME_MONTH' | 'FOLLOWING_MONTH' | null;
-          currentMonthTargetMonth: string;
-          currentMonthStatus: 'POSTED' | 'VOID' | 'REVERSED' | 'NOT_POSTED';
-          currentMonthEntryDate: string | null;
-          currentMonthJournalId: string | null;
-        }
-      >();
-      const timestampOf = (value: Date | string | undefined): number => {
-        if (!value) return 0;
-        const ms = value instanceof Date ? value.getTime() : Date.parse(value);
-        return Number.isFinite(ms) ? ms : 0;
-      };
-      for (const rule of recurringExpenses) {
-        const linkedPayroll = payrollProfileByRecurringId.get(rule.id);
-        const payTiming = resolveRecurringPayTiming(rule, linkedPayroll);
-        const targetMonth = resolveCurrentMonthTargetForRecurringRule(
-          rule,
-          linkedPayroll,
-          currentMonth,
+        const payrollMonthRevenueAedMicros = canViewPayroll
+          ? calculateProfitAndLoss(
+              ledgerLines,
+              `${payrollMonth}-01`,
+              resolveMonthLastDate(payrollMonth),
+            ).revenueAedMicros
+          : null;
+        const projectNamesById = new Map(
+          projects.map((project) => [project.id, project.name]),
         );
-        const baseRefId = `${rule.id}:${targetMonth}`;
-        const matching = existingRecurringJournals
-          .filter(
-            (item) =>
-              item.sourceRefId === baseRefId ||
-              Boolean(item.sourceRefId?.startsWith(`${baseRefId}:REPOST:`)),
-          )
-          .sort(
-            (left, right) =>
-              timestampOf(right.createdAt) - timestampOf(left.createdAt) ||
-              right.id.localeCompare(left.id),
-          );
-        const activePosted = matching.find(
-          (item) =>
-            item.status === 'POSTED' && !reversedJournalIds.has(item.id),
+        const projectProfitability = calculateProjectProfitability(
+          ledgerLines,
+          fromDate,
+          toDate,
+          projectNamesById,
+          canViewPayroll,
         );
-        if (activePosted) {
-          recurringCurrentMonthStatusByRuleId.set(rule.id, {
-            payTiming,
-            currentMonthTargetMonth: targetMonth,
-            currentMonthStatus: 'POSTED',
-            currentMonthEntryDate: activePosted.entryDate,
-            currentMonthJournalId: activePosted.id,
-          });
-        } else if (matching.length > 0) {
-          const latest = matching[0];
-          const latestIsReversed =
-            latest.status === 'POSTED' && reversedJournalIds.has(latest.id);
-          recurringCurrentMonthStatusByRuleId.set(rule.id, {
-            payTiming,
-            currentMonthTargetMonth: targetMonth,
-            currentMonthStatus: latestIsReversed ? 'REVERSED' : 'VOID',
-            currentMonthEntryDate: null,
-            currentMonthJournalId: null,
-          });
-        } else {
-          recurringCurrentMonthStatusByRuleId.set(rule.id, {
-            payTiming,
-            currentMonthTargetMonth: targetMonth,
-            currentMonthStatus: 'NOT_POSTED',
-            currentMonthEntryDate: null,
-            currentMonthJournalId: null,
-          });
-        }
-      }
 
-      return {
-        workspaceId: workspace.id,
-        memberId,
-        userWorkspaceId,
-        canManage: canManageFinance(actor),
-        canViewPayroll,
-        today,
-        fromDate,
-        toDate,
-        asOfDate,
-        payrollMonth,
-        profile: {
-          ...profile,
-          // Served via cached REST endpoint /portal/delivery-finance-v2-files/profile/logo
-          // instead of shipping up to 1.5 MB base64 on every 30-second snapshot poll.
-          logoDataUrl: null,
-          hasLogo: Boolean(profile.logoDataUrl),
-          logoUpdatedAt: profile.logoDataUrl
-            ? createHash('sha256')
-                .update(profile.logoDataUrl)
-                .digest('hex')
-                .slice(0, 16)
-            : null,
-          timezone: profile.timezone || FINANCE_V2_DEFAULT_TIMEZONE,
-          lockedThroughDate: profile.lockedThroughDate ?? null,
-          exchangeRates: {
-            ...FINANCE_V2_DEFAULT_FX_RATES,
-            ...profile.exchangeRates,
+        const operations = await manager
+          .getRepository(DeliveryOperationsEntity)
+          .findOneBy({ workspaceId: workspace.id });
+        const clientRoster = normalizeClientRoster(
+          operations?.state.clientRoster,
+        );
+        const clientFees = operations?.state.clientFees ?? {};
+        const engagements = operations?.state.clients?.engagements ?? [];
+        const effectiveClientIds = resolveEffectiveClientCompanyIds(
+          clientRoster,
+          projects.map((project) => project.companyId),
+          engagements.map((engagement) => engagement.companyId),
+        );
+        let activeClientsForMrr: { id: string; name: string }[] = [];
+        if (effectiveClientIds.length > 0) {
+          let companyRows:
+            | { id: string; name: string; deletedAt?: Date | string | null }[]
+            | null = null;
+          try {
+            const queried = await manager.query(
+              `SELECT id, name, "deletedAt" FROM ${this.delivery.schema(workspace)}."company" WHERE id = ANY($1::uuid[])`,
+              [effectiveClientIds],
+            );
+            if (Array.isArray(queried)) {
+              companyRows = queried as {
+                id: string;
+                name: string;
+                deletedAt?: Date | string | null;
+              }[];
+            }
+          } catch {
+            companyRows = null;
+          }
+          if (companyRows && companyRows.length > 0) {
+            activeClientsForMrr = companyRows
+              .filter((row) => !row.deletedAt)
+              .map((row) => ({
+                id: row.id,
+                name: row.name?.trim() || 'Client',
+              }));
+          } else {
+            const projectNameByCompanyId = new Map<string, string>();
+            for (const project of projects) {
+              if (
+                project.companyId &&
+                !projectNameByCompanyId.has(project.companyId)
+              ) {
+                projectNameByCompanyId.set(project.companyId, project.name);
+              }
+            }
+            activeClientsForMrr = effectiveClientIds.map((companyId) => ({
+              id: companyId,
+              name: projectNameByCompanyId.get(companyId) ?? 'Client',
+            }));
+          }
+        }
+
+        const projectedMrr = computeProjectedMrrSnapshot({
+          workspaceId: workspace.id,
+          activeClients: activeClientsForMrr,
+          clientFees,
+          projects: projects.map((project) => ({
+            id: project.id,
+            companyId: project.companyId,
+          })),
+          businessRecords: operations?.state.business?.records ?? [],
+          financeV2Invoices: allInvoices.map((invoice) => ({
+            id: invoice.id,
+            clientName: invoice.clientName,
+            companyId: invoice.companyId ?? null,
+            projectId: invoice.projectId,
+            currency: invoice.currency,
+            status: invoice.status,
+          })),
+          financeV2PaymentJournals: invoicePaymentJournals.map((journal) => ({
+            id: journal.id,
+            entryDate: journal.entryDate,
+            currency: journal.currency,
+            amountMicros: journal.amountMicros,
+            aedAmountMicros: journal.aedAmountMicros,
+            projectId: journal.projectId,
+            sourceRefType: journal.sourceRefType,
+            sourceRefId: journal.sourceRefId,
+            status: journal.status,
+            reversed: reversedJournalIds.has(journal.id),
+          })),
+          exchangeRates: profile.exchangeRates,
+          timeZone: profile.timezone,
+          month: currentMonth,
+        });
+
+        const analytics: FinanceV2Analytics = {
+          previousPeriod: {
+            fromDate: previousRange.fromDate,
+            toDate: previousRange.toDate,
+            revenueAedMicros: previousPnl.revenueAedMicros,
+            totalExpenseAedMicros: previousPnl.totalExpenseAedMicros,
+            grossProfitAedMicros: previousPnl.grossProfitAedMicros,
+            netProfitAedMicros: previousPnl.netProfitAedMicros,
           },
-        },
-        accounts: accounts.map((account) => ({
-          id: account.id,
-          code: account.code,
-          name: account.name,
-          accountType: account.accountType,
-          subType: account.subType,
-          currency: account.currency,
-          personName: account.personName,
-          personEmail: account.personEmail,
-          active: account.active,
-        })),
-        profitAndLoss,
-        balanceSheet,
-        analytics,
-        pendingReceivables: {
-          count: pendingUnpaidCount,
-          totalAedMicros: pendingUnpaidAed.toString(),
-          overdueCount,
-          overdueAedMicros: overdueAed.toString(),
-        },
-        journals: journals.map((item) => ({
-          ...item,
-          isReversed: reversedJournalIds.has(item.id),
-          fundingAccountName: item.fundingAccountId
-            ? (accountById.get(item.fundingAccountId)?.name ?? null)
-            : null,
-          targetAccountName: item.targetAccountId
-            ? (accountById.get(item.targetAccountId)?.name ?? null)
-            : null,
-          voidedAt: item.voidedAt?.toISOString() ?? null,
-          createdAt: item.createdAt.toISOString(),
-          updatedAt: item.updatedAt.toISOString(),
-        })),
-        recurringExpenses: recurringExpenses.map((rule) => {
-          const monthState = recurringCurrentMonthStatusByRuleId.get(rule.id);
-          return {
-            ...rule,
-            fundingAccountName:
-              accountById.get(rule.fundingAccountId)?.name ?? 'Unknown account',
-            payTiming: monthState?.payTiming ?? null,
-            currentMonthTargetMonth:
-              monthState?.currentMonthTargetMonth ?? currentMonth,
-            currentMonthStatus: monthState?.currentMonthStatus ?? 'NOT_POSTED',
-            currentMonthEntryDate: monthState?.currentMonthEntryDate ?? null,
-            currentMonthJournalId: monthState?.currentMonthJournalId ?? null,
-            createdAt: rule.createdAt.toISOString(),
-            updatedAt: rule.updatedAt.toISOString(),
-          };
-        }),
-        payrollProfiles: payrollProfiles.map((prof) => {
-          const linkedRule = prof.recurringExpenseId
-            ? recurringById.get(prof.recurringExpenseId)
-            : undefined;
-          return {
-            ...prof,
-            payTiming:
-              prof.payTiming ??
-              (prof.payDayOfMonth <= 10 ? 'FOLLOWING_MONTH' : 'SAME_MONTH'),
-            startMonth: linkedRule?.startMonth ?? null,
-            fundingAccountName:
-              accountById.get(prof.fundingAccountId)?.name ?? 'Unknown account',
-            createdAt: prof.createdAt.toISOString(),
-            updatedAt: prof.updatedAt.toISOString(),
-          };
-        }),
-        payrollSummaries,
-        payrollEntries: payrollEntries.map((entry) => ({
-          ...entry,
-          createdAt: entry.createdAt.toISOString(),
-        })),
-        quotes: quotes.map((quote) => ({
-          ...quote,
-          sentAt: quote.sentAt?.toISOString() ?? null,
-          voidedAt: quote.voidedAt?.toISOString() ?? null,
-          createdAt: quote.createdAt.toISOString(),
-          updatedAt: quote.updatedAt.toISOString(),
-        })),
-        invoiceSchedules: invoiceSchedules.map((schedule) => ({
-          ...schedule,
-          createdAt: schedule.createdAt.toISOString(),
-          updatedAt: schedule.updatedAt.toISOString(),
-        })),
-        invoices: sortedInvoices.slice(0, 250),
-        aiSpendCandidates,
-        projects: projects.map((project) => ({
-          id: project.id,
-          name: project.name,
-        })),
-        members: activeMembers.map((member) => ({
-          id: member.memberId,
-          name: member.name,
-        })),
-      };
+          monthlyTrend,
+          burnAndRunway,
+          invoiceAging,
+          upcomingCommitments30d: {
+            windowStart,
+            windowEnd,
+            recurringExpensesAedMicros: upcomingRecurringAed.toString(),
+            recurringExpenseCount: upcomingRecurringCount,
+            payrollAedMicros:
+              upcomingPayrollAed !== null
+                ? upcomingPayrollAed.toString()
+                : null,
+            payrollCount: upcomingPayrollCount,
+            expectedReceivablesAedMicros: expectedReceivablesAed.toString(),
+            expectedReceivableCount,
+          },
+          payrollMonthRevenueAedMicros,
+          projectProfitability,
+          projectedMrr,
+        };
+
+        const payrollProfileByRecurringId = new Map<
+          string,
+          DeliveryFinanceV2PayrollProfileEntity
+        >();
+        for (const prof of allPayrollProfiles) {
+          if (prof.recurringExpenseId) {
+            payrollProfileByRecurringId.set(prof.recurringExpenseId, prof);
+          }
+        }
+        const recurringCurrentMonthStatusByRuleId = new Map<
+          string,
+          {
+            payTiming: 'SAME_MONTH' | 'FOLLOWING_MONTH' | null;
+            currentMonthTargetMonth: string;
+            currentMonthStatus: 'POSTED' | 'VOID' | 'REVERSED' | 'NOT_POSTED';
+            currentMonthEntryDate: string | null;
+            currentMonthJournalId: string | null;
+          }
+        >();
+        const timestampOf = (value: Date | string | undefined): number => {
+          if (!value) return 0;
+          const ms =
+            value instanceof Date ? value.getTime() : Date.parse(value);
+          return Number.isFinite(ms) ? ms : 0;
+        };
+        for (const rule of recurringExpenses) {
+          const linkedPayroll = payrollProfileByRecurringId.get(rule.id);
+          const payTiming = resolveRecurringPayTiming(rule, linkedPayroll);
+          const targetMonth = resolveCurrentMonthTargetForRecurringRule(
+            rule,
+            linkedPayroll,
+            currentMonth,
+          );
+          const baseRefId = `${rule.id}:${targetMonth}`;
+          const matching = existingRecurringJournals
+            .filter(
+              (item) =>
+                item.sourceRefId === baseRefId ||
+                Boolean(item.sourceRefId?.startsWith(`${baseRefId}:REPOST:`)),
+            )
+            .sort(
+              (left, right) =>
+                timestampOf(right.createdAt) - timestampOf(left.createdAt) ||
+                right.id.localeCompare(left.id),
+            );
+          const activePosted = matching.find(
+            (item) =>
+              item.status === 'POSTED' && !reversedJournalIds.has(item.id),
+          );
+          if (activePosted) {
+            recurringCurrentMonthStatusByRuleId.set(rule.id, {
+              payTiming,
+              currentMonthTargetMonth: targetMonth,
+              currentMonthStatus: 'POSTED',
+              currentMonthEntryDate: activePosted.entryDate,
+              currentMonthJournalId: activePosted.id,
+            });
+          } else if (matching.length > 0) {
+            const latest = matching[0];
+            const latestIsReversed =
+              latest.status === 'POSTED' && reversedJournalIds.has(latest.id);
+            recurringCurrentMonthStatusByRuleId.set(rule.id, {
+              payTiming,
+              currentMonthTargetMonth: targetMonth,
+              currentMonthStatus: latestIsReversed ? 'REVERSED' : 'VOID',
+              currentMonthEntryDate: null,
+              currentMonthJournalId: null,
+            });
+          } else {
+            recurringCurrentMonthStatusByRuleId.set(rule.id, {
+              payTiming,
+              currentMonthTargetMonth: targetMonth,
+              currentMonthStatus: 'NOT_POSTED',
+              currentMonthEntryDate: null,
+              currentMonthJournalId: null,
+            });
+          }
+        }
+
+        return {
+          workspaceId: workspace.id,
+          memberId,
+          userWorkspaceId,
+          canManage: canManageFinance(actor),
+          canViewPayroll,
+          today,
+          fromDate,
+          toDate,
+          asOfDate,
+          payrollMonth,
+          profile: {
+            ...profile,
+            // Served via cached REST endpoint /portal/delivery-finance-v2-files/profile/logo
+            // instead of shipping up to 1.5 MB base64 on every 30-second snapshot poll.
+            logoDataUrl: null,
+            hasLogo: Boolean(profile.logoDataUrl),
+            logoUpdatedAt: profile.logoDataUrl
+              ? createHash('sha256')
+                  .update(profile.logoDataUrl)
+                  .digest('hex')
+                  .slice(0, 16)
+              : null,
+            timezone: profile.timezone || FINANCE_V2_DEFAULT_TIMEZONE,
+            lockedThroughDate: profile.lockedThroughDate ?? null,
+            exchangeRates: {
+              ...FINANCE_V2_DEFAULT_FX_RATES,
+              ...profile.exchangeRates,
+            },
+          },
+          accounts: accounts.map((account) => ({
+            id: account.id,
+            code: account.code,
+            name: account.name,
+            accountType: account.accountType,
+            subType: account.subType,
+            currency: account.currency,
+            personName: account.personName,
+            personEmail: account.personEmail,
+            active: account.active,
+          })),
+          profitAndLoss,
+          balanceSheet,
+          analytics,
+          pendingReceivables: {
+            count: pendingUnpaidCount,
+            totalAedMicros: pendingUnpaidAed.toString(),
+            overdueCount,
+            overdueAedMicros: overdueAed.toString(),
+          },
+          journals: journals.map((item) => ({
+            ...item,
+            isReversed: reversedJournalIds.has(item.id),
+            reversalOfEntryType: item.reversalOfJournalId
+              ? (journalEntryTypeById.get(item.reversalOfJournalId) ?? null)
+              : null,
+            fundingAccountName: item.fundingAccountId
+              ? (accountById.get(item.fundingAccountId)?.name ?? null)
+              : null,
+            targetAccountName: item.targetAccountId
+              ? (accountById.get(item.targetAccountId)?.name ?? null)
+              : null,
+            voidedAt: item.voidedAt?.toISOString() ?? null,
+            createdAt: item.createdAt.toISOString(),
+            updatedAt: item.updatedAt.toISOString(),
+          })),
+          openingBalances: allOpeningBalanceJournals.map((item) => {
+            const targetAccount = item.targetAccountId
+              ? accountById.get(item.targetAccountId)
+              : undefined;
+            const openingKind: 'CASH' | 'FIXED_ASSET' | 'PERSON_LIABILITY' =
+              targetAccount?.subType === 'PERSON_LIABILITY'
+                ? 'PERSON_LIABILITY'
+                : targetAccount?.subType === 'FIXED_ASSET'
+                  ? 'FIXED_ASSET'
+                  : 'CASH';
+            return {
+              ...item,
+              isReversed: reversedJournalIds.has(item.id),
+              openingKind,
+              fundingAccountName: item.fundingAccountId
+                ? (accountById.get(item.fundingAccountId)?.name ?? null)
+                : null,
+              targetAccountName: targetAccount?.name ?? null,
+              voidedAt: item.voidedAt?.toISOString() ?? null,
+              createdAt: item.createdAt.toISOString(),
+              updatedAt: item.updatedAt.toISOString(),
+            };
+          }),
+          recurringExpenses: recurringExpenses.map((rule) => {
+            const monthState = recurringCurrentMonthStatusByRuleId.get(rule.id);
+            return {
+              ...rule,
+              fundingAccountName:
+                accountById.get(rule.fundingAccountId)?.name ??
+                'Unknown account',
+              payTiming: monthState?.payTiming ?? null,
+              currentMonthTargetMonth:
+                monthState?.currentMonthTargetMonth ?? currentMonth,
+              currentMonthStatus:
+                monthState?.currentMonthStatus ?? 'NOT_POSTED',
+              currentMonthEntryDate: monthState?.currentMonthEntryDate ?? null,
+              currentMonthJournalId: monthState?.currentMonthJournalId ?? null,
+              createdAt: rule.createdAt.toISOString(),
+              updatedAt: rule.updatedAt.toISOString(),
+            };
+          }),
+          payrollProfiles: payrollProfiles.map((prof) => {
+            const linkedRule = prof.recurringExpenseId
+              ? recurringById.get(prof.recurringExpenseId)
+              : undefined;
+            return {
+              ...prof,
+              payTiming:
+                prof.payTiming ??
+                (prof.payDayOfMonth <= 10 ? 'FOLLOWING_MONTH' : 'SAME_MONTH'),
+              startMonth: linkedRule?.startMonth ?? null,
+              fundingAccountName:
+                accountById.get(prof.fundingAccountId)?.name ??
+                'Unknown account',
+              createdAt: prof.createdAt.toISOString(),
+              updatedAt: prof.updatedAt.toISOString(),
+            };
+          }),
+          payrollSummaries,
+          payrollEntries: payrollEntries.map((entry) => ({
+            ...entry,
+            createdAt: entry.createdAt.toISOString(),
+          })),
+          quotes: quotes.map((quote) => ({
+            ...quote,
+            sentAt: quote.sentAt?.toISOString() ?? null,
+            voidedAt: quote.voidedAt?.toISOString() ?? null,
+            createdAt: quote.createdAt.toISOString(),
+            updatedAt: quote.updatedAt.toISOString(),
+          })),
+          invoiceSchedules: invoiceSchedules.map((schedule) => ({
+            ...schedule,
+            createdAt: schedule.createdAt.toISOString(),
+            updatedAt: schedule.updatedAt.toISOString(),
+          })),
+          invoices: sortedInvoices.slice(0, 250),
+          totalInvoicesCount: sortedInvoices.length,
+          aiSpendCandidates,
+          projects: projects.map((project) => ({
+            id: project.id,
+            name: project.name,
+          })),
+          members: activeMembers.map((member) => ({
+            id: member.memberId,
+            name: member.name,
+          })),
+        };
       });
 
     const firstPass = await readOnce(true);
@@ -4937,6 +5028,7 @@ export class DeliveryFinanceV2Service {
                 clientName: quote.clientName,
                 clientEmail: quote.clientEmail,
                 clientAddress: quote.clientAddress,
+                companyId: null,
                 projectId: quote.projectId,
                 currency: quote.currency,
                 issueDate,
@@ -4982,6 +5074,7 @@ export class DeliveryFinanceV2Service {
                 clientName: quote.clientName,
                 clientEmail: quote.clientEmail,
                 clientAddress: quote.clientAddress,
+                companyId: null,
                 projectId: quote.projectId,
                 currency: quote.currency,
                 lineItems: quote.lineItems,
@@ -5052,6 +5145,9 @@ export class DeliveryFinanceV2Service {
               existing.clientName = input.clientName;
               existing.clientEmail = input.clientEmail;
               existing.clientAddress = input.clientAddress;
+              if (input.companyId !== undefined) {
+                existing.companyId = input.companyId;
+              }
               if (input.projectId !== undefined) {
                 existing.projectId = input.projectId;
               }
@@ -5067,6 +5163,25 @@ export class DeliveryFinanceV2Service {
               }
               invoice = existing;
             } else {
+              const deterministicId = input.clientRequestId
+                ? deterministicUuidFromSeed(
+                    `finance-v2:saveInvoice:${workspace.id}:${input.clientRequestId}`,
+                  )
+                : null;
+              if (deterministicId) {
+                const existingIdempotentInvoice = await repo.findOneBy({
+                  workspaceId: workspace.id,
+                  id: deterministicId,
+                });
+                if (existingIdempotentInvoice) {
+                  return {
+                    ok: true,
+                    invoiceId: existingIdempotentInvoice.id,
+                    invoiceNumber: existingIdempotentInvoice.invoiceNumber,
+                    idempotent: true,
+                  };
+                }
+              }
               const invoiceNumber = await this.nextDocumentNumber(
                 manager,
                 profile,
@@ -5074,7 +5189,7 @@ export class DeliveryFinanceV2Service {
                 input.issueDate,
               );
               invoice = repo.create({
-                id: randomUUID(),
+                id: deterministicId ?? randomUUID(),
                 workspaceId: workspace.id,
                 invoiceNumber,
                 scheduleId: null,
@@ -5083,6 +5198,7 @@ export class DeliveryFinanceV2Service {
                 clientName: input.clientName,
                 clientEmail: input.clientEmail,
                 clientAddress: input.clientAddress,
+                companyId: input.companyId ?? null,
                 projectId: input.projectId ?? null,
                 currency: input.currency,
                 issueDate: input.issueDate,
@@ -5151,6 +5267,9 @@ export class DeliveryFinanceV2Service {
               existing.clientName = input.clientName;
               existing.clientEmail = input.clientEmail;
               existing.clientAddress = input.clientAddress;
+              if (input.companyId !== undefined) {
+                existing.companyId = input.companyId;
+              }
               if (input.projectId !== undefined) {
                 existing.projectId = input.projectId;
               }
@@ -5170,12 +5289,31 @@ export class DeliveryFinanceV2Service {
               }
               schedule = await repo.save(existing);
             } else {
+              const deterministicId = input.clientRequestId
+                ? deterministicUuidFromSeed(
+                    `finance-v2:saveInvoiceSchedule:${workspace.id}:${input.clientRequestId}`,
+                  )
+                : null;
+              if (deterministicId) {
+                const existingIdempotentSchedule = await repo.findOneBy({
+                  workspaceId: workspace.id,
+                  id: deterministicId,
+                });
+                if (existingIdempotentSchedule) {
+                  return {
+                    ok: true,
+                    scheduleId: existingIdempotentSchedule.id,
+                    idempotent: true,
+                  };
+                }
+              }
               schedule = repo.create({
-                id: randomUUID(),
+                id: deterministicId ?? randomUUID(),
                 workspaceId: workspace.id,
                 clientName: input.clientName,
                 clientEmail: input.clientEmail,
                 clientAddress: input.clientAddress,
+                companyId: input.companyId ?? null,
                 projectId: input.projectId ?? null,
                 currency: input.currency,
                 lineItems: totals.lineItems,
@@ -6180,6 +6318,7 @@ export class DeliveryFinanceV2Service {
       clientName: params.clientName.trim() || params.title,
       clientEmail: '',
       clientAddress: '',
+      companyId: null,
       projectId: params.projectId,
       currency: params.currency,
       issueDate: params.date,
@@ -6446,7 +6585,10 @@ export class DeliveryFinanceV2Service {
       }
     } else if (params.businessRecord) {
       const { id, category, externalReference } = params.businessRecord;
-      if (category === 'INCOME' && externalReference.startsWith('receivable:')) {
+      if (
+        category === 'INCOME' &&
+        externalReference.startsWith('receivable:')
+      ) {
         const receivableId = externalReference.slice('receivable:'.length);
         const linkedInvoiceId = deterministicClientReceivableInvoiceId(
           params.workspaceId,
@@ -6544,10 +6686,7 @@ export class DeliveryFinanceV2Service {
     const clientFinanceRecords = records.filter(
       (
         record,
-      ): record is Extract<
-        (typeof records)[number],
-        { kind: 'FINANCE' }
-      > =>
+      ): record is Extract<(typeof records)[number], { kind: 'FINANCE' }> =>
         record.kind === 'FINANCE' &&
         Boolean(record.companyId) &&
         record.status !== 'VOID' &&
@@ -6577,9 +6716,7 @@ export class DeliveryFinanceV2Service {
             record.category === 'INCOME' &&
             record.externalReference.startsWith('receivable:'),
         )
-        .map((record) =>
-          record.externalReference.slice('receivable:'.length),
-        ),
+        .map((record) => record.externalReference.slice('receivable:'.length)),
     );
 
     for (const record of clientFinanceRecords) {
@@ -6616,7 +6753,10 @@ export class DeliveryFinanceV2Service {
           receivableId,
         );
         const invoice = invoiceById.get(invoiceId);
-        if (invoice && (invoice.status === 'PAID' || invoice.status === 'VOID')) {
+        if (
+          invoice &&
+          (invoice.status === 'PAID' || invoice.status === 'VOID')
+        ) {
           continue;
         }
         const alreadyRecorded =
@@ -6651,10 +6791,7 @@ export class DeliveryFinanceV2Service {
       const clientFinanceRecords = records.filter(
         (
           record,
-        ): record is Extract<
-          (typeof records)[number],
-          { kind: 'FINANCE' }
-        > =>
+        ): record is Extract<(typeof records)[number], { kind: 'FINANCE' }> =>
           record.kind === 'FINANCE' &&
           Boolean(record.companyId) &&
           record.status !== 'VOID' &&

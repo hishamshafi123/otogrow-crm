@@ -8,23 +8,30 @@ import {
   parseFinanceAmountMicros,
 } from '@/delivery/finance/finance-money';
 import {
+  addDaysIso,
+  buildExchangeRateNote,
   calculateDraftDocumentTotals,
   computeDefaultReversalDate,
+  convertAedMicrosToDisplay,
+  convertAmountToDisplayMicros,
   createFinanceV2RequestId,
   isFinanceV2AmountMicrosWithinLimit,
   isValidDiscountPercent,
   isValidPositiveFxRate,
   isValidPositiveQuantity,
+  sumAmountsToDisplayMicros,
 } from '@/delivery/finance/v2/finance-v2-currency';
 import {
   StyledFinanceV2ActionGroup,
   StyledFinanceV2FormGrid,
   StyledFinanceV2HeaderRow,
+  StyledFinanceV2HeroGrid,
   StyledFinanceV2InlineEditor,
   StyledFinanceV2Notice,
   StyledFinanceV2Panel,
   StyledFinanceV2Pill,
   StyledFinanceV2Stack,
+  StyledFinanceV2StatCard,
   StyledFinanceV2SubTabButton,
   StyledFinanceV2SubTabs,
   StyledFinanceV2Table,
@@ -47,6 +54,10 @@ import { REACT_APP_SERVER_BASE_URL } from '~/config';
 type FinanceV2QuotesInvoicesTabProps = {
   data: FinanceV2Snapshot;
   busy: boolean;
+  displayCurrency?: FinanceV2Currency;
+  onChangeDisplayCurrency?: (currency: FinanceV2Currency) => void;
+  activeSection?: 'invoices' | 'recurring' | 'quotes';
+  onChangeSection?: (section: 'invoices' | 'recurring' | 'quotes') => void;
   onRunCommand: FinanceV2CommandRunner;
 };
 
@@ -66,25 +77,38 @@ const EMPTY_LINE: DraftLineItem = {
   discountPercent: '0',
 };
 
-const addDaysIso = (isoDate: string, days: number): string => {
-  const [y, m, d] = isoDate.split('-').map(Number);
-  const next = new Date(Date.UTC(y, m - 1, d + days));
-  return next.toISOString().slice(0, 10);
-};
-
 const parseMoney = (raw: string): string | null =>
   parseFinanceAmountMicros(raw.replaceAll(',', '').trim());
 
 export const FinanceV2QuotesInvoicesTab = ({
   data,
   busy,
+  displayCurrency = 'AED',
+  onChangeDisplayCurrency,
+  activeSection,
+  onChangeSection,
   onRunCommand,
 }: FinanceV2QuotesInvoicesTabProps) => {
   const { t } = useLingui();
   const store = useStore();
-  const [section, setSection] = useState<'invoices' | 'recurring' | 'quotes'>(
-    'invoices',
-  );
+  const [internalSection, setInternalSection] = useState<
+    'invoices' | 'recurring' | 'quotes'
+  >(activeSection ?? 'invoices');
+  const section = activeSection ?? internalSection;
+  const exchangeRates = data.profile.exchangeRates;
+  const formatDisplayFromNative = (
+    amountMicros: string | bigint,
+    fromCurrency: FinanceV2Currency,
+  ) =>
+    formatFinanceAmountMicros(
+      convertAmountToDisplayMicros(
+        amountMicros,
+        fromCurrency,
+        displayCurrency,
+        exchangeRates,
+      ),
+      displayCurrency,
+    );
   const [formError, setFormError] = useState('');
   const [infoNotice, setInfoNotice] = useState('');
 
@@ -137,6 +161,7 @@ export const FinanceV2QuotesInvoicesTab = ({
   const [notes, setNotes] = useState('');
   const [terms, setTerms] = useState(data.profile.defaultQuoteTerms);
   const [lines, setLines] = useState<DraftLineItem[]>([{ ...EMPTY_LINE }]);
+  const [docRequestId, setDocRequestId] = useState(createFinanceV2RequestId);
 
   // Payment inline panel
   const [payingInvoice, setPayingInvoice] = useState<FinanceV2Invoice | null>(
@@ -209,6 +234,7 @@ export const FinanceV2QuotesInvoicesTab = ({
     setNotes(defaultNotes);
     setTerms(data.profile.defaultQuoteTerms);
     setLines([{ ...EMPTY_LINE }]);
+    setDocRequestId(createFinanceV2RequestId());
   };
 
   const closeAllPanels = () => {
@@ -235,7 +261,11 @@ export const FinanceV2QuotesInvoicesTab = ({
 
   const switchSection = (next: 'invoices' | 'recurring' | 'quotes') => {
     closeAllPanels();
-    setSection(next);
+    if (onChangeSection) {
+      onChangeSection(next);
+    } else {
+      setInternalSection(next);
+    }
   };
 
   const toDraftLines = (
@@ -931,7 +961,9 @@ export const FinanceV2QuotesInvoicesTab = ({
     if (!lineItems) return;
     const res = await onRunCommand({
       action: 'saveInvoice',
-      ...(editingInvoiceId ? { id: editingInvoiceId } : {}),
+      ...(editingInvoiceId
+        ? { id: editingInvoiceId }
+        : { clientRequestId: docRequestId }),
       clientName: clientName.trim(),
       clientEmail: clientEmail.trim(),
       clientAddress: clientAddress.trim(),
@@ -944,6 +976,8 @@ export const FinanceV2QuotesInvoicesTab = ({
     });
     if (res) {
       closeAllPanels();
+    } else if (!editingInvoiceId) {
+      setDocRequestId(createFinanceV2RequestId());
     }
   };
 
@@ -1077,7 +1111,9 @@ export const FinanceV2QuotesInvoicesTab = ({
     if (!lineItems) return;
     const res = await onRunCommand({
       action: 'saveInvoiceSchedule',
-      ...(editingScheduleId ? { id: editingScheduleId } : {}),
+      ...(editingScheduleId
+        ? { id: editingScheduleId }
+        : { clientRequestId: docRequestId }),
       clientName: clientName.trim(),
       clientEmail: clientEmail.trim(),
       clientAddress: clientAddress.trim(),
@@ -1092,6 +1128,8 @@ export const FinanceV2QuotesInvoicesTab = ({
     });
     if (res) {
       closeAllPanels();
+    } else if (!editingScheduleId) {
+      setDocRequestId(createFinanceV2RequestId());
     }
   };
 
@@ -1410,6 +1448,118 @@ export const FinanceV2QuotesInvoicesTab = ({
     return true;
   });
 
+  const currentMonth = data.today.slice(0, 7);
+  const activeFilteredInvoices = filteredInvoices.filter(
+    (invoice) => invoice.status !== 'VOID',
+  );
+  const invoicesTotalDisplayMicros = sumAmountsToDisplayMicros(
+    activeFilteredInvoices.map((invoice) => ({
+      amountMicros: invoice.totalMicros,
+      currency: invoice.currency,
+    })),
+    displayCurrency,
+    exchangeRates,
+  );
+  // Sum historical booked AED from posted non-reversed payments so Collected matches Dashboard P&L.
+  let invoicesCollectedBookedAed = 0n;
+  const fallbackCollectedItems: { amountMicros: string; currency: string }[] =
+    [];
+  for (const invoice of activeFilteredInvoices) {
+    if (Array.isArray(invoice.payments)) {
+      const postedPayments = invoice.payments.filter(
+        (payment) => payment.status === 'POSTED' && !payment.reversed,
+      );
+      for (const payment of postedPayments) {
+        invoicesCollectedBookedAed += BigInt(payment.aedAmountMicros);
+      }
+    } else if (BigInt(invoice.paidMicros) > 0n) {
+      fallbackCollectedItems.push({
+        amountMicros: invoice.paidMicros,
+        currency: invoice.currency,
+      });
+    }
+  }
+  const invoicesCollectedDisplayMicros = (
+    BigInt(
+      convertAedMicrosToDisplay(
+        invoicesCollectedBookedAed,
+        displayCurrency,
+        exchangeRates,
+      ),
+    ) +
+    BigInt(
+      sumAmountsToDisplayMicros(
+        fallbackCollectedItems,
+        displayCurrency,
+        exchangeRates,
+      ),
+    )
+  ).toString();
+  const invoicesOutstandingDisplayMicros = sumAmountsToDisplayMicros(
+    activeFilteredInvoices.map((invoice) => ({
+      amountMicros: invoice.outstandingMicros,
+      currency: invoice.currency,
+    })),
+    displayCurrency,
+    exchangeRates,
+  );
+
+  const activeSchedules = data.invoiceSchedules.filter(
+    (schedule) =>
+      schedule.status === 'ACTIVE' &&
+      schedule.startMonth <= currentMonth &&
+      (!schedule.endMonth || schedule.endMonth >= currentMonth),
+  );
+  const activeSchedulesDisplayMicros = sumAmountsToDisplayMicros(
+    activeSchedules.map((schedule) => ({
+      amountMicros: schedule.totalMicros,
+      currency: schedule.currency,
+    })),
+    displayCurrency,
+    exchangeRates,
+  );
+
+  const activeFilteredQuotes = filteredQuotes.filter(
+    (quote) => quote.status !== 'VOID',
+  );
+  const openFilteredQuotes = activeFilteredQuotes.filter(
+    (quote) => quote.status === 'DRAFT' || quote.status === 'SENT',
+  );
+  const quotesTotalDisplayMicros = sumAmountsToDisplayMicros(
+    activeFilteredQuotes.map((quote) => ({
+      amountMicros: quote.totalMicros,
+      currency: quote.currency,
+    })),
+    displayCurrency,
+    exchangeRates,
+  );
+  const quotesOpenDisplayMicros = sumAmountsToDisplayMicros(
+    openFilteredQuotes.map((quote) => ({
+      amountMicros: quote.totalMicros,
+      currency: quote.currency,
+    })),
+    displayCurrency,
+    exchangeRates,
+  );
+  const invoicesFxNote = buildExchangeRateNote(
+    activeFilteredInvoices.map((invoice) => invoice.currency),
+    displayCurrency,
+    exchangeRates,
+  );
+  const schedulesFxNote = buildExchangeRateNote(
+    activeSchedules.map((schedule) => schedule.currency),
+    displayCurrency,
+    exchangeRates,
+  );
+  const quotesFxNote = buildExchangeRateNote(
+    activeFilteredQuotes.map((quote) => quote.currency),
+    displayCurrency,
+    exchangeRates,
+  );
+  const invoicesTruncated = Boolean(
+    data.totalInvoicesCount && data.totalInvoicesCount > data.invoices.length,
+  );
+
   return (
     <StyledFinanceV2Stack>
       <StyledFinanceV2HeaderRow>
@@ -1437,58 +1587,76 @@ export const FinanceV2QuotesInvoicesTab = ({
           </StyledFinanceV2SubTabButton>
         </StyledFinanceV2SubTabs>
 
-        {data.canManage && (
-          <StyledFinanceV2ActionGroup>
-            {section === 'invoices' && (
-              <StyledDeliveryButton
-                type="button"
-                data-primary="true"
-                onClick={() => {
-                  const wasCreating = showInvoiceForm && !editingInvoiceId;
-                  closeAllPanels();
-                  if (!wasCreating) {
-                    resetFormFields(data.profile.defaultInvoiceNotes);
-                    setShowInvoiceForm(true);
-                  }
-                }}
+        <StyledFinanceV2ActionGroup>
+          {onChangeDisplayCurrency && (
+            <label>
+              <Trans>Display currency</Trans>
+              <select
+                aria-label={t`Quotes and invoices display currency`}
+                value={displayCurrency}
+                onChange={(event) =>
+                  onChangeDisplayCurrency(
+                    event.target.value as FinanceV2Currency,
+                  )
+                }
               >
-                <Trans>+ New Invoice</Trans>
-              </StyledDeliveryButton>
-            )}
-            {section === 'recurring' && (
-              <StyledDeliveryButton
-                type="button"
-                data-primary="true"
-                onClick={() => {
-                  const wasCreating = showScheduleForm && !editingScheduleId;
-                  closeAllPanels();
-                  if (!wasCreating) {
-                    resetFormFields(data.profile.defaultInvoiceNotes);
-                    setShowScheduleForm(true);
-                  }
-                }}
-              >
-                <Trans>+ New Recurring Invoice</Trans>
-              </StyledDeliveryButton>
-            )}
-            {section === 'quotes' && (
-              <StyledDeliveryButton
-                type="button"
-                data-primary="true"
-                onClick={() => {
-                  const wasCreating = showQuoteForm && !editingQuoteId;
-                  closeAllPanels();
-                  if (!wasCreating) {
-                    resetFormFields('');
-                    setShowQuoteForm(true);
-                  }
-                }}
-              >
-                <Trans>+ New Quote</Trans>
-              </StyledDeliveryButton>
-            )}
-          </StyledFinanceV2ActionGroup>
-        )}
+                {FINANCE_V2_CURRENCIES.map((code) => (
+                  <option key={code} value={code}>
+                    {code}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+          {data.canManage && section === 'invoices' && (
+            <StyledDeliveryButton
+              type="button"
+              data-primary="true"
+              onClick={() => {
+                const wasCreating = showInvoiceForm && !editingInvoiceId;
+                closeAllPanels();
+                if (!wasCreating) {
+                  resetFormFields(data.profile.defaultInvoiceNotes);
+                  setShowInvoiceForm(true);
+                }
+              }}
+            >
+              <Trans>+ New Invoice</Trans>
+            </StyledDeliveryButton>
+          )}
+          {data.canManage && section === 'recurring' && (
+            <StyledDeliveryButton
+              type="button"
+              data-primary="true"
+              onClick={() => {
+                const wasCreating = showScheduleForm && !editingScheduleId;
+                closeAllPanels();
+                if (!wasCreating) {
+                  resetFormFields(data.profile.defaultInvoiceNotes);
+                  setShowScheduleForm(true);
+                }
+              }}
+            >
+              <Trans>+ New Recurring Invoice</Trans>
+            </StyledDeliveryButton>
+          )}
+          {data.canManage && section === 'quotes' && (
+            <StyledDeliveryButton
+              type="button"
+              data-primary="true"
+              onClick={() => {
+                const wasCreating = showQuoteForm && !editingQuoteId;
+                closeAllPanels();
+                if (!wasCreating) {
+                  resetFormFields('');
+                  setShowQuoteForm(true);
+                }
+              }}
+            >
+              <Trans>+ New Quote</Trans>
+            </StyledDeliveryButton>
+          )}
+        </StyledFinanceV2ActionGroup>
       </StyledFinanceV2HeaderRow>
 
       {formError && !hasInlineRowPanel && (
@@ -1575,6 +1743,53 @@ export const FinanceV2QuotesInvoicesTab = ({
                   </label>
                 )}
               </StyledFinanceV2FormGrid>
+            )}
+
+            {invoicesTruncated && (
+              <StyledFinanceV2Notice data-tone="info" role="status">
+                {t`Showing the latest ${data.invoices.length} of ${data.totalInvoicesCount ?? data.invoices.length} invoices. Totals below reflect visible loaded rows; Dashboard shows full workspace receivables.`}
+              </StyledFinanceV2Notice>
+            )}
+            {filteredInvoices.length > 0 && (
+              <StyledFinanceV2HeroGrid>
+                <StyledFinanceV2StatCard>
+                  <small>{t`Total Invoiced (${displayCurrency})`}</small>
+                  <strong>
+                    {formatFinanceAmountMicros(
+                      invoicesTotalDisplayMicros,
+                      displayCurrency,
+                    )}
+                  </strong>
+                  <p>
+                    {t`${activeFilteredInvoices.length} non-void invoices`}
+                    {invoicesFxNote ? ` · ${invoicesFxNote}` : ''}
+                  </p>
+                </StyledFinanceV2StatCard>
+                <StyledFinanceV2StatCard>
+                  <small>{t`Collected (${displayCurrency})`}</small>
+                  <strong>
+                    {formatFinanceAmountMicros(
+                      invoicesCollectedDisplayMicros,
+                      displayCurrency,
+                    )}
+                  </strong>
+                  <p>
+                    <Trans>Payments recorded in Finance</Trans>
+                  </p>
+                </StyledFinanceV2StatCard>
+                <StyledFinanceV2StatCard data-highlight="true">
+                  <small>{t`Balance Due (${displayCurrency})`}</small>
+                  <strong>
+                    {formatFinanceAmountMicros(
+                      invoicesOutstandingDisplayMicros,
+                      displayCurrency,
+                    )}
+                  </strong>
+                  <p>
+                    <Trans>Open unpaid invoice balance</Trans>
+                  </p>
+                </StyledFinanceV2StatCard>
+              </StyledFinanceV2HeroGrid>
             )}
 
             {data.invoices.length === 0 ? (
@@ -1701,12 +1916,33 @@ export const FinanceV2QuotesInvoicesTab = ({
                                 invoice.totalMicros,
                                 invoice.currency,
                               )}
+                              {invoice.currency !== displayCurrency && (
+                                <div>
+                                  <small>
+                                    {`≈ ${formatDisplayFromNative(
+                                      invoice.totalMicros,
+                                      invoice.currency,
+                                    )}`}
+                                  </small>
+                                </div>
+                              )}
                             </td>
                             <td data-numeric="true">
                               {formatFinanceAmountMicros(
                                 invoice.outstandingMicros,
                                 invoice.currency,
                               )}
+                              {invoice.currency !== displayCurrency &&
+                                BigInt(invoice.outstandingMicros) > 0n && (
+                                  <div>
+                                    <small>
+                                      {`≈ ${formatDisplayFromNative(
+                                        invoice.outstandingMicros,
+                                        invoice.currency,
+                                      )}`}
+                                    </small>
+                                  </div>
+                                )}
                               {postedPayments.map((payment) => {
                                 const lockedThroughDate =
                                   data.profile.lockedThroughDate ?? null;
@@ -2110,6 +2346,26 @@ export const FinanceV2QuotesInvoicesTab = ({
                       );
                     })}
                   </tbody>
+                  <tfoot>
+                    <tr>
+                      <td colSpan={4}>
+                        {t`Total (${activeFilteredInvoices.length} non-void in ${displayCurrency})`}
+                      </td>
+                      <td data-numeric="true">
+                        {formatFinanceAmountMicros(
+                          invoicesTotalDisplayMicros,
+                          displayCurrency,
+                        )}
+                      </td>
+                      <td data-numeric="true">
+                        {formatFinanceAmountMicros(
+                          invoicesOutstandingDisplayMicros,
+                          displayCurrency,
+                        )}
+                      </td>
+                      <td />
+                    </tr>
+                  </tfoot>
                 </StyledFinanceV2Table>
               </StyledFinanceV2TableWrap>
             )}
@@ -2129,6 +2385,32 @@ export const FinanceV2QuotesInvoicesTab = ({
             <h3>
               <Trans>Recurring Invoice Schedules</Trans>
             </h3>
+            {data.invoiceSchedules.length > 0 && (
+              <StyledFinanceV2HeroGrid>
+                <StyledFinanceV2StatCard data-highlight="true">
+                  <small>{t`Active Monthly Total (${displayCurrency})`}</small>
+                  <strong>
+                    {formatFinanceAmountMicros(
+                      activeSchedulesDisplayMicros,
+                      displayCurrency,
+                    )}
+                  </strong>
+                  <p>
+                    {t`${activeSchedules.length} active this month`}
+                    {schedulesFxNote ? ` · ${schedulesFxNote}` : ''}
+                  </p>
+                </StyledFinanceV2StatCard>
+                <StyledFinanceV2StatCard>
+                  <small>
+                    <Trans>Total Schedules</Trans>
+                  </small>
+                  <strong>{data.invoiceSchedules.length}</strong>
+                  <p>
+                    {t`${data.invoiceSchedules.length - activeSchedules.length} paused or stopped`}
+                  </p>
+                </StyledFinanceV2StatCard>
+              </StyledFinanceV2HeroGrid>
+            )}
             {data.invoiceSchedules.length === 0 ? (
               <p>
                 <Trans>No recurring client invoices scheduled yet.</Trans>
@@ -2183,7 +2465,12 @@ export const FinanceV2QuotesInvoicesTab = ({
                             <td>
                               {t`Creates on day ${schedule.billingDayOfMonth} · Due day ${schedule.dueDayOfMonth}`}
                               <div>
-                                <small>{t`Since ${schedule.startMonth}`}</small>
+                                <small>
+                                  {t`Since ${schedule.startMonth}`}
+                                  {schedule.endMonth
+                                    ? ` · ${t`Ends ${schedule.endMonth}`}`
+                                    : ''}
+                                </small>
                               </div>
                             </td>
                             <td>
@@ -2201,6 +2488,16 @@ export const FinanceV2QuotesInvoicesTab = ({
                               {formatFinanceAmountMicros(
                                 schedule.totalMicros,
                                 schedule.currency,
+                              )}
+                              {schedule.currency !== displayCurrency && (
+                                <div>
+                                  <small>
+                                    {`≈ ${formatDisplayFromNative(
+                                      schedule.totalMicros,
+                                      schedule.currency,
+                                    )}`}
+                                  </small>
+                                </div>
                               )}
                             </td>
                             <td>
@@ -2315,6 +2612,20 @@ export const FinanceV2QuotesInvoicesTab = ({
                       );
                     })}
                   </tbody>
+                  <tfoot>
+                    <tr>
+                      <td colSpan={3}>
+                        {t`Active monthly total (${activeSchedules.length} in ${displayCurrency})`}
+                      </td>
+                      <td data-numeric="true">
+                        {formatFinanceAmountMicros(
+                          activeSchedulesDisplayMicros,
+                          displayCurrency,
+                        )}
+                      </td>
+                      <td />
+                    </tr>
+                  </tfoot>
                 </StyledFinanceV2Table>
               </StyledFinanceV2TableWrap>
             )}
@@ -2391,6 +2702,34 @@ export const FinanceV2QuotesInvoicesTab = ({
                   </label>
                 )}
               </StyledFinanceV2FormGrid>
+            )}
+
+            {filteredQuotes.length > 0 && (
+              <StyledFinanceV2HeroGrid>
+                <StyledFinanceV2StatCard data-highlight="true">
+                  <small>{t`Total Quoted (${displayCurrency})`}</small>
+                  <strong>
+                    {formatFinanceAmountMicros(
+                      quotesTotalDisplayMicros,
+                      displayCurrency,
+                    )}
+                  </strong>
+                  <p>
+                    {t`${activeFilteredQuotes.length} non-void quotes`}
+                    {quotesFxNote ? ` · ${quotesFxNote}` : ''}
+                  </p>
+                </StyledFinanceV2StatCard>
+                <StyledFinanceV2StatCard>
+                  <small>{t`Open Quotes (${displayCurrency})`}</small>
+                  <strong>
+                    {formatFinanceAmountMicros(
+                      quotesOpenDisplayMicros,
+                      displayCurrency,
+                    )}
+                  </strong>
+                  <p>{t`${openFilteredQuotes.length} draft or sent quotes`}</p>
+                </StyledFinanceV2StatCard>
+              </StyledFinanceV2HeroGrid>
             )}
 
             {data.quotes.length === 0 ? (
@@ -2492,6 +2831,16 @@ export const FinanceV2QuotesInvoicesTab = ({
                               {formatFinanceAmountMicros(
                                 quote.totalMicros,
                                 quote.currency,
+                              )}
+                              {quote.currency !== displayCurrency && (
+                                <div>
+                                  <small>
+                                    {`≈ ${formatDisplayFromNative(
+                                      quote.totalMicros,
+                                      quote.currency,
+                                    )}`}
+                                  </small>
+                                </div>
                               )}
                             </td>
                             <td>
@@ -2880,6 +3229,20 @@ export const FinanceV2QuotesInvoicesTab = ({
                       );
                     })}
                   </tbody>
+                  <tfoot>
+                    <tr>
+                      <td colSpan={3}>
+                        {t`Total quoted (${activeFilteredQuotes.length} non-void in ${displayCurrency})`}
+                      </td>
+                      <td data-numeric="true">
+                        {formatFinanceAmountMicros(
+                          quotesTotalDisplayMicros,
+                          displayCurrency,
+                        )}
+                      </td>
+                      <td />
+                    </tr>
+                  </tfoot>
                 </StyledFinanceV2Table>
               </StyledFinanceV2TableWrap>
             )}

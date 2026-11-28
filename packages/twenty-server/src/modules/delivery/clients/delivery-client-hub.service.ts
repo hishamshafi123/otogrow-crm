@@ -16,6 +16,7 @@ import {
 import { DeliveryOperationsEntity } from 'src/modules/delivery/entities/delivery-operations.entity';
 import { DeliveryProjectEntity } from 'src/modules/delivery/entities/delivery-project.entity';
 import { DeliveryFinanceV2InvoiceEntity } from 'src/modules/delivery/finance-v2/entities/delivery-finance-v2-invoice.entity';
+import { DeliveryFinanceV2InvoiceScheduleEntity } from 'src/modules/delivery/finance-v2/entities/delivery-finance-v2-invoice-schedule.entity';
 import { DeliveryFinanceV2JournalEntity } from 'src/modules/delivery/finance-v2/entities/delivery-finance-v2-journal.entity';
 import { DeliveryFinanceV2ProfileEntity } from 'src/modules/delivery/finance-v2/entities/delivery-finance-v2-profile.entity';
 import { newDeliveryOperations } from 'src/modules/delivery/operations/delivery-operations.types';
@@ -31,6 +32,7 @@ import {
   normalizeClientTags,
   parseClientRosterUpdate,
   resolveEffectiveClientCompanyIds,
+  type ClientHubFinanceV2InvoiceScheduleSource,
   type ClientHubFinanceV2InvoiceSource,
   type ClientHubFinanceV2PaymentJournalSource,
   type ClientHubTaskSource,
@@ -159,35 +161,46 @@ export class DeliveryClientHubService {
         const financeReadable = canReadFinance(actor);
         const financeManageable = canManageFinance(actor);
         let financeV2Invoices: ClientHubFinanceV2InvoiceSource[] = [];
+        let financeV2InvoiceSchedules: ClientHubFinanceV2InvoiceScheduleSource[] =
+          [];
         let financeV2PaymentJournals: ClientHubFinanceV2PaymentJournalSource[] =
           [];
         let exchangeRates: Record<string, string> | null = null;
         let timeZone: string | null = null;
         if (financeReadable) {
-          const [v2Invoices, v2PaymentJournals, v2Reversals, v2Profile] =
-            await Promise.all([
-              manager.getRepository(DeliveryFinanceV2InvoiceEntity).find({
-                where: { workspaceId: workspace.id },
-                order: { dueDate: 'DESC', createdAt: 'DESC' },
-              }),
-              manager.getRepository(DeliveryFinanceV2JournalEntity).find({
-                where: {
-                  workspaceId: workspace.id,
-                  entryType: 'INVOICE_PAYMENT',
-                },
-                order: { entryDate: 'DESC', createdAt: 'DESC' },
-              }),
-              manager.getRepository(DeliveryFinanceV2JournalEntity).find({
-                where: {
-                  workspaceId: workspace.id,
-                  entryType: 'REVERSAL',
-                  status: 'POSTED',
-                },
-              }),
-              manager
-                .getRepository(DeliveryFinanceV2ProfileEntity)
-                .findOneBy({ workspaceId: workspace.id }),
-            ]);
+          const [
+            v2Invoices,
+            v2InvoiceSchedules,
+            v2PaymentJournals,
+            v2Reversals,
+            v2Profile,
+          ] = await Promise.all([
+            manager.getRepository(DeliveryFinanceV2InvoiceEntity).find({
+              where: { workspaceId: workspace.id },
+              order: { dueDate: 'DESC', createdAt: 'DESC' },
+            }),
+            manager.getRepository(DeliveryFinanceV2InvoiceScheduleEntity).find({
+              where: { workspaceId: workspace.id },
+              order: { createdAt: 'DESC' },
+            }),
+            manager.getRepository(DeliveryFinanceV2JournalEntity).find({
+              where: {
+                workspaceId: workspace.id,
+                entryType: 'INVOICE_PAYMENT',
+              },
+              order: { entryDate: 'DESC', createdAt: 'DESC' },
+            }),
+            manager.getRepository(DeliveryFinanceV2JournalEntity).find({
+              where: {
+                workspaceId: workspace.id,
+                entryType: 'REVERSAL',
+                status: 'POSTED',
+              },
+            }),
+            manager
+              .getRepository(DeliveryFinanceV2ProfileEntity)
+              .findOneBy({ workspaceId: workspace.id }),
+          ]);
           exchangeRates = v2Profile?.exchangeRates ?? null;
           timeZone = v2Profile?.timezone ?? null;
           const reversedIds = new Set(
@@ -199,6 +212,7 @@ export class DeliveryClientHubService {
             id: invoice.id,
             invoiceNumber: invoice.invoiceNumber,
             clientName: invoice.clientName,
+            companyId: invoice.companyId ?? null,
             projectId: invoice.projectId,
             currency: invoice.currency,
             issueDate: invoice.issueDate,
@@ -207,6 +221,29 @@ export class DeliveryClientHubService {
             paidMicros: invoice.paidMicros,
             status: invoice.status,
             notes: invoice.notes,
+            lineItemsSummary: (invoice.lineItems ?? [])
+              .map((line) => line.label)
+              .filter(Boolean)
+              .join(', '),
+          }));
+          financeV2InvoiceSchedules = v2InvoiceSchedules.map((schedule) => ({
+            id: schedule.id,
+            clientName: schedule.clientName,
+            clientEmail: schedule.clientEmail,
+            companyId: schedule.companyId ?? null,
+            projectId: schedule.projectId,
+            currency: schedule.currency,
+            totalMicros: schedule.totalMicros,
+            billingDayOfMonth: schedule.billingDayOfMonth,
+            dueDayOfMonth: schedule.dueDayOfMonth,
+            startMonth: schedule.startMonth,
+            endMonth: schedule.endMonth,
+            status: schedule.status,
+            notes: schedule.notes,
+            lineItemsSummary: (schedule.lineItems ?? [])
+              .map((line) => line.label)
+              .filter(Boolean)
+              .join(', '),
           }));
           financeV2PaymentJournals = v2PaymentJournals.map((journal) => ({
             id: journal.id,
@@ -247,6 +284,7 @@ export class DeliveryClientHubService {
           shares,
           businessRecords,
           financeV2Invoices,
+          financeV2InvoiceSchedules,
           financeV2PaymentJournals,
           exchangeRates,
           timeZone,
@@ -258,6 +296,7 @@ export class DeliveryClientHubService {
         return {
           ...identity,
           observedAt: new Date().toISOString(),
+          today: snapshot.today,
           rosterConfigured:
             Boolean(operations?.state.clientRoster) ||
             effectiveClientIds.length > 0,

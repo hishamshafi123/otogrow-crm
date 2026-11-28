@@ -145,6 +145,23 @@ export type ProjectedMrrSnapshot = {
   clients: ProjectedMrrClientRow[];
 };
 
+export type ClientHubRecurringSchedule = {
+  id: string;
+  clientName: string;
+  clientEmail: string;
+  projectId: string | null;
+  projectName: string | null;
+  currency: string;
+  totalMicros: string;
+  billingDayOfMonth: number;
+  dueDayOfMonth: number;
+  startMonth: string;
+  endMonth: string | null;
+  status: string;
+  notes: string;
+  lineItemsSummary: string;
+};
+
 export type ClientHubFinanceSnapshot = {
   canManage: boolean;
   fee: ClientHubFee | null;
@@ -152,7 +169,9 @@ export type ClientHubFinanceSnapshot = {
   openReceivablesByCurrency: ClientHubCurrencyTotal[];
   overdueReceivablesCount: number;
   collectedByCurrency: ClientHubCurrencyTotal[];
+  collectedAedMicros?: string;
   entries: ClientHubFinanceEntry[];
+  recurringSchedules?: ClientHubRecurringSchedule[];
 };
 
 export type ClientHubProject = {
@@ -238,6 +257,7 @@ export type ClientHubSnapshot = {
   memberId: string;
   userWorkspaceId: string;
   observedAt: string;
+  today?: string;
   rosterConfigured: boolean;
   includedCompanyIds: string[];
   excludedCompanyIds: string[];

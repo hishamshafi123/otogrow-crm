@@ -212,6 +212,7 @@ import { UpgradeDeliveryTeamChatFastInstanceCommand } from 'src/database/command
 import { AddClientPortalDeliverablesAndHookStudioFastInstanceCommand } from 'src/database/commands/upgrade-version-command/2-34/2-34-instance-command-fast-1795508700000-add-client-portal-deliverables-and-hook-studio';
 import { AddAiStudioAutomationFastInstanceCommand } from 'src/database/commands/upgrade-version-command/2-34/2-34-instance-command-fast-1795508800000-add-ai-studio-automation';
 import { AllowEnvironmentStudioPresetKindFastInstanceCommand } from 'src/database/commands/upgrade-version-command/2-34/2-34-instance-command-fast-1795508900000-allow-environment-studio-preset-kind';
+import { AddFinanceV2InvoiceCompanyIdFastInstanceCommand } from 'src/database/commands/upgrade-version-command/2-34/2-34-instance-command-fast-1795509000000-add-finance-v2-invoice-company-id';
 
 export const INSTANCE_COMMANDS = [
   AddViewFieldGroupIdIndexOnViewFieldFastInstanceCommand,
@@ -426,4 +427,5 @@ export const INSTANCE_COMMANDS = [
   AddClientPortalDeliverablesAndHookStudioFastInstanceCommand,
   AddAiStudioAutomationFastInstanceCommand,
   AllowEnvironmentStudioPresetKindFastInstanceCommand,
+  AddFinanceV2InvoiceCompanyIdFastInstanceCommand,
 ];

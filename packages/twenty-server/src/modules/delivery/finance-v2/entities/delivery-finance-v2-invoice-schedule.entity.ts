@@ -26,6 +26,7 @@ export class DeliveryFinanceV2InvoiceScheduleEntity extends WorkspaceRelatedEnti
   @Column({ type: 'text' }) clientName: string;
   @Column({ type: 'text', default: '' }) clientEmail: string;
   @Column({ type: 'text', default: '' }) clientAddress: string;
+  @Column({ type: 'uuid', nullable: true }) companyId: string | null;
   @Column({ type: 'uuid', nullable: true }) projectId: string | null;
   @Column({ type: 'text', default: 'USD' }) currency: FinanceV2Currency;
   @Column({ type: 'jsonb', default: () => "'[]'::jsonb" })

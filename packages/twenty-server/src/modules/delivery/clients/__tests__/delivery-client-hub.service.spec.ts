@@ -5,6 +5,7 @@ import { WorkspaceEntity } from 'src/engine/core-modules/workspace/workspace.ent
 import { DeliveryOperationsEntity } from 'src/modules/delivery/entities/delivery-operations.entity';
 import { DeliveryProjectEntity } from 'src/modules/delivery/entities/delivery-project.entity';
 import { DeliveryFinanceV2InvoiceEntity } from 'src/modules/delivery/finance-v2/entities/delivery-finance-v2-invoice.entity';
+import { DeliveryFinanceV2InvoiceScheduleEntity } from 'src/modules/delivery/finance-v2/entities/delivery-finance-v2-invoice-schedule.entity';
 import { DeliveryFinanceV2JournalEntity } from 'src/modules/delivery/finance-v2/entities/delivery-finance-v2-journal.entity';
 import { DeliveryFinanceV2ProfileEntity } from 'src/modules/delivery/finance-v2/entities/delivery-finance-v2-profile.entity';
 import { DeliveryClientHubService } from 'src/modules/delivery/clients/delivery-client-hub.service';
@@ -26,6 +27,7 @@ describe('DeliveryClientHubService', () => {
     companiesById = {},
     searchDirectoryResult = { companies: [], hasMore: false },
     financeV2Invoices = [],
+    financeV2InvoiceSchedules = [],
     financeV2Journals = [],
     financeV2Profile = null,
   }: {
@@ -57,6 +59,7 @@ describe('DeliveryClientHubService', () => {
       hasMore: boolean;
     };
     financeV2Invoices?: Partial<DeliveryFinanceV2InvoiceEntity>[];
+    financeV2InvoiceSchedules?: Partial<DeliveryFinanceV2InvoiceScheduleEntity>[];
     financeV2Journals?: Partial<DeliveryFinanceV2JournalEntity>[];
     financeV2Profile?: Partial<DeliveryFinanceV2ProfileEntity> | null;
   }) => {
@@ -96,6 +99,11 @@ describe('DeliveryClientHubService', () => {
         if (entity === DeliveryFinanceV2InvoiceEntity) {
           return {
             find: jest.fn().mockResolvedValue(financeV2Invoices),
+          };
+        }
+        if (entity === DeliveryFinanceV2InvoiceScheduleEntity) {
+          return {
+            find: jest.fn().mockResolvedValue(financeV2InvoiceSchedules),
           };
         }
         if (entity === DeliveryFinanceV2JournalEntity) {
@@ -525,5 +533,75 @@ describe('DeliveryClientHubService', () => {
       clearedHub.clients.find((client) => client.id === belfortId)?.tags,
     ).toEqual([]);
   });
-});
 
+  it('loads linked Finance V2 recurring invoice schedules into client hub snapshots', async () => {
+    const clientId = randomUUID();
+    const projectId = randomUUID();
+    const scheduleId = randomUUID();
+
+    const { service, auth } = buildService({
+      projects: [
+        {
+          id: projectId,
+          name: 'Apex Retainer',
+          companyId: clientId,
+          memberIds: [],
+        },
+      ],
+      companiesById: {
+        [clientId]: {
+          id: clientId,
+          name: 'Apex Studio',
+          domainName: 'apex.ae',
+          updatedAt: '2026-11-26T00:00:00.000Z',
+          sourceToken: 'a'.repeat(64),
+        },
+      },
+      financeV2InvoiceSchedules: [
+        {
+          id: scheduleId,
+          clientName: 'Apex Studio',
+          clientEmail: 'billing@apex.ae',
+          projectId,
+          currency: 'USD',
+          totalMicros: '2500000000',
+          billingDayOfMonth: 1,
+          dueDayOfMonth: 15,
+          startMonth: '2026-11',
+          endMonth: null,
+          status: 'ACTIVE',
+          notes: 'Monthly retainer',
+          lineItems: [
+            {
+              id: 'li-1',
+              label: 'Growth Retainer',
+              description: '',
+              quantity: '1',
+              unitPriceMicros: '2500000000',
+              discountPercent: '0',
+              lineTotalMicros: '2500000000',
+            },
+          ],
+        },
+      ],
+    });
+
+    const hub = await service.hub(auth);
+    expect(hub.clients).toHaveLength(1);
+    expect(hub.clients[0]?.finance?.recurringSchedules).toEqual([
+      expect.objectContaining({
+        id: scheduleId,
+        clientName: 'Apex Studio',
+        projectId,
+        projectName: 'Apex Retainer',
+        currency: 'USD',
+        totalMicros: '2500000000',
+        billingDayOfMonth: 1,
+        dueDayOfMonth: 15,
+        startMonth: '2026-11',
+        status: 'ACTIVE',
+        lineItemsSummary: 'Growth Retainer',
+      }),
+    ]);
+  });
+});

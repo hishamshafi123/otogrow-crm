@@ -17,12 +17,24 @@ import {
   CLIENT_BUSINESS_PAYMENT_REF_TYPE,
   deterministicClientReceivableInvoiceId,
   microsToMinorUnits,
+  minorUnitsToMicros,
 } from 'src/modules/delivery/finance-v2/finance-v2-client-sync.util';
 import {
   computeProjectedMrrSnapshot,
+  normalizeFinanceExchangeRates,
+  resolveFxRate,
   type ProjectedMrrClientRow,
   type ProjectedMrrSnapshot,
 } from 'src/modules/delivery/finance-v2/finance-v2-mrr.util';
+import {
+  convertToAedMicros,
+  todayIsoDateInTimezone,
+} from 'src/modules/delivery/finance-v2/finance-v2.policy';
+import {
+  FINANCE_V2_CURRENCIES,
+  FINANCE_V2_DEFAULT_TIMEZONE,
+  type FinanceV2Currency,
+} from 'src/modules/delivery/finance-v2/finance-v2.types';
 
 const identifier = z.uuid();
 const MAX_ROSTER_IDS = 2000;
@@ -326,6 +338,23 @@ export type ClientHubFinanceEntry = {
   payments?: ClientHubPaymentItem[];
 };
 
+export type ClientHubRecurringSchedule = {
+  id: string;
+  clientName: string;
+  clientEmail: string;
+  projectId: string | null;
+  projectName: string | null;
+  currency: string;
+  totalMicros: string;
+  billingDayOfMonth: number;
+  dueDayOfMonth: number;
+  startMonth: string;
+  endMonth: string | null;
+  status: string;
+  notes: string;
+  lineItemsSummary: string;
+};
+
 export type ClientHubFinanceSnapshot = {
   canManage: boolean;
   fee: ClientFeeSetting | null;
@@ -333,7 +362,9 @@ export type ClientHubFinanceSnapshot = {
   openReceivablesByCurrency: ClientHubCurrencyTotal[];
   overdueReceivablesCount: number;
   collectedByCurrency: ClientHubCurrencyTotal[];
+  collectedAedMicros: string;
   entries: ClientHubFinanceEntry[];
+  recurringSchedules: ClientHubRecurringSchedule[];
 };
 
 export type ClientHubItem = {
@@ -424,6 +455,7 @@ export type ClientHubFinanceV2InvoiceSource = {
   id: string;
   invoiceNumber: string;
   clientName: string;
+  companyId?: string | null;
   projectId: string | null;
   currency: string;
   issueDate: string;
@@ -432,6 +464,24 @@ export type ClientHubFinanceV2InvoiceSource = {
   paidMicros: string;
   status: string;
   notes: string;
+  lineItemsSummary?: string;
+};
+
+export type ClientHubFinanceV2InvoiceScheduleSource = {
+  id: string;
+  clientName: string;
+  clientEmail: string;
+  companyId?: string | null;
+  projectId: string | null;
+  currency: string;
+  totalMicros: string;
+  billingDayOfMonth: number;
+  dueDayOfMonth: number;
+  startMonth: string;
+  endMonth: string | null;
+  status: string;
+  notes: string;
+  lineItemsSummary: string;
 };
 
 export type ClientHubFinanceV2PaymentJournalSource = {
@@ -462,6 +512,7 @@ export const buildClientHubSnapshot = ({
   shares,
   businessRecords,
   financeV2Invoices = [],
+  financeV2InvoiceSchedules = [],
   financeV2PaymentJournals = [],
   exchangeRates,
   timeZone,
@@ -482,6 +533,7 @@ export const buildClientHubSnapshot = ({
   shares: ClientShare[];
   businessRecords: BusinessRecord[];
   financeV2Invoices?: ClientHubFinanceV2InvoiceSource[];
+  financeV2InvoiceSchedules?: ClientHubFinanceV2InvoiceScheduleSource[];
   financeV2PaymentJournals?: ClientHubFinanceV2PaymentJournalSource[];
   exchangeRates?: Record<string, string> | null;
   timeZone?: string | null;
@@ -489,12 +541,28 @@ export const buildClientHubSnapshot = ({
   canReadFinance: boolean;
   canManageFinance?: boolean;
   now?: Date;
-}): { clients: ClientHubItem[]; summary: ClientHubSummary } => {
+}): { clients: ClientHubItem[]; summary: ClientHubSummary; today: string } => {
   const normalizedRoster = normalizeClientRoster(roster);
   const includedSet = new Set(normalizedRoster.includedIds);
   const nowMs = now.getTime();
   const soonCutoffMs = nowMs + DUE_SOON_WINDOW_MS;
-  const todayDate = now.toISOString().slice(0, 10);
+  const todayDate = todayIsoDateInTimezone(
+    now,
+    timeZone || FINANCE_V2_DEFAULT_TIMEZONE,
+  );
+  const resolvedExchangeRates = normalizeFinanceExchangeRates(exchangeRates);
+  const financeCurrencySet = new Set<string>(FINANCE_V2_CURRENCIES);
+  const minorToAedMicros = (amountMinor: number, currency: string): bigint => {
+    const micros = minorUnitsToMicros(amountMinor);
+    const code: FinanceV2Currency = financeCurrencySet.has(currency)
+      ? (currency as FinanceV2Currency)
+      : 'AED';
+    return convertToAedMicros(
+      micros,
+      code,
+      resolveFxRate(resolvedExchangeRates, code),
+    );
+  };
 
   const projectsByCompany = new Map<string, ClientHubProjectSource[]>();
   const projectById = new Map<string, ClientHubProjectSource>();
@@ -544,8 +612,10 @@ export const buildClientHubSnapshot = ({
     {
       openReceivables: Map<string, { amount: number; count: number }>;
       collected: Map<string, { amount: number; count: number }>;
+      collectedAedMicros: bigint;
       overdueReceivablesCount: number;
       entries: ClientHubFinanceEntry[];
+      recurringSchedules: ClientHubRecurringSchedule[];
     }
   >();
 
@@ -560,8 +630,10 @@ export const buildClientHubSnapshot = ({
       bucket = {
         openReceivables: new Map(),
         collected: new Map(),
+        collectedAedMicros: BigInt('0'),
         overdueReceivablesCount: 0,
         entries: [],
+        recurringSchedules: [],
       };
       financeByCompany.set(companyId, bucket);
     }
@@ -660,8 +732,8 @@ export const buildClientHubSnapshot = ({
       }
       return Boolean(
         syncKey &&
-          inactiveSyncedJournalRefs.has(syncKey) &&
-          !activeSyncedJournalRefs.has(syncKey),
+        inactiveSyncedJournalRefs.has(syncKey) &&
+        !activeSyncedJournalRefs.has(syncKey),
       );
     };
 
@@ -950,7 +1022,11 @@ export const buildClientHubSnapshot = ({
       }
 
       if (record.category === 'RECEIVABLE' && record.status !== 'PAID') {
-        addCurrencyTotal(bucket.openReceivables, record.currency, record.amount);
+        addCurrencyTotal(
+          bucket.openReceivables,
+          record.currency,
+          record.amount,
+        );
         addCurrencyTotal(totalOpenReceivables, record.currency, record.amount);
         if (record.dueDate && record.dueDate < todayDate) {
           bucket.overdueReceivablesCount += 1;
@@ -962,11 +1038,18 @@ export const buildClientHubSnapshot = ({
           !linkedReceiptReceivableIds.has(record.id))
       ) {
         addCurrencyTotal(bucket.collected, record.currency, record.amount);
+        const bookedAed =
+          incomeSyncedJournal?.aedAmountMicros &&
+          BigInt(incomeSyncedJournal.aedAmountMicros) > BigInt('0')
+            ? BigInt(incomeSyncedJournal.aedAmountMicros)
+            : minorToAedMicros(record.amount, record.currency);
+        bucket.collectedAedMicros += bookedAed;
       }
     }
 
-    // Merge native Finance V2 invoices created in Business → Finance that belong to a client.
+    // Merge native Finance V2 invoices created in Business → Finance or Clients that belong to a client.
     const matchedFinanceV2InvoiceIds = new Set<string>();
+    const activeCompanyIdSet = new Set(companies.map((company) => company.id));
     for (const invoice of financeV2Invoices) {
       if (invoice.status === 'VOID') continue;
       if (syncedBusinessInvoiceIds.has(invoice.id)) continue;
@@ -974,9 +1057,16 @@ export const buildClientHubSnapshot = ({
       const project = invoice.projectId
         ? projectById.get(invoice.projectId)
         : undefined;
+      const explicitCompanyId =
+        invoice.companyId && activeCompanyIdSet.has(invoice.companyId)
+          ? invoice.companyId
+          : null;
       const targetCompanyId =
+        explicitCompanyId ??
         project?.companyId ??
-        companyIdByUniqueName.get(invoice.clientName.trim().toLocaleLowerCase()) ??
+        companyIdByUniqueName.get(
+          invoice.clientName.trim().toLocaleLowerCase(),
+        ) ??
         null;
       if (!targetCompanyId) continue;
 
@@ -986,8 +1076,26 @@ export const buildClientHubSnapshot = ({
       const paidMinor = microsToMinorUnits(invoice.paidMicros);
       const remainingMinor = Math.max(0, totalMinor - paidMinor);
 
+      const activeInvoiceJournals =
+        activePaymentJournalsByInvoiceId.get(invoice.id) ?? [];
       if (paidMinor > 0) {
         addCurrencyTotal(bucket.collected, invoice.currency, paidMinor);
+        const bookedFromJournals = activeInvoiceJournals.reduce(
+          (sum, journal) =>
+            sum +
+            (journal.aedAmountMicros &&
+            BigInt(journal.aedAmountMicros) > BigInt('0')
+              ? BigInt(journal.aedAmountMicros)
+              : minorToAedMicros(
+                  microsToMinorUnits(journal.amountMicros),
+                  journal.currency,
+                )),
+          BigInt('0'),
+        );
+        bucket.collectedAedMicros +=
+          bookedFromJournals > BigInt('0')
+            ? bookedFromJournals
+            : minorToAedMicros(paidMinor, invoice.currency);
       }
       if (remainingMinor > 0) {
         addCurrencyTotal(
@@ -995,18 +1103,29 @@ export const buildClientHubSnapshot = ({
           invoice.currency,
           remainingMinor,
         );
-        addCurrencyTotal(totalOpenReceivables, invoice.currency, remainingMinor);
-        if (invoice.dueDate && invoice.dueDate < todayDate) {
+        addCurrencyTotal(
+          totalOpenReceivables,
+          invoice.currency,
+          remainingMinor,
+        );
+        // Align with Finance V2 overdue policy: READY (unsent draft) invoices are never flagged overdue.
+        if (
+          invoice.status !== 'READY' &&
+          invoice.dueDate &&
+          invoice.dueDate < todayDate
+        ) {
           bucket.overdueReceivablesCount += 1;
         }
       }
 
       const invoicePayments = buildPaymentsForInvoiceId(invoice.id);
+      const displayLabel =
+        invoice.lineItemsSummary?.trim() || invoice.clientName;
       bucket.entries.push({
         id: invoice.id,
         revision: 0,
-        title: invoice.clientName
-          ? `${invoice.invoiceNumber} · ${invoice.clientName}`
+        title: displayLabel
+          ? `${invoice.invoiceNumber} · ${displayLabel}`
           : invoice.invoiceNumber,
         category: 'RECEIVABLE',
         status:
@@ -1060,6 +1179,10 @@ export const buildClientHubSnapshot = ({
       if (amountMinor <= 0) continue;
       const bucket = getOrCreateFinanceBucket(targetCompanyId);
       addCurrencyTotal(bucket.collected, journal.currency, amountMinor);
+      bucket.collectedAedMicros +=
+        journal.aedAmountMicros && BigInt(journal.aedAmountMicros) > BigInt('0')
+          ? BigInt(journal.aedAmountMicros)
+          : minorToAedMicros(amountMinor, journal.currency);
       const paymentTarget: ClientHubPaymentDateTarget = {
         kind: 'FINANCE_V2_JOURNAL',
         id: journal.id,
@@ -1092,6 +1215,44 @@ export const buildClientHubSnapshot = ({
       });
     }
 
+    // Match Finance V2 recurring invoice schedules to clients by explicit companyId, project, or unique company name.
+    const scheduleStatusRank = (status: string): number =>
+      status === 'ACTIVE' ? 0 : status === 'PAUSED' ? 1 : 2;
+    for (const schedule of financeV2InvoiceSchedules) {
+      const project = schedule.projectId
+        ? projectById.get(schedule.projectId)
+        : undefined;
+      const explicitCompanyId =
+        schedule.companyId && activeCompanyIdSet.has(schedule.companyId)
+          ? schedule.companyId
+          : null;
+      const targetCompanyId =
+        explicitCompanyId ??
+        project?.companyId ??
+        companyIdByUniqueName.get(
+          schedule.clientName.trim().toLocaleLowerCase(),
+        ) ??
+        null;
+      if (!targetCompanyId) continue;
+      const bucket = getOrCreateFinanceBucket(targetCompanyId);
+      bucket.recurringSchedules.push({
+        id: schedule.id,
+        clientName: schedule.clientName,
+        clientEmail: schedule.clientEmail,
+        projectId: schedule.projectId ?? null,
+        projectName: project?.name ?? null,
+        currency: schedule.currency,
+        totalMicros: schedule.totalMicros,
+        billingDayOfMonth: schedule.billingDayOfMonth,
+        dueDayOfMonth: schedule.dueDayOfMonth,
+        startMonth: schedule.startMonth,
+        endMonth: schedule.endMonth ?? null,
+        status: schedule.status,
+        notes: schedule.notes,
+        lineItemsSummary: schedule.lineItemsSummary,
+      });
+    }
+
     for (const bucket of financeByCompany.values()) {
       bucket.entries.sort((left, right) => {
         const leftOpen =
@@ -1104,6 +1265,14 @@ export const buildClientHubSnapshot = ({
         const dateDiff = rightDate.localeCompare(leftDate);
         if (dateDiff !== 0) return dateDiff;
         return left.title.localeCompare(right.title);
+      });
+      bucket.recurringSchedules.sort((left, right) => {
+        const rankDiff =
+          scheduleStatusRank(left.status) - scheduleStatusRank(right.status);
+        if (rankDiff !== 0) return rankDiff;
+        const monthDiff = right.startMonth.localeCompare(left.startMonth);
+        if (monthDiff !== 0) return monthDiff;
+        return left.id.localeCompare(right.id);
       });
     }
   }
@@ -1124,6 +1293,7 @@ export const buildClientHubSnapshot = ({
         financeV2Invoices: financeV2Invoices.map((invoice) => ({
           id: invoice.id,
           clientName: invoice.clientName,
+          companyId: invoice.companyId ?? null,
           projectId: invoice.projectId,
           currency: invoice.currency,
           status: invoice.status,
@@ -1310,7 +1480,11 @@ export const buildClientHubSnapshot = ({
           collectedByCurrency: financeBucket
             ? toCurrencyList(financeBucket.collected)
             : [],
+          collectedAedMicros: (
+            financeBucket?.collectedAedMicros ?? BigInt('0')
+          ).toString(),
           entries: (financeBucket?.entries ?? []).slice(0, 50),
+          recurringSchedules: financeBucket?.recurringSchedules ?? [],
         }
       : null;
 
@@ -1377,6 +1551,7 @@ export const buildClientHubSnapshot = ({
   });
 
   return {
+    today: todayDate,
     clients,
     summary: {
       totalClients: clients.length,

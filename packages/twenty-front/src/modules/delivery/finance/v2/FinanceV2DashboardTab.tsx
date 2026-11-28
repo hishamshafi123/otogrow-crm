@@ -586,7 +586,13 @@ export const FinanceV2DashboardTab = ({
                   </StyledFinanceV2Pill>
                 </>
               )}
-              <Link to="/delivery?view=clients">
+              <Link
+                to={
+                  displayCurrency === 'AED'
+                    ? '/delivery?view=clients'
+                    : `/delivery?view=clients&financeCurrency=${displayCurrency}`
+                }
+              >
                 <Trans>Manage client fees →</Trans>
               </Link>
             </StyledFinanceV2ActionGroup>
@@ -718,6 +724,10 @@ export const FinanceV2DashboardTab = ({
                             to={clientWorkspaceDestination({
                               companyId: row.companyId,
                               section: 'overview',
+                              financeCurrency:
+                                displayCurrency === 'AED'
+                                  ? null
+                                  : displayCurrency,
                             })}
                           >
                             {row.companyName}
@@ -759,6 +769,30 @@ export const FinanceV2DashboardTab = ({
                       </tr>
                     ))}
                   </tbody>
+                  <tfoot>
+                    <tr>
+                      <td colSpan={3}>
+                        {t`Total (${analytics.projectedMrr.mrrClientCount} recurring clients)`}
+                      </td>
+                      <td data-numeric="true">
+                        {formatDisplay(
+                          analytics.projectedMrr.projectedMrrAedMicros,
+                        )}
+                      </td>
+                      <td data-numeric="true">
+                        {formatDisplay(
+                          analytics.projectedMrr
+                            .totalCollectedThisMonthAedMicros,
+                        )}
+                      </td>
+                      <td data-numeric="true">
+                        {formatDisplay(
+                          analytics.projectedMrr.remainingAedMicros,
+                        )}
+                      </td>
+                      <td>{t`${analytics.projectedMrr.collectionPercent}%`}</td>
+                    </tr>
+                  </tfoot>
                 </StyledFinanceV2Table>
               </StyledFinanceV2TableWrap>
             </>
@@ -892,6 +926,40 @@ export const FinanceV2DashboardTab = ({
                     </tr>
                   ))}
                 </tbody>
+                <tfoot>
+                  {(() => {
+                    const sumRevenue = trendPoints.reduce(
+                      (sum, point) => sum + BigInt(point.revenueAedMicros),
+                      0n,
+                    );
+                    const sumExpenses = trendPoints.reduce(
+                      (sum, point) => sum + BigInt(point.totalExpenseAedMicros),
+                      0n,
+                    );
+                    const sumNet = trendPoints.reduce(
+                      (sum, point) => sum + BigInt(point.netProfitAedMicros),
+                      0n,
+                    );
+                    const totalMargin = formatRatioPercent(sumNet, sumRevenue);
+                    return (
+                      <tr>
+                        <td>{t`6-Month Total (${displayCurrency})`}</td>
+                        <td data-numeric="true">
+                          {formatDisplay(sumRevenue.toString())}
+                        </td>
+                        <td data-numeric="true">
+                          {formatDisplay(sumExpenses.toString())}
+                        </td>
+                        <td data-numeric="true">
+                          {formatDisplay(sumNet.toString())}
+                        </td>
+                        <td data-numeric="true">
+                          {totalMargin !== null ? `${totalMargin}%` : '—'}
+                        </td>
+                      </tr>
+                    );
+                  })()}
+                </tfoot>
               </StyledFinanceV2Table>
             </StyledFinanceV2TableWrap>
           </StyledFinanceV2Panel>
@@ -1289,6 +1357,40 @@ export const FinanceV2DashboardTab = ({
                   </tr>
                 ))}
               </tbody>
+              <tfoot>
+                {(() => {
+                  const sumRevenue = analytics.projectProfitability.reduce(
+                    (sum, row) => sum + BigInt(row.revenueAedMicros),
+                    0n,
+                  );
+                  const sumDirect = analytics.projectProfitability.reduce(
+                    (sum, row) => sum + BigInt(row.directExpenseAedMicros),
+                    0n,
+                  );
+                  const sumGross = analytics.projectProfitability.reduce(
+                    (sum, row) => sum + BigInt(row.grossProfitAedMicros),
+                    0n,
+                  );
+                  const grossMargin = formatRatioPercent(sumGross, sumRevenue);
+                  return (
+                    <tr>
+                      <td>{t`Total (${displayCurrency})`}</td>
+                      <td data-numeric="true">
+                        {formatDisplay(sumRevenue.toString())}
+                      </td>
+                      <td data-numeric="true">
+                        {formatDisplay(sumDirect.toString())}
+                      </td>
+                      <td data-numeric="true">
+                        {formatDisplay(sumGross.toString())}
+                      </td>
+                      <td data-numeric="true">
+                        {grossMargin !== null ? `${grossMargin}%` : '—'}
+                      </td>
+                    </tr>
+                  );
+                })()}
+              </tfoot>
             </StyledFinanceV2Table>
           </StyledFinanceV2TableWrap>
         </StyledFinanceV2Panel>

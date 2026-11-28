@@ -247,8 +247,13 @@ export type FinanceV2Journal = {
   receiptUrl: string | null;
   status: 'POSTED' | 'VOID';
   reversalOfJournalId?: string | null;
+  reversalOfEntryType?: string | null;
   isReversed?: boolean;
   voidReason: string | null;
+};
+
+export type FinanceV2OpeningBalanceJournal = FinanceV2Journal & {
+  openingKind: 'CASH' | 'FIXED_ASSET' | 'PERSON_LIABILITY';
 };
 
 export type FinanceV2RecurringExpense = {
@@ -444,6 +449,7 @@ export type FinanceV2Snapshot = {
     overdueAedMicros: string;
   };
   journals: FinanceV2Journal[];
+  openingBalances?: FinanceV2OpeningBalanceJournal[];
   recurringExpenses: FinanceV2RecurringExpense[];
   payrollProfiles: FinanceV2PayrollProfile[];
   payrollSummaries: FinanceV2PayrollSummary[];
@@ -451,6 +457,7 @@ export type FinanceV2Snapshot = {
   quotes: FinanceV2Quote[];
   invoiceSchedules: FinanceV2InvoiceSchedule[];
   invoices: FinanceV2Invoice[];
+  totalInvoicesCount?: number;
   aiSpendCandidates: {
     id: string;
     sourceKind: string;

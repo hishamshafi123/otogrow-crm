@@ -3,19 +3,46 @@ import { Trans, useLingui } from '@lingui/react/macro';
 import { type ClientSetupReceipt as ClientSetupReceiptData } from '@/delivery/onboarding/client-setup.types';
 import { taskPageDestination } from '@/delivery/tasks/task-navigation';
 import { deliveryTaskSelection } from '@/delivery/delivery-task-navigation';
+import { useWorkflowAccess } from '@/delivery/workflows/useWorkflowAccess';
 import {
   StyledDeliveryCard,
   StyledDeliveryRow,
   StyledDeliveryStack,
 } from '@/delivery/deliveryStyles';
 
+type ClientSetupReceiptProps = {
+  receipt: ClientSetupReceiptData;
+  companyId?: string | null;
+  companyName?: string | null;
+};
+
 export const ClientSetupReceipt = ({
   receipt,
-}: {
-  receipt: ClientSetupReceiptData;
-}) => {
+  companyId,
+  companyName,
+}: ClientSetupReceiptProps) => {
   const [params] = useSearchParams();
   const { t } = useLingui();
+  const permission = useWorkflowAccess();
+  const resolvedCompanyId =
+    companyId ?? receipt.companyId ?? params.get('setupCompany');
+  const showInvoiceSetup = Boolean(
+    resolvedCompanyId && permission.canManageFinance,
+  );
+  const financeCurrencyParam = params.get('financeCurrency');
+  const buildInvoiceSetupLink = (mode: 'recurring' | 'one_off') =>
+    taskPageDestination(params, {
+      ...deliveryTaskSelection(null),
+      view: 'clients',
+      clientView: 'workspace',
+      clientCompany: resolvedCompanyId,
+      clientProject: receipt.projectId ?? null,
+      clientSection: 'overview',
+      clientInvoiceMode: mode,
+      ...(financeCurrencyParam
+        ? { financeCurrency: financeCurrencyParam }
+        : {}),
+    });
   return (
     <StyledDeliveryCard aria-label={t`Saved client setup`}>
       <StyledDeliveryStack>
@@ -49,11 +76,35 @@ export const ClientSetupReceipt = ({
         </p>
         <p>
           <Trans>
-            Client onboarding, commitment quantities, payment records and
-            delivery remain separate next steps. No portal link, invitation or
-            message was sent.
+            Client onboarding, commitment quantities, invoicing and delivery
+            remain separate next steps. No portal link, invitation or message
+            was sent.
           </Trans>
         </p>
+        {showInvoiceSetup && resolvedCompanyId && (
+          <StyledDeliveryStack>
+            <strong>
+              {companyName
+                ? t`Set up invoicing for ${companyName}`
+                : t`Set up client invoicing`}
+            </strong>
+            <small>
+              <Trans>
+                Choose whether this client is billed on a recurring monthly
+                schedule or with a one-off normal invoice. Invoices appear in
+                Finance, where payments are collected.
+              </Trans>
+            </small>
+            <StyledDeliveryRow>
+              <Link data-primary="true" to={buildInvoiceSetupLink('recurring')}>
+                <Trans>+ Create Recurring Invoice</Trans>
+              </Link>
+              <Link to={buildInvoiceSetupLink('one_off')}>
+                <Trans>+ Create One-off Invoice</Trans>
+              </Link>
+            </StyledDeliveryRow>
+          </StyledDeliveryStack>
+        )}
         <StyledDeliveryRow>
           <Link
             to={taskPageDestination(params, {
