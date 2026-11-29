@@ -39,6 +39,7 @@ import {
 } from '@/delivery/finance/v2/finance-v2.styles';
 import {
   FINANCE_V2_CURRENCIES,
+  type FinanceV2ClientDirectoryItem,
   type FinanceV2CommandRunner,
   type FinanceV2Currency,
   type FinanceV2DocumentLineItem,
@@ -47,6 +48,7 @@ import {
   type FinanceV2Quote,
   type FinanceV2Snapshot,
 } from '@/delivery/finance/v2/finance-v2.types';
+import { formatFeeCadenceLabel } from '@/delivery/client-workspace/client-hub-format';
 import { isCookieAuthActiveState } from '@/auth/states/isCookieAuthActiveState';
 import { tokenPairState } from '@/auth/states/tokenPairState';
 import { REACT_APP_SERVER_BASE_URL } from '~/config';
@@ -147,6 +149,7 @@ export const FinanceV2QuotesInvoicesTab = ({
   } | null>(null);
 
   // Shared form fields
+  const [selectedClientCompanyId, setSelectedClientCompanyId] = useState('');
   const [clientName, setClientName] = useState('');
   const [clientEmail, setClientEmail] = useState('');
   const [clientAddress, setClientAddress] = useState('');
@@ -162,6 +165,16 @@ export const FinanceV2QuotesInvoicesTab = ({
   const [terms, setTerms] = useState(data.profile.defaultQuoteTerms);
   const [lines, setLines] = useState<DraftLineItem[]>([{ ...EMPTY_LINE }]);
   const [docRequestId, setDocRequestId] = useState(createFinanceV2RequestId);
+
+  // Existing Clients not yet in Recurring Invoices controls
+  const [unscheduledClientSearch, setUnscheduledClientSearch] = useState('');
+  const [unscheduledClientFilter, setUnscheduledClientFilter] = useState<
+    'ALL' | 'MONTHLY' | 'OTHER'
+  >('ALL');
+  const [showBulkActivateConfirm, setShowBulkActivateConfirm] = useState(false);
+  const [bulkBillingDay, setBulkBillingDay] = useState('1');
+  const [bulkDueDay, setBulkDueDay] = useState('17');
+  const [bulkStartMonth, setBulkStartMonth] = useState(data.today.slice(0, 7));
 
   // Payment inline panel
   const [payingInvoice, setPayingInvoice] = useState<FinanceV2Invoice | null>(
@@ -220,6 +233,7 @@ export const FinanceV2QuotesInvoicesTab = ({
     setEditingQuoteId(null);
     setEditingInvoiceId(null);
     setEditingScheduleId(null);
+    setSelectedClientCompanyId('');
     setClientName('');
     setClientEmail('');
     setClientAddress('');
@@ -237,10 +251,61 @@ export const FinanceV2QuotesInvoicesTab = ({
     setDocRequestId(createFinanceV2RequestId());
   };
 
+  const applyExistingClientToForm = (
+    client: FinanceV2ClientDirectoryItem,
+    mode: 'invoice' | 'recurring' | 'quote',
+    overwriteLines = false,
+  ) => {
+    setSelectedClientCompanyId(client.companyId);
+    setClientName(client.companyName);
+    setProjectId(client.defaultProjectId ?? '');
+    if (client.fee) {
+      setCurrency(client.fee.currency);
+      const hasFilledLine = lines.some(
+        (line) => line.label.trim() !== '' || line.unitPrice.trim() !== '',
+      );
+      if (overwriteLines || !hasFilledLine) {
+        const prefillMicros =
+          mode === 'recurring' && client.fee.cadence === 'QUARTERLY'
+            ? client.fee.monthlyEquivalentMicros
+            : client.fee.amountMicros;
+        setLines([
+          {
+            label:
+              mode === 'recurring'
+                ? t`${client.companyName} monthly retainer`
+                : t`${client.companyName} services`,
+            description: '',
+            quantity: '1',
+            unitPrice: financeAmountMicrosToDecimal(prefillMicros),
+            discountPercent: '0',
+          },
+        ]);
+      }
+      if (client.fee.notes && !notes.trim()) {
+        setNotes(client.fee.notes);
+      }
+    } else if (overwriteLines) {
+      setLines([
+        {
+          label:
+            mode === 'recurring'
+              ? t`${client.companyName} monthly retainer`
+              : t`${client.companyName} services`,
+          description: '',
+          quantity: '1',
+          unitPrice: '',
+          discountPercent: '0',
+        },
+      ]);
+    }
+  };
+
   const closeAllPanels = () => {
     setShowInvoiceForm(false);
     setShowScheduleForm(false);
     setShowQuoteForm(false);
+    setShowBulkActivateConfirm(false);
     setPayingInvoice(null);
     setPaymentFxRate('');
     setPaymentRequestId(createFinanceV2RequestId());
@@ -308,6 +373,7 @@ export const FinanceV2QuotesInvoicesTab = ({
     }
     closeAllPanels();
     setEditingInvoiceId(invoice.id);
+    setSelectedClientCompanyId(invoice.companyId ?? '');
     setClientName(invoice.clientName);
     setClientEmail(invoice.clientEmail);
     setClientAddress(invoice.clientAddress);
@@ -327,6 +393,7 @@ export const FinanceV2QuotesInvoicesTab = ({
     }
     closeAllPanels();
     setEditingScheduleId(schedule.id);
+    setSelectedClientCompanyId(schedule.companyId ?? '');
     setClientName(schedule.clientName);
     setClientEmail(schedule.clientEmail);
     setClientAddress(schedule.clientAddress);
@@ -746,8 +813,42 @@ export const FinanceV2QuotesInvoicesTab = ({
     payingInvoice ||
     sendingEmail ||
     voidingDoc ||
-    convertingQuote,
+    convertingQuote ||
+    showBulkActivateConfirm,
   );
+
+  const renderExistingClientSelect = (
+    mode: 'invoice' | 'recurring' | 'quote',
+  ) =>
+    (data.clients ?? []).length > 0 ? (
+      <label>
+        <Trans>Select client (from Clients)</Trans>
+        <select
+          aria-label={t`Select existing client`}
+          value={selectedClientCompanyId}
+          onChange={(event) => {
+            const nextCompanyId = event.target.value;
+            setSelectedClientCompanyId(nextCompanyId);
+            const matched = (data.clients ?? []).find(
+              (client) => client.companyId === nextCompanyId,
+            );
+            if (matched) {
+              applyExistingClientToForm(matched, mode, false);
+            }
+          }}
+        >
+          <option value="">{t`Custom / not linked to Clients`}</option>
+          {(data.clients ?? []).map((client) => (
+            <option key={client.companyId} value={client.companyId}>
+              {client.companyName}
+              {client.fee
+                ? ` — ${formatFinanceAmountMicros(client.fee.amountMicros, client.fee.currency)}`
+                : ''}
+            </option>
+          ))}
+        </select>
+      </label>
+    ) : null;
 
   const renderInlineFormError = () =>
     formError ? (
@@ -967,6 +1068,7 @@ export const FinanceV2QuotesInvoicesTab = ({
       clientName: clientName.trim(),
       clientEmail: clientEmail.trim(),
       clientAddress: clientAddress.trim(),
+      companyId: selectedClientCompanyId || null,
       projectId: projectId || null,
       currency,
       issueDate,
@@ -996,6 +1098,7 @@ export const FinanceV2QuotesInvoicesTab = ({
           </Trans>
         </small>
         <StyledFinanceV2FormGrid>
+          {renderExistingClientSelect('invoice')}
           <label>
             <Trans>Client name</Trans>
             <input
@@ -1117,6 +1220,7 @@ export const FinanceV2QuotesInvoicesTab = ({
       clientName: clientName.trim(),
       clientEmail: clientEmail.trim(),
       clientAddress: clientAddress.trim(),
+      companyId: selectedClientCompanyId || null,
       projectId: projectId || null,
       currency,
       lineItems,
@@ -1150,6 +1254,7 @@ export const FinanceV2QuotesInvoicesTab = ({
           </Trans>
         </small>
         <StyledFinanceV2FormGrid>
+          {renderExistingClientSelect('recurring')}
           <label>
             <Trans>Client name</Trans>
             <input
@@ -1293,6 +1398,7 @@ export const FinanceV2QuotesInvoicesTab = ({
           </Trans>
         </small>
         <StyledFinanceV2FormGrid>
+          {renderExistingClientSelect('quote')}
           <label>
             <Trans>Client name</Trans>
             <input
@@ -1503,6 +1609,18 @@ export const FinanceV2QuotesInvoicesTab = ({
     displayCurrency,
     exchangeRates,
   );
+  const overdueFilteredInvoices = activeFilteredInvoices.filter(
+    (invoice) =>
+      invoice.overdueDays > 0 && BigInt(invoice.outstandingMicros) > 0n,
+  );
+  const invoicesOverdueDisplayMicros = sumAmountsToDisplayMicros(
+    overdueFilteredInvoices.map((invoice) => ({
+      amountMicros: invoice.outstandingMicros,
+      currency: invoice.currency,
+    })),
+    displayCurrency,
+    exchangeRates,
+  );
 
   const activeSchedules = data.invoiceSchedules.filter(
     (schedule) =>
@@ -1519,11 +1637,74 @@ export const FinanceV2QuotesInvoicesTab = ({
     exchangeRates,
   );
 
+  const unscheduledClients = (data.clients ?? []).filter(
+    (client) => client.recurringScheduleCount === 0,
+  );
+  const unscheduledMonthlyClients = unscheduledClients.filter(
+    (client) => client.fee?.cadence === 'MONTHLY',
+  );
+  const unscheduledMonthlyDisplayMicros = sumAmountsToDisplayMicros(
+    unscheduledMonthlyClients.map((client) => ({
+      amountMicros: client.fee?.amountMicros ?? '0',
+      currency: client.fee?.currency ?? 'AED',
+    })),
+    displayCurrency,
+    exchangeRates,
+  );
+  const combinedRecurringDisplayMicros = (
+    BigInt(activeSchedulesDisplayMicros) +
+    BigInt(unscheduledMonthlyDisplayMicros)
+  ).toString();
+  const unscheduledQueryLower = unscheduledClientSearch.trim().toLowerCase();
+  const filteredUnscheduledClients = unscheduledClients.filter((client) => {
+    if (
+      unscheduledClientFilter === 'MONTHLY' &&
+      client.fee?.cadence !== 'MONTHLY'
+    ) {
+      return false;
+    }
+    if (
+      unscheduledClientFilter === 'OTHER' &&
+      client.fee?.cadence === 'MONTHLY'
+    ) {
+      return false;
+    }
+    if (unscheduledQueryLower) {
+      const haystack = [
+        client.companyName,
+        client.defaultProjectName ?? '',
+        client.fee?.notes ?? '',
+      ]
+        .join(' ')
+        .toLowerCase();
+      if (!haystack.includes(unscheduledQueryLower)) return false;
+    }
+    return true;
+  });
+  const filteredUnscheduledMonthlyDisplayMicros = sumAmountsToDisplayMicros(
+    filteredUnscheduledClients
+      .filter(
+        (client) =>
+          client.fee &&
+          (client.fee.cadence === 'MONTHLY' ||
+            client.fee.cadence === 'QUARTERLY'),
+      )
+      .map((client) => ({
+        amountMicros: client.fee?.monthlyEquivalentMicros ?? '0',
+        currency: client.fee?.currency ?? 'AED',
+      })),
+    displayCurrency,
+    exchangeRates,
+  );
+
   const activeFilteredQuotes = filteredQuotes.filter(
     (quote) => quote.status !== 'VOID',
   );
   const openFilteredQuotes = activeFilteredQuotes.filter(
     (quote) => quote.status === 'DRAFT' || quote.status === 'SENT',
+  );
+  const convertedFilteredQuotes = activeFilteredQuotes.filter(
+    (quote) => quote.status === 'CONVERTED',
   );
   const quotesTotalDisplayMicros = sumAmountsToDisplayMicros(
     activeFilteredQuotes.map((quote) => ({
@@ -1541,13 +1722,26 @@ export const FinanceV2QuotesInvoicesTab = ({
     displayCurrency,
     exchangeRates,
   );
+  const quotesConvertedDisplayMicros = sumAmountsToDisplayMicros(
+    convertedFilteredQuotes.map((quote) => ({
+      amountMicros: quote.totalMicros,
+      currency: quote.currency,
+    })),
+    displayCurrency,
+    exchangeRates,
+  );
   const invoicesFxNote = buildExchangeRateNote(
     activeFilteredInvoices.map((invoice) => invoice.currency),
     displayCurrency,
     exchangeRates,
   );
   const schedulesFxNote = buildExchangeRateNote(
-    activeSchedules.map((schedule) => schedule.currency),
+    [
+      ...activeSchedules.map((schedule) => schedule.currency),
+      ...unscheduledMonthlyClients.map(
+        (client) => client.fee?.currency ?? 'AED',
+      ),
+    ],
     displayCurrency,
     exchangeRates,
   );
@@ -1750,47 +1944,55 @@ export const FinanceV2QuotesInvoicesTab = ({
                 {t`Showing the latest ${data.invoices.length} of ${data.totalInvoicesCount ?? data.invoices.length} invoices. Totals below reflect visible loaded rows; Dashboard shows full workspace receivables.`}
               </StyledFinanceV2Notice>
             )}
-            {filteredInvoices.length > 0 && (
-              <StyledFinanceV2HeroGrid>
-                <StyledFinanceV2StatCard>
-                  <small>{t`Total Invoiced (${displayCurrency})`}</small>
-                  <strong>
-                    {formatFinanceAmountMicros(
-                      invoicesTotalDisplayMicros,
-                      displayCurrency,
-                    )}
-                  </strong>
-                  <p>
-                    {t`${activeFilteredInvoices.length} non-void invoices`}
-                    {invoicesFxNote ? ` · ${invoicesFxNote}` : ''}
-                  </p>
-                </StyledFinanceV2StatCard>
-                <StyledFinanceV2StatCard>
-                  <small>{t`Collected (${displayCurrency})`}</small>
-                  <strong>
-                    {formatFinanceAmountMicros(
-                      invoicesCollectedDisplayMicros,
-                      displayCurrency,
-                    )}
-                  </strong>
-                  <p>
-                    <Trans>Payments recorded in Finance</Trans>
-                  </p>
-                </StyledFinanceV2StatCard>
-                <StyledFinanceV2StatCard data-highlight="true">
-                  <small>{t`Balance Due (${displayCurrency})`}</small>
-                  <strong>
-                    {formatFinanceAmountMicros(
-                      invoicesOutstandingDisplayMicros,
-                      displayCurrency,
-                    )}
-                  </strong>
-                  <p>
-                    <Trans>Open unpaid invoice balance</Trans>
-                  </p>
-                </StyledFinanceV2StatCard>
-              </StyledFinanceV2HeroGrid>
-            )}
+            <StyledFinanceV2HeroGrid>
+              <StyledFinanceV2StatCard>
+                <small>{t`Total Invoiced (${displayCurrency})`}</small>
+                <strong>
+                  {formatFinanceAmountMicros(
+                    invoicesTotalDisplayMicros,
+                    displayCurrency,
+                  )}
+                </strong>
+                <p>
+                  {t`${activeFilteredInvoices.length} non-void invoices`}
+                  {invoicesFxNote ? ` · ${invoicesFxNote}` : ''}
+                </p>
+              </StyledFinanceV2StatCard>
+              <StyledFinanceV2StatCard>
+                <small>{t`Collected (${displayCurrency})`}</small>
+                <strong>
+                  {formatFinanceAmountMicros(
+                    invoicesCollectedDisplayMicros,
+                    displayCurrency,
+                  )}
+                </strong>
+                <p>
+                  <Trans>Payments recorded in Finance</Trans>
+                </p>
+              </StyledFinanceV2StatCard>
+              <StyledFinanceV2StatCard data-highlight="true">
+                <small>{t`Balance Due (${displayCurrency})`}</small>
+                <strong>
+                  {formatFinanceAmountMicros(
+                    invoicesOutstandingDisplayMicros,
+                    displayCurrency,
+                  )}
+                </strong>
+                <p>
+                  <Trans>Open unpaid invoice balance</Trans>
+                </p>
+              </StyledFinanceV2StatCard>
+              <StyledFinanceV2StatCard>
+                <small>{t`Overdue (${displayCurrency})`}</small>
+                <strong>
+                  {formatFinanceAmountMicros(
+                    invoicesOverdueDisplayMicros,
+                    displayCurrency,
+                  )}
+                </strong>
+                <p>{t`${overdueFilteredInvoices.length} overdue invoice(s)`}</p>
+              </StyledFinanceV2StatCard>
+            </StyledFinanceV2HeroGrid>
 
             {data.invoices.length === 0 ? (
               <p>
@@ -2385,35 +2587,65 @@ export const FinanceV2QuotesInvoicesTab = ({
             <h3>
               <Trans>Recurring Invoice Schedules</Trans>
             </h3>
-            {data.invoiceSchedules.length > 0 && (
-              <StyledFinanceV2HeroGrid>
-                <StyledFinanceV2StatCard data-highlight="true">
-                  <small>{t`Active Monthly Total (${displayCurrency})`}</small>
-                  <strong>
-                    {formatFinanceAmountMicros(
-                      activeSchedulesDisplayMicros,
-                      displayCurrency,
-                    )}
-                  </strong>
-                  <p>
-                    {t`${activeSchedules.length} active this month`}
-                    {schedulesFxNote ? ` · ${schedulesFxNote}` : ''}
-                  </p>
-                </StyledFinanceV2StatCard>
-                <StyledFinanceV2StatCard>
-                  <small>
-                    <Trans>Total Schedules</Trans>
-                  </small>
-                  <strong>{data.invoiceSchedules.length}</strong>
-                  <p>
-                    {t`${data.invoiceSchedules.length - activeSchedules.length} paused or stopped`}
-                  </p>
-                </StyledFinanceV2StatCard>
-              </StyledFinanceV2HeroGrid>
-            )}
+            <StyledFinanceV2HeroGrid>
+              <StyledFinanceV2StatCard data-highlight="true">
+                <small>{t`Active Monthly Total (${displayCurrency})`}</small>
+                <strong>
+                  {formatFinanceAmountMicros(
+                    activeSchedulesDisplayMicros,
+                    displayCurrency,
+                  )}
+                </strong>
+                <p>
+                  {t`${activeSchedules.length} active this month`}
+                  {schedulesFxNote ? ` · ${schedulesFxNote}` : ''}
+                </p>
+              </StyledFinanceV2StatCard>
+              <StyledFinanceV2StatCard>
+                <small>{t`Unscheduled Monthly Clients (${displayCurrency})`}</small>
+                <strong>
+                  {formatFinanceAmountMicros(
+                    unscheduledMonthlyDisplayMicros,
+                    displayCurrency,
+                  )}
+                </strong>
+                <p>
+                  {t`${unscheduledMonthlyClients.length} monthly retainer client(s) not scheduled yet`}
+                </p>
+              </StyledFinanceV2StatCard>
+              <StyledFinanceV2StatCard>
+                <small>{t`Combined Monthly Recurring (${displayCurrency})`}</small>
+                <strong>
+                  {formatFinanceAmountMicros(
+                    combinedRecurringDisplayMicros,
+                    displayCurrency,
+                  )}
+                </strong>
+                <p>
+                  <Trans>Active schedules + monthly clients below</Trans>
+                </p>
+              </StyledFinanceV2StatCard>
+              <StyledFinanceV2StatCard>
+                <small>
+                  <Trans>Total Schedules</Trans>
+                </small>
+                <strong>{data.invoiceSchedules.length}</strong>
+                <p>
+                  {t`${data.invoiceSchedules.length - activeSchedules.length} paused or stopped · ${unscheduledClients.length} client(s) unscheduled`}
+                </p>
+              </StyledFinanceV2StatCard>
+            </StyledFinanceV2HeroGrid>
             {data.invoiceSchedules.length === 0 ? (
               <p>
-                <Trans>No recurring client invoices scheduled yet.</Trans>
+                {unscheduledClients.length > 0 ? (
+                  <Trans>
+                    No recurring invoice schedules active yet. Activate any of
+                    your existing clients below in 1 click, or create a new
+                    recurring invoice schedule above.
+                  </Trans>
+                ) : (
+                  <Trans>No recurring client invoices scheduled yet.</Trans>
+                )}
               </p>
             ) : (
               <StyledFinanceV2TableWrap>
@@ -2630,6 +2862,394 @@ export const FinanceV2QuotesInvoicesTab = ({
               </StyledFinanceV2TableWrap>
             )}
           </StyledFinanceV2Panel>
+
+          {unscheduledClients.length > 0 && (
+            <StyledFinanceV2Panel
+              aria-label={t`Existing clients not yet in recurring invoices`}
+            >
+              <StyledFinanceV2HeaderRow>
+                <div>
+                  <h3>
+                    {t`Existing Clients Not Yet in Recurring Invoices (${unscheduledClients.length})`}
+                  </h3>
+                  <small>
+                    <Trans>
+                      Clients already added in Clients appear here until you add
+                      them to Recurring Invoices or create a One-off Invoice.
+                    </Trans>
+                  </small>
+                </div>
+                {data.canManage && unscheduledMonthlyClients.length > 0 && (
+                  <StyledFinanceV2ActionGroup>
+                    <StyledDeliveryButton
+                      type="button"
+                      data-primary="true"
+                      disabled={busy}
+                      onClick={() => {
+                        setFormError('');
+                        setShowBulkActivateConfirm((prev) => !prev);
+                      }}
+                    >
+                      {showBulkActivateConfirm
+                        ? t`Close`
+                        : t`+ Add All Monthly Clients (${unscheduledMonthlyClients.length})`}
+                    </StyledDeliveryButton>
+                  </StyledFinanceV2ActionGroup>
+                )}
+              </StyledFinanceV2HeaderRow>
+
+              {showBulkActivateConfirm &&
+                data.canManage &&
+                unscheduledMonthlyClients.length > 0 && (
+                  <StyledFinanceV2InlineEditor>
+                    <form
+                      onSubmit={async (event) => {
+                        event.preventDefault();
+                        setFormError('');
+                        const parsedBilling = Number.parseInt(
+                          bulkBillingDay,
+                          10,
+                        );
+                        const parsedDue = Number.parseInt(bulkDueDay, 10);
+                        if (
+                          !Number.isInteger(parsedBilling) ||
+                          parsedBilling < 1 ||
+                          parsedBilling > 31
+                        ) {
+                          setFormError(
+                            t`Billing day must be between 1 and 31.`,
+                          );
+                          return;
+                        }
+                        if (
+                          !Number.isInteger(parsedDue) ||
+                          parsedDue < 1 ||
+                          parsedDue > 31
+                        ) {
+                          setFormError(t`Due day must be between 1 and 31.`);
+                          return;
+                        }
+                        if (
+                          !/^\d{4}-(0[1-9]|1[0-2])$/.test(bulkStartMonth.trim())
+                        ) {
+                          setFormError(t`Enter a valid start month (YYYY-MM).`);
+                          return;
+                        }
+                        const res = await onRunCommand({
+                          action: 'activateClientRecurringSchedules',
+                          companyIds: unscheduledMonthlyClients.map(
+                            (client) => client.companyId,
+                          ),
+                          billingDayOfMonth: parsedBilling,
+                          dueDayOfMonth: parsedDue,
+                          startMonth: bulkStartMonth.trim(),
+                        });
+                        if (res) {
+                          setShowBulkActivateConfirm(false);
+                        }
+                      }}
+                    >
+                      <StyledFinanceV2Stack>
+                        <h4>
+                          {t`Add ${unscheduledMonthlyClients.length} Monthly Retainer Client(s) to Recurring Invoices`}
+                        </h4>
+                        {renderInlineFormError()}
+                        <small>
+                          <Trans>
+                            Creates an active recurring invoice schedule for
+                            each monthly client using their agreed fee and
+                            currency. You can edit any schedule individually
+                            afterward.
+                          </Trans>
+                        </small>
+                        <StyledFinanceV2FormGrid>
+                          <label>
+                            <Trans>Start month (YYYY-MM)</Trans>
+                            <input
+                              aria-label={t`Bulk recurring start month`}
+                              value={bulkStartMonth}
+                              onChange={(event) =>
+                                setBulkStartMonth(event.target.value)
+                              }
+                            />
+                          </label>
+                          <label>
+                            <Trans>Billing day (1–31)</Trans>
+                            <input
+                              aria-label={t`Bulk recurring billing day`}
+                              type="number"
+                              min={1}
+                              max={31}
+                              value={bulkBillingDay}
+                              onChange={(event) =>
+                                setBulkBillingDay(event.target.value)
+                              }
+                            />
+                          </label>
+                          <label>
+                            <Trans>Due day (1–31)</Trans>
+                            <input
+                              aria-label={t`Bulk recurring due day`}
+                              type="number"
+                              min={1}
+                              max={31}
+                              value={bulkDueDay}
+                              onChange={(event) =>
+                                setBulkDueDay(event.target.value)
+                              }
+                            />
+                          </label>
+                        </StyledFinanceV2FormGrid>
+                        <StyledFinanceV2ActionGroup>
+                          <StyledDeliveryButton
+                            type="submit"
+                            data-primary="true"
+                            disabled={busy}
+                          >
+                            <Trans>Confirm &amp; Add All Monthly Clients</Trans>
+                          </StyledDeliveryButton>
+                          <StyledDeliveryButton
+                            type="button"
+                            onClick={() => setShowBulkActivateConfirm(false)}
+                          >
+                            <Trans>Cancel</Trans>
+                          </StyledDeliveryButton>
+                        </StyledFinanceV2ActionGroup>
+                      </StyledFinanceV2Stack>
+                    </form>
+                  </StyledFinanceV2InlineEditor>
+                )}
+
+              <StyledFinanceV2HeaderRow>
+                <StyledFinanceV2SubTabs>
+                  <StyledFinanceV2SubTabButton
+                    type="button"
+                    data-active={
+                      unscheduledClientFilter === 'ALL' ? 'true' : undefined
+                    }
+                    onClick={() => setUnscheduledClientFilter('ALL')}
+                  >
+                    {t`All Clients (${unscheduledClients.length})`}
+                  </StyledFinanceV2SubTabButton>
+                  <StyledFinanceV2SubTabButton
+                    type="button"
+                    data-active={
+                      unscheduledClientFilter === 'MONTHLY' ? 'true' : undefined
+                    }
+                    onClick={() => setUnscheduledClientFilter('MONTHLY')}
+                  >
+                    {t`Monthly Retainers (${unscheduledMonthlyClients.length})`}
+                  </StyledFinanceV2SubTabButton>
+                  <StyledFinanceV2SubTabButton
+                    type="button"
+                    data-active={
+                      unscheduledClientFilter === 'OTHER' ? 'true' : undefined
+                    }
+                    onClick={() => setUnscheduledClientFilter('OTHER')}
+                  >
+                    {t`Other Clients (${unscheduledClients.length - unscheduledMonthlyClients.length})`}
+                  </StyledFinanceV2SubTabButton>
+                </StyledFinanceV2SubTabs>
+                <input
+                  type="search"
+                  aria-label={t`Search existing clients`}
+                  placeholder={t`Search client or project…`}
+                  value={unscheduledClientSearch}
+                  onChange={(event) =>
+                    setUnscheduledClientSearch(event.target.value)
+                  }
+                />
+              </StyledFinanceV2HeaderRow>
+
+              {filteredUnscheduledClients.length === 0 ? (
+                <p>
+                  <Trans>No existing clients match this filter.</Trans>
+                </p>
+              ) : (
+                <StyledFinanceV2TableWrap>
+                  <StyledFinanceV2Table>
+                    <thead>
+                      <tr>
+                        <th>
+                          <Trans>Client</Trans>
+                        </th>
+                        <th>
+                          <Trans>Agreed Fee (from Clients)</Trans>
+                        </th>
+                        <th data-numeric="true">
+                          {t`Monthly Equiv. (${displayCurrency})`}
+                        </th>
+                        <th>
+                          <Trans>Actions</Trans>
+                        </th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {filteredUnscheduledClients.map((client) => {
+                        const isMonthly = client.fee?.cadence === 'MONTHLY';
+                        const isRecurringEligible =
+                          client.fee &&
+                          (client.fee.cadence === 'MONTHLY' ||
+                            client.fee.cadence === 'QUARTERLY');
+                        return (
+                          <tr key={client.companyId}>
+                            <td>
+                              <strong>{client.companyName}</strong>
+                              {client.defaultProjectName && (
+                                <div>
+                                  <small>
+                                    {t`Project: ${client.defaultProjectName}`}
+                                  </small>
+                                </div>
+                              )}
+                              {client.openInvoicesCount > 0 && (
+                                <div>
+                                  <small>
+                                    {t`${client.openInvoicesCount} open invoice(s)`}
+                                  </small>
+                                </div>
+                              )}
+                            </td>
+                            <td>
+                              {client.fee ? (
+                                <>
+                                  <strong>
+                                    {formatFinanceAmountMicros(
+                                      client.fee.amountMicros,
+                                      client.fee.currency,
+                                    )}
+                                  </strong>{' '}
+                                  <StyledFinanceV2Pill
+                                    data-tone={isMonthly ? 'info' : 'neutral'}
+                                  >
+                                    {formatFeeCadenceLabel(client.fee.cadence)}
+                                  </StyledFinanceV2Pill>
+                                  {client.fee.notes && (
+                                    <div>
+                                      <small>{client.fee.notes}</small>
+                                    </div>
+                                  )}
+                                </>
+                              ) : (
+                                <small>
+                                  <Trans>No agreed fee set</Trans>
+                                </small>
+                              )}
+                            </td>
+                            <td data-numeric="true">
+                              {isRecurringEligible && client.fee
+                                ? formatDisplayFromNative(
+                                    client.fee.monthlyEquivalentMicros,
+                                    client.fee.currency,
+                                  )
+                                : '—'}
+                            </td>
+                            <td>
+                              {data.canManage && (
+                                <StyledFinanceV2ActionGroup>
+                                  {isMonthly ? (
+                                    <>
+                                      <StyledDeliveryButton
+                                        type="button"
+                                        data-primary="true"
+                                        disabled={busy}
+                                        onClick={() =>
+                                          void onRunCommand({
+                                            action:
+                                              'activateClientRecurringSchedules',
+                                            companyIds: [client.companyId],
+                                            billingDayOfMonth: 1,
+                                            dueDayOfMonth: 17,
+                                            startMonth: currentMonth,
+                                          })
+                                        }
+                                      >
+                                        <Trans>+ Add to Recurring</Trans>
+                                      </StyledDeliveryButton>
+                                      <StyledDeliveryButton
+                                        type="button"
+                                        disabled={busy}
+                                        onClick={() => {
+                                          closeAllPanels();
+                                          resetFormFields(
+                                            data.profile.defaultInvoiceNotes,
+                                          );
+                                          applyExistingClientToForm(
+                                            client,
+                                            'recurring',
+                                            true,
+                                          );
+                                          setShowScheduleForm(true);
+                                        }}
+                                      >
+                                        <Trans>Customize</Trans>
+                                      </StyledDeliveryButton>
+                                    </>
+                                  ) : (
+                                    <StyledDeliveryButton
+                                      type="button"
+                                      data-primary="true"
+                                      disabled={busy}
+                                      onClick={() => {
+                                        closeAllPanels();
+                                        resetFormFields(
+                                          data.profile.defaultInvoiceNotes,
+                                        );
+                                        applyExistingClientToForm(
+                                          client,
+                                          'recurring',
+                                          true,
+                                        );
+                                        setShowScheduleForm(true);
+                                      }}
+                                    >
+                                      <Trans>+ Recurring Invoice</Trans>
+                                    </StyledDeliveryButton>
+                                  )}
+                                  <StyledDeliveryButton
+                                    type="button"
+                                    disabled={busy}
+                                    onClick={() => {
+                                      switchSection('invoices');
+                                      resetFormFields(
+                                        data.profile.defaultInvoiceNotes,
+                                      );
+                                      applyExistingClientToForm(
+                                        client,
+                                        'invoice',
+                                        true,
+                                      );
+                                      setShowInvoiceForm(true);
+                                    }}
+                                  >
+                                    <Trans>+ One-off Invoice</Trans>
+                                  </StyledDeliveryButton>
+                                </StyledFinanceV2ActionGroup>
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                    <tfoot>
+                      <tr>
+                        <td colSpan={2}>
+                          {t`Visible unscheduled monthly total (${filteredUnscheduledClients.length} client(s) in ${displayCurrency})`}
+                        </td>
+                        <td data-numeric="true">
+                          {formatFinanceAmountMicros(
+                            filteredUnscheduledMonthlyDisplayMicros,
+                            displayCurrency,
+                          )}
+                        </td>
+                        <td />
+                      </tr>
+                    </tfoot>
+                  </StyledFinanceV2Table>
+                </StyledFinanceV2TableWrap>
+              )}
+            </StyledFinanceV2Panel>
+          )}
         </StyledFinanceV2Stack>
       )}
 
@@ -2704,33 +3324,41 @@ export const FinanceV2QuotesInvoicesTab = ({
               </StyledFinanceV2FormGrid>
             )}
 
-            {filteredQuotes.length > 0 && (
-              <StyledFinanceV2HeroGrid>
-                <StyledFinanceV2StatCard data-highlight="true">
-                  <small>{t`Total Quoted (${displayCurrency})`}</small>
-                  <strong>
-                    {formatFinanceAmountMicros(
-                      quotesTotalDisplayMicros,
-                      displayCurrency,
-                    )}
-                  </strong>
-                  <p>
-                    {t`${activeFilteredQuotes.length} non-void quotes`}
-                    {quotesFxNote ? ` · ${quotesFxNote}` : ''}
-                  </p>
-                </StyledFinanceV2StatCard>
-                <StyledFinanceV2StatCard>
-                  <small>{t`Open Quotes (${displayCurrency})`}</small>
-                  <strong>
-                    {formatFinanceAmountMicros(
-                      quotesOpenDisplayMicros,
-                      displayCurrency,
-                    )}
-                  </strong>
-                  <p>{t`${openFilteredQuotes.length} draft or sent quotes`}</p>
-                </StyledFinanceV2StatCard>
-              </StyledFinanceV2HeroGrid>
-            )}
+            <StyledFinanceV2HeroGrid>
+              <StyledFinanceV2StatCard data-highlight="true">
+                <small>{t`Total Quoted (${displayCurrency})`}</small>
+                <strong>
+                  {formatFinanceAmountMicros(
+                    quotesTotalDisplayMicros,
+                    displayCurrency,
+                  )}
+                </strong>
+                <p>
+                  {t`${activeFilteredQuotes.length} non-void quotes`}
+                  {quotesFxNote ? ` · ${quotesFxNote}` : ''}
+                </p>
+              </StyledFinanceV2StatCard>
+              <StyledFinanceV2StatCard>
+                <small>{t`Open Quotes (${displayCurrency})`}</small>
+                <strong>
+                  {formatFinanceAmountMicros(
+                    quotesOpenDisplayMicros,
+                    displayCurrency,
+                  )}
+                </strong>
+                <p>{t`${openFilteredQuotes.length} draft or sent quotes`}</p>
+              </StyledFinanceV2StatCard>
+              <StyledFinanceV2StatCard>
+                <small>{t`Converted Quotes (${displayCurrency})`}</small>
+                <strong>
+                  {formatFinanceAmountMicros(
+                    quotesConvertedDisplayMicros,
+                    displayCurrency,
+                  )}
+                </strong>
+                <p>{t`${convertedFilteredQuotes.length} converted to invoice`}</p>
+              </StyledFinanceV2StatCard>
+            </StyledFinanceV2HeroGrid>
 
             {data.quotes.length === 0 ? (
               <p>

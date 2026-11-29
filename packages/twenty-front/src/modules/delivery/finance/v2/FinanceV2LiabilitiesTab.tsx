@@ -98,6 +98,29 @@ export const FinanceV2LiabilitiesTab = ({
   const balanceByAccountId = new Map(
     data.balanceSheet.liabilitiesByPerson.map((item) => [item.accountId, item]),
   );
+  const totalBorrowedAed = data.balanceSheet.liabilitiesByPerson.reduce(
+    (sum, item) => sum + BigInt(item.totalBorrowedAedMicros),
+    0n,
+  );
+  const totalRepaidAed = data.balanceSheet.liabilitiesByPerson.reduce(
+    (sum, item) => sum + BigInt(item.totalRepaidAedMicros),
+    0n,
+  );
+  const owedByCurrency = new Map<FinanceV2Currency, bigint>();
+  for (const item of data.balanceSheet.liabilitiesByPerson) {
+    for (const bucket of item.byCurrency) {
+      const value = BigInt(bucket.balanceOwedMicros);
+      if (value === 0n) continue;
+      owedByCurrency.set(
+        bucket.currency,
+        (owedByCurrency.get(bucket.currency) ?? 0n) + value,
+      );
+    }
+  }
+  const owedByCurrencySummary = [...owedByCurrency.entries()]
+    .sort(([left], [right]) => left.localeCompare(right))
+    .map(([code, micros]) => formatFinanceAmountMicros(micros.toString(), code))
+    .join(' · ');
 
   const closeCardPanel = () => {
     setCardPanel(null);
@@ -270,6 +293,39 @@ export const FinanceV2LiabilitiesTab = ({
           </form>
         )}
       </StyledFinanceV2Panel>
+
+      <StyledFinanceV2HeroGrid aria-label={t`Liabilities totals summary`}>
+        <StyledFinanceV2StatCard data-highlight="true">
+          <small>{t`Total Owed (${displayCurrency})`}</small>
+          <strong>
+            {formatDisplayFromAed(data.balanceSheet.totalLiabilitiesAedMicros)}
+          </strong>
+          <p>
+            {owedByCurrencySummary || t`No outstanding balance owed to people`}
+          </p>
+        </StyledFinanceV2StatCard>
+        <StyledFinanceV2StatCard>
+          <small>{t`Total Borrowed / Paid Personally (${displayCurrency})`}</small>
+          <strong>{formatDisplayFromAed(totalBorrowedAed)}</strong>
+          <p>
+            <Trans>Cumulative loans &amp; personal expense advances</Trans>
+          </p>
+        </StyledFinanceV2StatCard>
+        <StyledFinanceV2StatCard>
+          <small>{t`Total Repaid (${displayCurrency})`}</small>
+          <strong>{formatDisplayFromAed(totalRepaidAed)}</strong>
+          <p>
+            <Trans>Total repayments settled from company cash</Trans>
+          </p>
+        </StyledFinanceV2StatCard>
+        <StyledFinanceV2StatCard>
+          <small>
+            <Trans>People Tracked</Trans>
+          </small>
+          <strong>{personAccounts.length}</strong>
+          <p>{t`As of ${data.balanceSheet.asOfDate}`}</p>
+        </StyledFinanceV2StatCard>
+      </StyledFinanceV2HeroGrid>
 
       {personAccounts.length === 0 ? (
         <StyledFinanceV2Panel>

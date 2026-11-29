@@ -211,6 +211,15 @@ export const DeliveryFinanceV2Workspace = ({
         return isEdit
           ? t`Recurring invoice schedule updated.`
           : t`Recurring invoice schedule created — appears in Recurring Invoices.`;
+      case 'activateClientRecurringSchedules': {
+        const created = Number(payload?.createdCount ?? 0);
+        const skipped = Number(payload?.skippedCount ?? 0);
+        return created === 0
+          ? t`Selected clients are already on Recurring Invoices.`
+          : skipped > 0
+            ? t`Added ${created} client(s) to Recurring Invoices (${skipped} already scheduled or skipped).`
+            : t`Added ${created} client(s) to Recurring Invoices.`;
+      }
       case 'recordInvoicePayment':
         return t`Payment recorded — Company Cash and P&L Revenue updated.`;
       case 'saveCompanyProfile':

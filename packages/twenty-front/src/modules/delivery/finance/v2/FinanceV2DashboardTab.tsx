@@ -23,6 +23,7 @@ import {
   getQuarterRange,
   isValidYearMonth,
   shiftYearMonth,
+  sumAmountsToDisplayMicros,
 } from '@/delivery/finance/v2/finance-v2-currency';
 import {
   StyledFinanceV2ActionGroup,
@@ -36,6 +37,8 @@ import {
   StyledFinanceV2Notice,
   StyledFinanceV2Panel,
   StyledFinanceV2Pill,
+  StyledFinanceV2ReadinessCard,
+  StyledFinanceV2ReadinessGrid,
   StyledFinanceV2SplitGrid,
   StyledFinanceV2Stack,
   StyledFinanceV2StatCard,
@@ -219,6 +222,111 @@ export const FinanceV2DashboardTab = ({
     const rightAbs = rightVal < 0n ? -rightVal : rightVal;
     return rightAbs > leftAbs ? 1 : rightAbs < leftAbs ? -1 : 0;
   });
+
+  // Always show every standard expense category (including zero-spend categories) so non-payroll categories stay visible.
+  const standardExpenseCategories: {
+    category: string;
+    group: 'DIRECT' | 'INDIRECT';
+  }[] = [
+    { category: 'DIRECT_SUBSCRIPTION', group: 'DIRECT' },
+    ...(data.canViewPayroll
+      ? [{ category: 'DIRECT_SALARY', group: 'DIRECT' as const }]
+      : []),
+    { category: 'DIRECT_CONTRACTOR', group: 'DIRECT' },
+    { category: 'DIRECT_AI', group: 'DIRECT' },
+    { category: 'DIRECT_OTHER', group: 'DIRECT' },
+    { category: 'INDIRECT_MEALS', group: 'INDIRECT' },
+    { category: 'INDIRECT_COURSES', group: 'INDIRECT' },
+    { category: 'INDIRECT_OFFICE', group: 'INDIRECT' },
+    { category: 'INDIRECT_ADMIN', group: 'INDIRECT' },
+    { category: 'INDIRECT_OTHER', group: 'INDIRECT' },
+  ];
+  const existingBreakdownKeys = new Set(
+    combinedExpenseBreakdown.map((item) => `${item.group}:${item.category}`),
+  );
+  const fullExpenseBreakdown = [
+    ...combinedExpenseBreakdown,
+    ...standardExpenseCategories
+      .filter(
+        (item) => !existingBreakdownKeys.has(`${item.group}:${item.category}`),
+      )
+      .map((item) => ({
+        category: item.category,
+        group: item.group,
+        aedMicros: '0',
+      })),
+  ];
+
+  const currentMonth = data.today.slice(0, 7);
+  const activeRecurringSchedules = data.invoiceSchedules.filter(
+    (schedule) =>
+      schedule.status === 'ACTIVE' &&
+      schedule.startMonth <= currentMonth &&
+      (!schedule.endMonth || schedule.endMonth >= currentMonth),
+  );
+  const activeRecurringInvoicesDisplayMicros = sumAmountsToDisplayMicros(
+    activeRecurringSchedules.map((schedule) => ({
+      amountMicros: schedule.totalMicros,
+      currency: schedule.currency,
+    })),
+    displayCurrency,
+    exchangeRates,
+  );
+  const openQuotes = data.quotes.filter(
+    (quote) => quote.status === 'DRAFT' || quote.status === 'SENT',
+  );
+  const openQuotesDisplayMicros = sumAmountsToDisplayMicros(
+    openQuotes.map((quote) => ({
+      amountMicros: quote.totalMicros,
+      currency: quote.currency,
+    })),
+    displayCurrency,
+    exchangeRates,
+  );
+  const activeRecurringBills = data.recurringExpenses.filter((rule) => {
+    if (rule.status !== 'ACTIVE') return false;
+    const targetMonth = rule.currentMonthTargetMonth ?? currentMonth;
+    return (
+      rule.startMonth <= targetMonth &&
+      (!rule.endMonth || rule.endMonth >= targetMonth)
+    );
+  });
+  const activeRecurringBillsDisplayMicros = sumAmountsToDisplayMicros(
+    activeRecurringBills.map((rule) => ({
+      amountMicros: rule.amountMicros,
+      currency: rule.currency,
+    })),
+    displayCurrency,
+    exchangeRates,
+  );
+  const activePayrollProfileIds = new Set(
+    data.payrollProfiles.filter((prof) => prof.active).map((prof) => prof.id),
+  );
+  const activePayrollSummaries = data.payrollSummaries.filter(
+    (row) =>
+      activePayrollProfileIds.size === 0 ||
+      activePayrollProfileIds.has(row.profileId),
+  );
+  const monthlyPayrollDisplayMicros = data.canViewPayroll
+    ? sumAmountsToDisplayMicros(
+        activePayrollSummaries.map((row) => ({
+          amountMicros: row.netPayableMicros,
+          currency: row.currency,
+        })),
+        displayCurrency,
+        exchangeRates,
+      )
+    : '0';
+  const pendingAiDisplayMicros = sumAmountsToDisplayMicros(
+    data.aiSpendCandidates.map((spend) => ({
+      amountMicros: spend.amountMicros,
+      currency: spend.currency ?? 'USD',
+    })),
+    displayCurrency,
+    exchangeRates,
+  );
+  const currencyParam =
+    displayCurrency === 'AED' ? '' : `&financeCurrency=${displayCurrency}`;
 
   const totalExpenseBig = BigInt(totalExpenseAedMicros);
   const totalRevenueBig = BigInt(pnl.revenueAedMicros);
@@ -555,6 +663,204 @@ export const FinanceV2DashboardTab = ({
           <p>{t`${bs.liabilitiesByPerson.length} people tracked`}</p>
         </StyledFinanceV2StatCard>
       </StyledFinanceV2HeroGrid>
+
+      <StyledFinanceV2Panel aria-label={t`All finance categories summary`}>
+        <StyledFinanceV2HeaderRow>
+          <div>
+            <h3>{t`All Finance Categories (${displayCurrency})`}</h3>
+            <small>
+              <Trans>
+                Unified totals across every Finance section in your selected
+                display currency.
+              </Trans>
+            </small>
+          </div>
+        </StyledFinanceV2HeaderRow>
+        <StyledFinanceV2ReadinessGrid>
+          <StyledFinanceV2ReadinessCard>
+            <StyledFinanceV2HeaderRow>
+              <small>
+                <Trans>Recurring Client Invoices</Trans>
+              </small>
+              <Link
+                to={`/delivery?view=finance&financeView=documents&financeDocSection=recurring${currencyParam}`}
+              >
+                <Trans>Open →</Trans>
+              </Link>
+            </StyledFinanceV2HeaderRow>
+            <strong>
+              {formatFinanceAmountMicros(
+                activeRecurringInvoicesDisplayMicros,
+                displayCurrency,
+              )}
+            </strong>
+            <small>
+              {t`${activeRecurringSchedules.length} active monthly schedule(s)`}
+            </small>
+          </StyledFinanceV2ReadinessCard>
+
+          <StyledFinanceV2ReadinessCard>
+            <StyledFinanceV2HeaderRow>
+              <small>
+                <Trans>Unpaid Client Invoices</Trans>
+              </small>
+              <Link
+                to={`/delivery?view=finance&financeView=documents${currencyParam}`}
+              >
+                <Trans>Open →</Trans>
+              </Link>
+            </StyledFinanceV2HeaderRow>
+            <strong>{formatDisplay(pendingReceivables.totalAedMicros)}</strong>
+            <small>
+              {t`${pendingReceivables.count} open · ${pendingReceivables.overdueCount} overdue`}
+            </small>
+          </StyledFinanceV2ReadinessCard>
+
+          <StyledFinanceV2ReadinessCard>
+            <StyledFinanceV2HeaderRow>
+              <small>
+                <Trans>Open Quotes</Trans>
+              </small>
+              <Link
+                to={`/delivery?view=finance&financeView=documents&financeDocSection=quotes${currencyParam}`}
+              >
+                <Trans>Open →</Trans>
+              </Link>
+            </StyledFinanceV2HeaderRow>
+            <strong>
+              {formatFinanceAmountMicros(
+                openQuotesDisplayMicros,
+                displayCurrency,
+              )}
+            </strong>
+            <small>{t`${openQuotes.length} draft or sent quote(s)`}</small>
+          </StyledFinanceV2ReadinessCard>
+
+          <StyledFinanceV2ReadinessCard>
+            <StyledFinanceV2HeaderRow>
+              <small>
+                <Trans>Direct Expenses (Period)</Trans>
+              </small>
+              <Link
+                to={`/delivery?view=finance&financeView=expenses${currencyParam}`}
+              >
+                <Trans>Open →</Trans>
+              </Link>
+            </StyledFinanceV2HeaderRow>
+            <strong>{formatDisplay(pnl.directExpenseAedMicros)}</strong>
+            <small>{t`${pnl.fromDate} → ${pnl.toDate}`}</small>
+          </StyledFinanceV2ReadinessCard>
+
+          <StyledFinanceV2ReadinessCard>
+            <StyledFinanceV2HeaderRow>
+              <small>
+                <Trans>Indirect Expenses (Period)</Trans>
+              </small>
+              <Link
+                to={`/delivery?view=finance&financeView=expenses${currencyParam}`}
+              >
+                <Trans>Open →</Trans>
+              </Link>
+            </StyledFinanceV2HeaderRow>
+            <strong>{formatDisplay(pnl.indirectExpenseAedMicros)}</strong>
+            <small>{t`${pnl.fromDate} → ${pnl.toDate}`}</small>
+          </StyledFinanceV2ReadinessCard>
+
+          <StyledFinanceV2ReadinessCard>
+            <StyledFinanceV2HeaderRow>
+              <small>
+                <Trans>Active Recurring Bills</Trans>
+              </small>
+              <Link
+                to={`/delivery?view=finance&financeView=expenses${currencyParam}`}
+              >
+                <Trans>Open →</Trans>
+              </Link>
+            </StyledFinanceV2HeaderRow>
+            <strong>
+              {formatFinanceAmountMicros(
+                activeRecurringBillsDisplayMicros,
+                displayCurrency,
+              )}
+            </strong>
+            <small>{t`${activeRecurringBills.length} active this month`}</small>
+          </StyledFinanceV2ReadinessCard>
+
+          {data.canViewPayroll && (
+            <StyledFinanceV2ReadinessCard>
+              <StyledFinanceV2HeaderRow>
+                <small>{t`Monthly Payroll (${data.payrollMonth})`}</small>
+                <Link
+                  to={`/delivery?view=finance&financeView=payroll${currencyParam}`}
+                >
+                  <Trans>Open →</Trans>
+                </Link>
+              </StyledFinanceV2HeaderRow>
+              <strong>
+                {formatFinanceAmountMicros(
+                  monthlyPayrollDisplayMicros,
+                  displayCurrency,
+                )}
+              </strong>
+              <small>
+                {t`${activePayrollSummaries.length} active team member(s)`}
+              </small>
+            </StyledFinanceV2ReadinessCard>
+          )}
+
+          <StyledFinanceV2ReadinessCard>
+            <StyledFinanceV2HeaderRow>
+              <small>
+                <Trans>Pending AI Costs</Trans>
+              </small>
+              <Link
+                to={`/delivery?view=finance&financeView=expenses${currencyParam}`}
+              >
+                <Trans>Open →</Trans>
+              </Link>
+            </StyledFinanceV2HeaderRow>
+            <strong>
+              {formatFinanceAmountMicros(
+                pendingAiDisplayMicros,
+                displayCurrency,
+              )}
+            </strong>
+            <small>
+              {t`${data.aiSpendCandidates.length} unsynced AI charge(s)`}
+            </small>
+          </StyledFinanceV2ReadinessCard>
+
+          <StyledFinanceV2ReadinessCard>
+            <StyledFinanceV2HeaderRow>
+              <small>
+                <Trans>Equipment &amp; Fixed Assets</Trans>
+              </small>
+              <Link
+                to={`/delivery?view=finance&financeView=expenses${currencyParam}`}
+              >
+                <Trans>Open →</Trans>
+              </Link>
+            </StyledFinanceV2HeaderRow>
+            <strong>{formatDisplay(bs.fixedAssetsAedMicros)}</strong>
+            <small>{t`As of ${bs.asOfDate}`}</small>
+          </StyledFinanceV2ReadinessCard>
+
+          <StyledFinanceV2ReadinessCard>
+            <StyledFinanceV2HeaderRow>
+              <small>
+                <Trans>Liabilities (Owed to People)</Trans>
+              </small>
+              <Link
+                to={`/delivery?view=finance&financeView=liabilities${currencyParam}`}
+              >
+                <Trans>Open →</Trans>
+              </Link>
+            </StyledFinanceV2HeaderRow>
+            <strong>{formatDisplay(bs.totalLiabilitiesAedMicros)}</strong>
+            <small>{t`${bs.liabilitiesByPerson.length} people tracked`}</small>
+          </StyledFinanceV2ReadinessCard>
+        </StyledFinanceV2ReadinessGrid>
+      </StyledFinanceV2Panel>
 
       {analytics?.projectedMrr && (
         <StyledFinanceV2Panel
@@ -979,66 +1285,69 @@ export const FinanceV2DashboardTab = ({
                 {formatDisplay(totalExpenseAedMicros)}
               </StyledFinanceV2Pill>
             </StyledFinanceV2HeaderRow>
-            {combinedExpenseBreakdown.length === 0 ? (
-              <small>
-                <Trans>No posted expenses in this period.</Trans>
-              </small>
-            ) : (
-              combinedExpenseBreakdown.map((item) => {
-                const shareOfExpenses = formatRatioPercent(
-                  item.aedMicros,
-                  totalExpenseBig,
-                );
-                const shareOfRevenue = formatRatioPercent(
-                  item.aedMicros,
-                  totalRevenueBig,
-                );
-                const isCredit = BigInt(item.aedMicros) < 0n;
-                const fillPct = barPercent(
-                  item.aedMicros,
-                  breakdownBarDenominator,
-                );
-                return (
-                  <StyledFinanceV2BreakdownButton
-                    key={`${item.group}:${item.category}`}
-                    type="button"
-                    onClick={() => onSelectExpenseCategory?.(item.category)}
-                  >
-                    <StyledFinanceV2BreakdownHeader>
-                      <span>
-                        <strong>{categoryLabel(item.category)}</strong>{' '}
-                        <small>
-                          ({item.group === 'DIRECT' ? t`Direct` : t`Indirect`})
-                        </small>
-                      </span>
-                      <span>
-                        <strong>{formatDisplay(item.aedMicros)}</strong>{' '}
-                        <small>
-                          {shareOfExpenses !== null
+            {fullExpenseBreakdown.map((item) => {
+              const shareOfExpenses = formatRatioPercent(
+                item.aedMicros,
+                totalExpenseBig,
+              );
+              const shareOfRevenue = formatRatioPercent(
+                item.aedMicros,
+                totalRevenueBig,
+              );
+              const isCredit = BigInt(item.aedMicros) < 0n;
+              const isZero = BigInt(item.aedMicros) === 0n;
+              const fillPct = barPercent(
+                item.aedMicros,
+                breakdownBarDenominator,
+              );
+              return (
+                <StyledFinanceV2BreakdownButton
+                  key={`${item.group}:${item.category}`}
+                  type="button"
+                  onClick={() => onSelectExpenseCategory?.(item.category)}
+                >
+                  <StyledFinanceV2BreakdownHeader>
+                    <span>
+                      <strong>{categoryLabel(item.category)}</strong>{' '}
+                      <small>
+                        ({item.group === 'DIRECT' ? t`Direct` : t`Indirect`})
+                      </small>
+                    </span>
+                    <span>
+                      <strong>{formatDisplay(item.aedMicros)}</strong>{' '}
+                      <small>
+                        {isZero
+                          ? '0%'
+                          : shareOfExpenses !== null
                             ? `${shareOfExpenses}%`
                             : '0%'}
-                          {shareOfRevenue !== null
-                            ? ` · ${shareOfRevenue}% rev`
-                            : ''}
-                        </small>
-                      </span>
-                    </StyledFinanceV2BreakdownHeader>
-                    <StyledFinanceV2BarTrack>
-                      <StyledFinanceV2BarFill
-                        data-tone={
-                          isCredit
-                            ? 'success'
-                            : item.group === 'DIRECT'
-                              ? 'warning'
-                              : undefined
-                        }
-                        style={{ width: `${fillPct}%` }}
-                      />
-                    </StyledFinanceV2BarTrack>
-                  </StyledFinanceV2BreakdownButton>
-                );
-              })
-            )}
+                        {!isZero && shareOfRevenue !== null
+                          ? ` · ${shareOfRevenue}% rev`
+                          : ''}
+                      </small>
+                    </span>
+                  </StyledFinanceV2BreakdownHeader>
+                  <StyledFinanceV2BarTrack>
+                    <StyledFinanceV2BarFill
+                      data-tone={
+                        isCredit
+                          ? 'success'
+                          : item.group === 'DIRECT'
+                            ? 'warning'
+                            : undefined
+                      }
+                      style={{ width: `${fillPct}%` }}
+                    />
+                  </StyledFinanceV2BarTrack>
+                </StyledFinanceV2BreakdownButton>
+              );
+            })}
+            <StyledFinanceV2StatementRow data-bold="true">
+              <span>
+                <Trans>Total Expenses (Direct + Indirect)</Trans>
+              </span>
+              <span>{formatDisplay(totalExpenseAedMicros)}</span>
+            </StyledFinanceV2StatementRow>
           </StyledFinanceV2Panel>
         </StyledFinanceV2SplitGrid>
       )}

@@ -184,6 +184,21 @@ Every milestone passes through this closed loop before advancing:
   - Client Hub server tests (`delivery-client-hub.policy.spec.ts`, `delivery-client-hub.service.spec.ts`) → **2/2 suites, 14/14 tests PASS**.
   - Client Workspace & Onboarding frontend tests (`DeliveryClientWorkspacePage.test.tsx`, `onboarding/__tests__/`) → **7/7 suites, 71/71 tests PASS**.
 
+### Iteration 10 — M12 All-Categories Totals & Existing Clients in Recurring Invoices (2026-11-29)
+- **Business, Workflow & Design Review:**
+  - **Gap 1 (All Finance & Expense Category Totals Always Visible):** Previously only Payroll prominently displayed top-level hero totals at all times, while Quotes & Invoices, Expenses & Assets, AI Costs, Liabilities, and Setup hid hero totals on 0-row states or lacked per-category breakdowns, and Dashboard's Expense Breakdown hid zero-spend categories. Fixed across all 6 Finance tabs so every Finance category and every expense/asset category total is always visible in AED (and switchable via `?financeCurrency=`) while strictly excluding `DIRECT_SALARY` / `PAYROLL_*` for non-admin `finance.read` users.
+  - **Gap 2 (Existing Clients Visible in Recurring Invoices):** Clients already added in **Clients** (with `clientFees` monthly/quarterly/one-time terms or without fees yet) had no rows in `deliveryFinanceV2InvoiceSchedule` and did not appear in **Finance → Quotes & Invoices → Recurring Invoices**. Rather than silently auto-generating cron-active schedules on read with guessed billing days, `snapshot()` now returns `clients: FinanceV2ClientDirectoryItem[]`, Recurring Invoices renders all unscheduled existing clients with unified monthly totals and 1-click single & atomic bulk activation (`activateClientRecurringSchedules`), document forms include an existing-client selector persisting `companyId`, and Client Billing surfaces a 1-click prompt + optional sync checkbox for unlinked monthly fees.
+- **Implemented:**
+  - **Backend (`finance-v2.types.ts`, `finance-v2-schemas.ts`, `finance-v2.service.ts`):** Added `FinanceV2ClientDirectoryItem` + `snapshot().clients` (shared `loadActiveClientsForWorkspace` helper matching existing schedules/invoices by `companyId → projectId → unique name`) and idempotent `activateClientRecurringSchedules` command.
+  - **Frontend (`finance-v2.types.ts`, `finance-v2.styles.ts`, `DeliveryFinanceV2Workspace.tsx`, `FinanceV2DashboardTab.tsx`, `FinanceV2QuotesInvoicesTab.tsx`, `FinanceV2ExpensesTab.tsx`, `FinanceV2PayrollTab.tsx`, `FinanceV2LiabilitiesTab.tsx`, `FinanceV2SetupTab.tsx`, `ClientBillingSection.tsx`):**
+    - Added **All Finance Categories** unified overview panel and full all-categories **Expense Breakdown** (including zero-spend categories) on Dashboard.
+    - Added always-visible hero summary totals across every Finance tab/sub-tab (`Invoices`, `Recurring Invoices`, `Quotes`, `Day-to-Day Ledger`, `Recurring Bills`, `AI Costs`, `Payroll`, `Liabilities`, `Setup`), plus clickable **Totals by Category** cards in Day-to-Day Ledger and **Recurring Totals by Category** cards in Recurring Bills.
+    - Added **Existing Clients Not Yet in Recurring Invoices** panel in Recurring Invoices with search, filter pills, 1-click `+ Add to Recurring`, `Customize`, `+ Recurring Invoice`, `+ One-off Invoice`, and bulk `+ Add All Monthly Clients` with inline billing-day/due-day/start-month confirmation, plus `Select client (from Clients)` picker across Invoice, Recurring Invoice, and Quote forms.
+    - Added unlinked monthly-fee prompt & optional `Also add to Finance → Recurring Invoices` checkbox in `ClientBillingSection.tsx`.
+- **Verification (`oxfmt` + `check-finance-v2-loop.cjs` + Client Hub suites):**
+  - `node packages/twenty-server/scripts/check-finance-v2-loop.cjs` → **6/6 PASS** (`G5-MIGRATION-ORDER` 63 commands OK, `G1-G6-SERVER-TESTS` 4/4 suites / 47 tests, `G3-REAL-PDF-SMOKE`, `G7-G8-FRONT-TESTS` 3/3 suites / 28 tests, direct `tsgo --noEmit` on `twenty-server` & `twenty-front` with 0 errors).
+  - Client Hub server & frontend tests → **3/3 suites, 29/29 tests PASS**.
+
 ---
 
 ## Remaining Acceptance & Deployment Steps (Not Yet Executed Locally)

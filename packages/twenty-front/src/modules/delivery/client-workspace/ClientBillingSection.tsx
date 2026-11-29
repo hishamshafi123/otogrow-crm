@@ -129,6 +129,7 @@ export const ClientBillingSection = ({
     finance?.fee?.cadence ?? 'MONTHLY',
   );
   const [feeNotes, setFeeNotes] = useState(finance?.fee?.notes ?? '');
+  const [syncFeeToRecurring, setSyncFeeToRecurring] = useState(false);
   const [feeError, setFeeError] = useState<string | null>(null);
 
   // Create invoice (One-off or Recurring) form state — collection is handled in Finance only
@@ -321,6 +322,7 @@ export const ClientBillingSection = ({
     setFeeAmount(finance.fee ? String(finance.fee.amount / 100) : '');
     setFeeCadence(finance.fee?.cadence ?? 'MONTHLY');
     setFeeNotes(finance.fee?.notes ?? '');
+    setSyncFeeToRecurring(false);
     setFeeError(null);
     setEditingFee(true);
   };
@@ -342,6 +344,60 @@ export const ClientBillingSection = ({
       notes: feeNotes.trim(),
     });
     if (ok) {
+      if (
+        feeCadence === 'MONTHLY' &&
+        syncFeeToRecurring &&
+        recurringSchedules.length === 0
+      ) {
+        try {
+          await mutateFinanceV2({
+            variables: {
+              input: {
+                action: 'saveInvoiceSchedule',
+                clientName: companyName,
+                clientEmail: '',
+                clientAddress: '',
+                companyId,
+                projectId:
+                  hubClient.projects.length === 1
+                    ? hubClient.projects[0].id
+                    : null,
+                currency: isFinanceV2Currency(feeCurrency)
+                  ? feeCurrency
+                  : 'AED',
+                lineItems: [
+                  {
+                    label: t`${companyName} monthly retainer`,
+                    description: '',
+                    quantity: '1',
+                    unitPriceMicros: (BigInt(minor) * 10_000n).toString(),
+                    discountPercent: '0',
+                  },
+                ],
+                billingDayOfMonth: 1,
+                dueDayOfMonth: 17,
+                startMonth: currentMonth,
+                endMonth: null,
+                notes: feeNotes.trim(),
+                clientRequestId: createFinanceV2RequestId(),
+              },
+            },
+          });
+          await onRefreshHub();
+          setEditingFee(false);
+          setStatusMessage(
+            t`Updated agreed fee and added ${companyName} to Finance → Recurring Invoices.`,
+          );
+          return;
+        } catch (error) {
+          setFeeError(
+            error instanceof Error
+              ? error.message
+              : t`Agreed fee saved, but could not add to Finance → Recurring Invoices.`,
+          );
+          return;
+        }
+      }
       setEditingFee(false);
       setStatusMessage(t`Updated agreed fee for ${companyName}.`);
     }
@@ -752,6 +808,24 @@ export const ClientBillingSection = ({
                       </small>
                     )}
                   {finance.fee.notes && <p>{finance.fee.notes}</p>}
+                  {finance.fee.cadence === 'MONTHLY' &&
+                    recurringSchedules.length === 0 &&
+                    finance.canManage &&
+                    !creatingInvoice && (
+                      <StyledDeliveryRow style={{ marginTop: '8px' }}>
+                        <small>
+                          <Trans>
+                            Not yet linked to Finance → Recurring Invoices.
+                          </Trans>
+                        </small>
+                        <StyledDeliveryButton
+                          type="button"
+                          onClick={() => openInvoiceForm('recurring')}
+                        >
+                          <Trans>Add to Recurring Invoices</Trans>
+                        </StyledDeliveryButton>
+                      </StyledDeliveryRow>
+                    )}
                   {activeFeeError && <p role="alert">{activeFeeError}</p>}
                 </>
               ) : (
@@ -857,6 +931,29 @@ export const ClientBillingSection = ({
                     ? t`Counts as 1/3 per month toward current-month Projected MRR.`
                     : t`Tracked separately as a one-time engagement (excluded from MRR).`}
               </small>
+              {feeCadence === 'MONTHLY' && recurringSchedules.length === 0 && (
+                <label
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '8px',
+                  }}
+                >
+                  <input
+                    type="checkbox"
+                    checked={syncFeeToRecurring}
+                    onChange={(event) =>
+                      setSyncFeeToRecurring(event.target.checked)
+                    }
+                  />
+                  <span>
+                    <Trans>
+                      Also add to Finance → Recurring Invoices (billing day 1,
+                      due day 17)
+                    </Trans>
+                  </span>
+                </label>
+              )}
               {activeFeeError && <p role="alert">{activeFeeError}</p>}
               <StyledDeliveryRow>
                 <StyledDeliveryButton

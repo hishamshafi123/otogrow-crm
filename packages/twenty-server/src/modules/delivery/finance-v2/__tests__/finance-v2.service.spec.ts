@@ -4523,4 +4523,166 @@ describe('DeliveryFinanceV2Service End-to-End Accounting, Payroll, Quotes & Auto
     expect(snap.invoices).toHaveLength(2);
     expect(snap.invoiceSchedules).toHaveLength(1);
   });
+
+  it('M12: exposes existing clients in snapshot().clients and activates monthly retainer clients into Recurring Invoices idempotently', async () => {
+    const { service, stores } = setup();
+    const nowUtc = new Date('2026-11-28T09:00:00Z');
+    const companyMonthlyA = '11111111-1111-4111-8111-111111111111';
+    const companyMonthlyB = '22222222-2222-4222-8222-222222222222';
+    const companyOneTime = '33333333-3333-4333-8333-333333333333';
+    const companyNoFee = '44444444-4444-4444-8444-444444444444';
+    const projectMonthlyA = '55555555-5555-4555-8555-555555555555';
+
+    stores.set(DeliveryProjectEntity, [
+      {
+        id: projectMonthlyA,
+        workspaceId: workspace.id,
+        companyId: companyMonthlyA,
+        name: 'Acme Retainer',
+      },
+      {
+        id: '66666666-6666-4666-8666-666666666666',
+        workspaceId: workspace.id,
+        companyId: companyMonthlyB,
+        name: 'Beta Growth',
+      },
+      {
+        id: '77777777-7777-4777-8777-777777777777',
+        workspaceId: workspace.id,
+        companyId: companyOneTime,
+        name: 'OneOff Brand',
+      },
+    ]);
+    stores.set(DeliveryOperationsEntity, [
+      {
+        workspaceId: workspace.id,
+        state: {
+          clientRoster: {
+            includedIds: [
+              companyMonthlyA,
+              companyMonthlyB,
+              companyOneTime,
+              companyNoFee,
+            ],
+            excludedIds: [],
+          },
+          clientFees: {
+            [companyMonthlyA]: {
+              amount: 250000,
+              currency: 'USD',
+              cadence: 'MONTHLY',
+              notes: 'Billed on 1st',
+              updatedAt: '2026-11-01T00:00:00Z',
+            },
+            [companyMonthlyB]: {
+              amount: 1000000,
+              currency: 'AED',
+              cadence: 'MONTHLY',
+              notes: '',
+              updatedAt: '2026-11-01T00:00:00Z',
+            },
+            [companyOneTime]: {
+              amount: 500000,
+              currency: 'AED',
+              cadence: 'ONE_TIME',
+              notes: 'Logo sprint',
+              updatedAt: '2026-11-01T00:00:00Z',
+            },
+          },
+          clients: { engagements: [], links: [], shares: [] },
+          business: { records: [] },
+        },
+      },
+    ]);
+
+    const beforeSnap = await service.snapshot(
+      workspace,
+      adminMemberId,
+      userWorkspaceId,
+      { fromDate: '2026-11-01', toDate: '2026-11-30', asOfDate: '2026-11-30' },
+      nowUtc,
+    );
+    expect(beforeSnap.clients).toHaveLength(4);
+    const acmeEntry = beforeSnap.clients.find(
+      (c) => c.companyId === companyMonthlyA,
+    )!;
+    expect(acmeEntry.recurringScheduleCount).toBe(0);
+    expect(acmeEntry.defaultProjectId).toBe(projectMonthlyA);
+    expect(acmeEntry.fee?.currency).toBe('USD');
+    expect(acmeEntry.fee?.amountMicros).toBe('2500000000');
+
+    // Bulk-activate all 4 IDs: only the 2 MONTHLY clients create schedules; ONE_TIME and no-fee are skipped cleanly.
+    const activated = await service.command(
+      workspace,
+      adminMemberId,
+      userWorkspaceId,
+      {
+        action: 'activateClientRecurringSchedules',
+        companyIds: [
+          companyMonthlyA,
+          companyMonthlyB,
+          companyOneTime,
+          companyNoFee,
+        ],
+        billingDayOfMonth: 5,
+        dueDayOfMonth: 20,
+        startMonth: '2026-11',
+      },
+      nowUtc,
+    );
+    expect(activated).toMatchObject({
+      ok: true,
+      createdCount: 2,
+      skippedCount: 2,
+    });
+
+    // Re-running the same activation must be 100% idempotent (0 duplicates created).
+    const repeat = await service.command(
+      workspace,
+      adminMemberId,
+      userWorkspaceId,
+      {
+        action: 'activateClientRecurringSchedules',
+        companyIds: [companyMonthlyA, companyMonthlyB],
+        billingDayOfMonth: 5,
+        dueDayOfMonth: 20,
+        startMonth: '2026-11',
+      },
+      nowUtc,
+    );
+    expect(repeat).toMatchObject({
+      ok: true,
+      createdCount: 0,
+      skippedCount: 2,
+    });
+
+    const afterSnap = await service.snapshot(
+      workspace,
+      adminMemberId,
+      userWorkspaceId,
+      { fromDate: '2026-11-01', toDate: '2026-11-30', asOfDate: '2026-11-30' },
+      nowUtc,
+    );
+    expect(afterSnap.invoiceSchedules).toHaveLength(2);
+    expect(
+      afterSnap.invoiceSchedules.find((s) => s.companyId === companyMonthlyA),
+    ).toMatchObject({
+      companyId: companyMonthlyA,
+      projectId: projectMonthlyA,
+      currency: 'USD',
+      totalMicros: '2500000000',
+      billingDayOfMonth: 5,
+      dueDayOfMonth: 20,
+      startMonth: '2026-11',
+      status: 'ACTIVE',
+    });
+    expect(
+      afterSnap.clients.find((c) => c.companyId === companyMonthlyA)
+        ?.recurringScheduleCount,
+    ).toBe(1);
+    expect(
+      afterSnap.clients.find((c) => c.companyId === companyOneTime)
+        ?.recurringScheduleCount,
+    ).toBe(0);
+  });
 });

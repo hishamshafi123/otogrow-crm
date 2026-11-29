@@ -356,6 +356,7 @@ export type FinanceV2Quote = {
 
 export type FinanceV2InvoiceSchedule = {
   id: string;
+  companyId?: string | null;
   clientName: string;
   clientEmail: string;
   clientAddress: string;
@@ -371,8 +372,27 @@ export type FinanceV2InvoiceSchedule = {
   status: 'ACTIVE' | 'PAUSED' | 'STOPPED';
 };
 
+export type FinanceV2ClientDirectoryItem = {
+  companyId: string;
+  companyName: string;
+  defaultProjectId: string | null;
+  defaultProjectName: string | null;
+  fee: {
+    amountMinor: number;
+    amountMicros: string;
+    currency: FinanceV2Currency;
+    cadence: 'MONTHLY' | 'QUARTERLY' | 'ONE_TIME';
+    monthlyEquivalentMicros: string;
+    notes: string;
+  } | null;
+  hasActiveRecurringSchedule: boolean;
+  recurringScheduleCount: number;
+  openInvoicesCount: number;
+};
+
 export type FinanceV2Invoice = {
   id: string;
+  companyId?: string | null;
   invoiceNumber: string;
   scheduleId: string | null;
   scheduleMonth: string | null;
@@ -468,6 +488,7 @@ export type FinanceV2Snapshot = {
     occurredAt: string;
   }[];
   projects: { id: string; name: string }[];
+  clients?: FinanceV2ClientDirectoryItem[];
   members: { id: string; name: string }[];
 };
 

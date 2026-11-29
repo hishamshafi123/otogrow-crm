@@ -25,6 +25,7 @@ import {
 } from '@/delivery/finance/v2/finance-v2-currency';
 import {
   StyledFinanceV2ActionGroup,
+  StyledFinanceV2CategoryCard,
   StyledFinanceV2FormGrid,
   StyledFinanceV2HeaderRow,
   StyledFinanceV2HeroGrid,
@@ -32,6 +33,8 @@ import {
   StyledFinanceV2Notice,
   StyledFinanceV2Panel,
   StyledFinanceV2Pill,
+  StyledFinanceV2ReadinessCard,
+  StyledFinanceV2ReadinessGrid,
   StyledFinanceV2Stack,
   StyledFinanceV2StatCard,
   StyledFinanceV2SubTabButton,
@@ -1088,6 +1091,8 @@ export const FinanceV2ExpensesTab = ({
   };
 
   let visiblePostedExpenseAed = 0n;
+  let visiblePostedDirectExpenseAed = 0n;
+  let visiblePostedIndirectExpenseAed = 0n;
   let visiblePostedAssetAed = 0n;
   let visiblePostedInflowAed = 0n;
   let visiblePostedCount = 0;
@@ -1099,12 +1104,119 @@ export const FinanceV2ExpensesTab = ({
       visiblePostedAssetAed += signed;
     } else if (isExpenseJournalEntry(item)) {
       visiblePostedExpenseAed += signed;
+      if (item.category.startsWith('INDIRECT_')) {
+        visiblePostedIndirectExpenseAed += signed;
+      } else {
+        visiblePostedDirectExpenseAed += signed;
+      }
     } else if (isRevenueInflowJournalEntry(item)) {
       visiblePostedInflowAed += signed;
     }
   }
   const visiblePostedExpenseAndAssetAed =
     visiblePostedExpenseAed + visiblePostedAssetAed;
+
+  // Build category totals across all expense & asset categories (excluding the category filter itself so users can compare and switch categories).
+  const ledgerCategoryMap = new Map<
+    string,
+    { count: number; aedMicros: bigint }
+  >();
+  for (const item of data.journals) {
+    if (item.status !== 'POSTED' || !isExpenseOrAssetJournalEntry(item)) {
+      continue;
+    }
+    if (
+      ledgerCurrencyFilter !== 'ALL' &&
+      item.currency !== ledgerCurrencyFilter
+    ) {
+      continue;
+    }
+    if (ledgerProjectFilter && item.projectId !== ledgerProjectFilter) {
+      continue;
+    }
+    if (searchLower) {
+      const projName = item.projectId
+        ? (projectNameById.get(item.projectId) ?? '')
+        : '';
+      const catLabel = ALL_CATEGORY_LABELS.get(item.category) ?? item.category;
+      const haystack = [
+        item.title,
+        item.notes,
+        item.fundingAccountName ?? '',
+        item.category,
+        catLabel,
+        projName,
+        item.voidReason ?? '',
+      ]
+        .join(' ')
+        .toLowerCase();
+      if (!haystack.includes(searchLower)) continue;
+    }
+    const existing = ledgerCategoryMap.get(item.category) ?? {
+      count: 0,
+      aedMicros: 0n,
+    };
+    existing.count += 1;
+    existing.aedMicros += signedAedBigInt(item);
+    ledgerCategoryMap.set(item.category, existing);
+  }
+
+  const standardLedgerCategories: {
+    value: string;
+    label: string;
+    group: 'DIRECT' | 'INDIRECT' | 'ASSET';
+  }[] = [
+    ...allowedDirectCategories.map((item) => ({
+      ...item,
+      group: 'DIRECT' as const,
+    })),
+    ...INDIRECT_CATEGORIES.map((item) => ({
+      ...item,
+      group: 'INDIRECT' as const,
+    })),
+    ...ASSET_CATEGORIES.map((item) => ({
+      ...item,
+      group: 'ASSET' as const,
+    })),
+  ];
+  const standardLedgerCategorySet = new Set(
+    standardLedgerCategories.map((item) => item.value),
+  );
+  const extraLedgerCategories = [...ledgerCategoryMap.keys()]
+    .filter((cat) => {
+      if (standardLedgerCategorySet.has(cat)) return false;
+      if (
+        !data.canViewPayroll &&
+        (cat === 'DIRECT_SALARY' || cat.startsWith('PAYROLL_'))
+      ) {
+        return false;
+      }
+      return true;
+    })
+    .sort()
+    .map((cat) => ({
+      value: cat,
+      label: ALL_CATEGORY_LABELS.get(cat) ?? cat.replaceAll('_', ' '),
+      group: (cat.startsWith('ASSET_')
+        ? 'ASSET'
+        : cat.startsWith('INDIRECT_')
+          ? 'INDIRECT'
+          : 'DIRECT') as 'DIRECT' | 'INDIRECT' | 'ASSET',
+    }));
+  const ledgerCategoryTotals = [
+    ...standardLedgerCategories,
+    ...extraLedgerCategories,
+  ].map((cat) => {
+    const bucket = ledgerCategoryMap.get(cat.value) ?? {
+      count: 0,
+      aedMicros: 0n,
+    };
+    return {
+      ...cat,
+      count: bucket.count,
+      aedMicros: bucket.aedMicros,
+    };
+  });
 
   const activeCurrentMonthRecurringRules = data.recurringExpenses.filter(
     (rule) => {
@@ -1124,6 +1236,87 @@ export const FinanceV2ExpensesTab = ({
     displayCurrency,
     exchangeRates,
   );
+  const activeDirectRecurringDisplayMicros = sumAmountsToDisplayMicros(
+    activeCurrentMonthRecurringRules
+      .filter((rule) => rule.expenseType === 'DIRECT_EXPENSE')
+      .map((rule) => ({
+        amountMicros: rule.amountMicros,
+        currency: rule.currency,
+      })),
+    displayCurrency,
+    exchangeRates,
+  );
+  const activeIndirectRecurringDisplayMicros = sumAmountsToDisplayMicros(
+    activeCurrentMonthRecurringRules
+      .filter((rule) => rule.expenseType === 'INDIRECT_EXPENSE')
+      .map((rule) => ({
+        amountMicros: rule.amountMicros,
+        currency: rule.currency,
+      })),
+    displayCurrency,
+    exchangeRates,
+  );
+  const recurringCategoryMap = new Map<
+    string,
+    {
+      count: number;
+      items: { amountMicros: string; currency: FinanceV2Currency }[];
+    }
+  >();
+  for (const rule of activeCurrentMonthRecurringRules) {
+    const bucket = recurringCategoryMap.get(rule.category) ?? {
+      count: 0,
+      items: [],
+    };
+    bucket.count += 1;
+    bucket.items.push({
+      amountMicros: rule.amountMicros,
+      currency: rule.currency,
+    });
+    recurringCategoryMap.set(rule.category, bucket);
+  }
+  const standardRecurringCategories: {
+    value: string;
+    label: string;
+    group: 'DIRECT' | 'INDIRECT';
+  }[] = [
+    ...allowedDirectCategories.map((item) => ({
+      ...item,
+      group: 'DIRECT' as const,
+    })),
+    ...INDIRECT_CATEGORIES.map((item) => ({
+      ...item,
+      group: 'INDIRECT' as const,
+    })),
+  ];
+  const recurringCategoryTotals = standardRecurringCategories.map((cat) => {
+    const bucket = recurringCategoryMap.get(cat.value) ?? {
+      count: 0,
+      items: [],
+    };
+    return {
+      ...cat,
+      count: bucket.count,
+      displayMicros: sumAmountsToDisplayMicros(
+        bucket.items,
+        displayCurrency,
+        exchangeRates,
+      ),
+    };
+  });
+  const recurringByNativeCurrency = new Map<FinanceV2Currency, bigint>();
+  for (const rule of activeCurrentMonthRecurringRules) {
+    recurringByNativeCurrency.set(
+      rule.currency,
+      (recurringByNativeCurrency.get(rule.currency) ?? 0n) +
+        BigInt(rule.amountMicros),
+    );
+  }
+  const recurringNativeSummary = [...recurringByNativeCurrency.entries()]
+    .sort(([left], [right]) => left.localeCompare(right))
+    .map(([code, micros]) => formatFinanceAmountMicros(micros.toString(), code))
+    .join(' · ');
+
   const expensedThisMonthCount = activeCurrentMonthRecurringRules.filter(
     (rule) => rule.currentMonthStatus === 'POSTED',
   ).length;
@@ -1135,6 +1328,13 @@ export const FinanceV2ExpensesTab = ({
     displayCurrency,
     exchangeRates,
   );
+  const importedAiPostedAed = data.journals
+    .filter(
+      (item) =>
+        item.status === 'POSTED' &&
+        (item.entryType === 'AI_COST' || item.category === 'DIRECT_AI'),
+    )
+    .reduce((sum, item) => sum + signedAedBigInt(item), 0n);
   const ledgerFxNote = buildExchangeRateNote(
     displayCurrency === 'AED' ? [] : [displayCurrency],
     displayCurrency,
@@ -1528,82 +1728,154 @@ export const FinanceV2ExpensesTab = ({
                 )}
               </StyledFinanceV2Notice>
             )}
-            {visibleJournals.length > 0 && (
-              <StyledFinanceV2HeroGrid>
-                {ledgerFilter === 'expenses' ? (
-                  <>
-                    <StyledFinanceV2StatCard data-highlight="true">
-                      <small>{t`Visible Expenses & Assets (${displayCurrency})`}</small>
-                      <strong>
-                        {formatDisplayFromAed(visiblePostedExpenseAndAssetAed)}
-                      </strong>
-                      <p>
-                        {t`${visiblePostedCount} posted entries`}
-                        {ledgerFxNote ? ` · ${ledgerFxNote}` : ''}
-                      </p>
-                    </StyledFinanceV2StatCard>
-                    <StyledFinanceV2StatCard>
-                      <small>{t`Expenses (${displayCurrency})`}</small>
-                      <strong>
-                        {formatDisplayFromAed(visiblePostedExpenseAed)}
-                      </strong>
-                      <p>
-                        {data.canViewPayroll ? (
-                          <Trans>
-                            Direct, indirect, payroll &amp; AI costs
-                          </Trans>
-                        ) : (
-                          <Trans>Direct, indirect &amp; AI costs</Trans>
-                        )}
-                      </p>
-                    </StyledFinanceV2StatCard>
-                    <StyledFinanceV2StatCard>
-                      <small>{t`Asset Purchases (${displayCurrency})`}</small>
-                      <strong>
-                        {formatDisplayFromAed(visiblePostedAssetAed)}
-                      </strong>
-                      <p>
-                        <Trans>Capitalized equipment &amp; assets</Trans>
-                      </p>
-                    </StyledFinanceV2StatCard>
-                  </>
-                ) : (
-                  <>
-                    <StyledFinanceV2StatCard>
-                      <small>
-                        <Trans>Visible Posted Entries</Trans>
-                      </small>
-                      <strong>{visiblePostedCount}</strong>
-                      <p>
+            <StyledFinanceV2HeroGrid>
+              {ledgerFilter === 'expenses' ? (
+                <>
+                  <StyledFinanceV2StatCard data-highlight="true">
+                    <small>{t`Visible Expenses & Assets (${displayCurrency})`}</small>
+                    <strong>
+                      {formatDisplayFromAed(visiblePostedExpenseAndAssetAed)}
+                    </strong>
+                    <p>
+                      {t`${visiblePostedCount} posted entries`}
+                      {ledgerFxNote ? ` · ${ledgerFxNote}` : ''}
+                    </p>
+                  </StyledFinanceV2StatCard>
+                  <StyledFinanceV2StatCard>
+                    <small>{t`Direct Expenses (${displayCurrency})`}</small>
+                    <strong>
+                      {formatDisplayFromAed(visiblePostedDirectExpenseAed)}
+                    </strong>
+                    <p>
+                      {data.canViewPayroll ? (
                         <Trans>
-                          Includes cash inflows, expenses, assets, loans &amp;
-                          opening balances
+                          Subscriptions, salaries, contractors &amp; AI
                         </Trans>
-                      </p>
-                    </StyledFinanceV2StatCard>
-                    <StyledFinanceV2StatCard>
-                      <small>{t`Client Payments Inflow (${displayCurrency})`}</small>
-                      <strong>
-                        {formatDisplayFromAed(visiblePostedInflowAed)}
-                      </strong>
-                      <p>
-                        <Trans>Posted invoice payments in this view</Trans>
-                      </p>
-                    </StyledFinanceV2StatCard>
-                    <StyledFinanceV2StatCard data-highlight="true">
-                      <small>{t`Expenses & Assets (${displayCurrency})`}</small>
-                      <strong>
-                        {formatDisplayFromAed(visiblePostedExpenseAndAssetAed)}
-                      </strong>
-                      <p>
-                        {ledgerFxNote
-                          ? ledgerFxNote
-                          : t`Expenses & asset purchases in this view`}
-                      </p>
-                    </StyledFinanceV2StatCard>
-                  </>
-                )}
-              </StyledFinanceV2HeroGrid>
+                      ) : (
+                        <Trans>Subscriptions, contractors &amp; AI</Trans>
+                      )}
+                    </p>
+                  </StyledFinanceV2StatCard>
+                  <StyledFinanceV2StatCard>
+                    <small>{t`Indirect Expenses (${displayCurrency})`}</small>
+                    <strong>
+                      {formatDisplayFromAed(visiblePostedIndirectExpenseAed)}
+                    </strong>
+                    <p>
+                      <Trans>
+                        Meals, courses, office, admin &amp; overhead
+                      </Trans>
+                    </p>
+                  </StyledFinanceV2StatCard>
+                  <StyledFinanceV2StatCard>
+                    <small>{t`Asset Purchases (${displayCurrency})`}</small>
+                    <strong>
+                      {formatDisplayFromAed(visiblePostedAssetAed)}
+                    </strong>
+                    <p>
+                      <Trans>Capitalized equipment &amp; assets</Trans>
+                    </p>
+                  </StyledFinanceV2StatCard>
+                </>
+              ) : (
+                <>
+                  <StyledFinanceV2StatCard>
+                    <small>
+                      <Trans>Visible Posted Entries</Trans>
+                    </small>
+                    <strong>{visiblePostedCount}</strong>
+                    <p>
+                      <Trans>
+                        Includes cash inflows, expenses, assets, loans &amp;
+                        opening balances
+                      </Trans>
+                    </p>
+                  </StyledFinanceV2StatCard>
+                  <StyledFinanceV2StatCard>
+                    <small>{t`Client Payments Inflow (${displayCurrency})`}</small>
+                    <strong>
+                      {formatDisplayFromAed(visiblePostedInflowAed)}
+                    </strong>
+                    <p>
+                      <Trans>Posted invoice payments in this view</Trans>
+                    </p>
+                  </StyledFinanceV2StatCard>
+                  <StyledFinanceV2StatCard data-highlight="true">
+                    <small>{t`Expenses & Assets (${displayCurrency})`}</small>
+                    <strong>
+                      {formatDisplayFromAed(visiblePostedExpenseAndAssetAed)}
+                    </strong>
+                    <p>
+                      {ledgerFxNote
+                        ? ledgerFxNote
+                        : t`Expenses & asset purchases in this view`}
+                    </p>
+                  </StyledFinanceV2StatCard>
+                </>
+              )}
+            </StyledFinanceV2HeroGrid>
+
+            {ledgerFilter === 'expenses' && (
+              <StyledFinanceV2Stack
+                aria-label={t`Expense and asset totals by category`}
+              >
+                <StyledFinanceV2HeaderRow>
+                  <h4>{t`Totals by Category (${displayCurrency})`}</h4>
+                  {activeCategoryFilter && (
+                    <StyledDeliveryButton
+                      type="button"
+                      onClick={() => {
+                        if (trimmedExternalCategory && onClearCategory) {
+                          onClearCategory();
+                        }
+                        setLedgerCategoryFilter('');
+                      }}
+                    >
+                      <Trans>Show all categories</Trans>
+                    </StyledDeliveryButton>
+                  )}
+                </StyledFinanceV2HeaderRow>
+                <StyledFinanceV2ReadinessGrid>
+                  {ledgerCategoryTotals.map((cat) => {
+                    const isSelected = activeCategoryFilter === cat.value;
+                    return (
+                      <StyledFinanceV2CategoryCard
+                        key={cat.value}
+                        type="button"
+                        aria-pressed={isSelected}
+                        data-active={isSelected ? 'true' : undefined}
+                        onClick={() => {
+                          if (trimmedExternalCategory && onClearCategory) {
+                            onClearCategory();
+                          }
+                          setLedgerCategoryFilter(isSelected ? '' : cat.value);
+                        }}
+                      >
+                        <StyledFinanceV2HeaderRow>
+                          <small>{cat.label}</small>
+                          <StyledFinanceV2Pill
+                            data-tone={
+                              cat.group === 'ASSET'
+                                ? 'info'
+                                : cat.group === 'DIRECT'
+                                  ? 'warning'
+                                  : 'neutral'
+                            }
+                          >
+                            {cat.group === 'ASSET'
+                              ? t`Asset`
+                              : cat.group === 'DIRECT'
+                                ? t`Direct`
+                                : t`Indirect`}
+                          </StyledFinanceV2Pill>
+                        </StyledFinanceV2HeaderRow>
+                        <strong>{formatDisplayFromAed(cat.aedMicros)}</strong>
+                        <small>{t`${cat.count} posted entry(ies)`}</small>
+                      </StyledFinanceV2CategoryCard>
+                    );
+                  })}
+                </StyledFinanceV2ReadinessGrid>
+              </StyledFinanceV2Stack>
             )}
 
             {visibleJournals.length === 0 ? (
@@ -2053,32 +2325,88 @@ export const FinanceV2ExpensesTab = ({
             <h3>
               <Trans>Active &amp; Paused Recurring Expenses</Trans>
             </h3>
-            {data.recurringExpenses.length > 0 && (
-              <StyledFinanceV2HeroGrid>
-                <StyledFinanceV2StatCard data-highlight="true">
-                  <small>{t`Active Monthly Total (${displayCurrency})`}</small>
-                  <strong>
-                    {formatFinanceAmountMicros(
-                      activeRecurringMonthlyDisplayMicros,
-                      displayCurrency,
-                    )}
-                  </strong>
-                  <p>
-                    {t`${activeCurrentMonthRecurringRules.length} active this month`}
-                    {recurringFxNote ? ` · ${recurringFxNote}` : ''}
-                  </p>
-                </StyledFinanceV2StatCard>
-                <StyledFinanceV2StatCard>
-                  <small>{t`Expensed in ${currentMonth}`}</small>
-                  <strong>
-                    {t`${expensedThisMonthCount} / ${activeCurrentMonthRecurringRules.length}`}
-                  </strong>
-                  <p>
-                    <Trans>Active bills posted for current month</Trans>
-                  </p>
-                </StyledFinanceV2StatCard>
-              </StyledFinanceV2HeroGrid>
-            )}
+            <StyledFinanceV2HeroGrid>
+              <StyledFinanceV2StatCard data-highlight="true">
+                <small>{t`Active Monthly Total (${displayCurrency})`}</small>
+                <strong>
+                  {formatFinanceAmountMicros(
+                    activeRecurringMonthlyDisplayMicros,
+                    displayCurrency,
+                  )}
+                </strong>
+                <p>
+                  {t`${activeCurrentMonthRecurringRules.length} active this month`}
+                  {recurringFxNote ? ` · ${recurringFxNote}` : ''}
+                </p>
+              </StyledFinanceV2StatCard>
+              <StyledFinanceV2StatCard>
+                <small>{t`Direct Recurring (${displayCurrency})`}</small>
+                <strong>
+                  {formatFinanceAmountMicros(
+                    activeDirectRecurringDisplayMicros,
+                    displayCurrency,
+                  )}
+                </strong>
+                <p>
+                  {data.canViewPayroll ? (
+                    <Trans>Subscriptions, salaries, contractors &amp; AI</Trans>
+                  ) : (
+                    <Trans>Subscriptions, contractors &amp; AI</Trans>
+                  )}
+                </p>
+              </StyledFinanceV2StatCard>
+              <StyledFinanceV2StatCard>
+                <small>{t`Indirect Recurring (${displayCurrency})`}</small>
+                <strong>
+                  {formatFinanceAmountMicros(
+                    activeIndirectRecurringDisplayMicros,
+                    displayCurrency,
+                  )}
+                </strong>
+                <p>
+                  <Trans>Office, rent, meals, admin &amp; overhead</Trans>
+                </p>
+              </StyledFinanceV2StatCard>
+              <StyledFinanceV2StatCard>
+                <small>{t`Expensed in ${currentMonth}`}</small>
+                <strong>
+                  {t`${expensedThisMonthCount} / ${activeCurrentMonthRecurringRules.length}`}
+                </strong>
+                <p>
+                  {recurringNativeSummary ||
+                    t`Active bills posted for current month`}
+                </p>
+              </StyledFinanceV2StatCard>
+            </StyledFinanceV2HeroGrid>
+
+            <StyledFinanceV2Stack
+              aria-label={t`Recurring monthly totals by category`}
+            >
+              <h4>{t`Recurring Totals by Category (${displayCurrency})`}</h4>
+              <StyledFinanceV2ReadinessGrid>
+                {recurringCategoryTotals.map((cat) => (
+                  <StyledFinanceV2ReadinessCard key={cat.value}>
+                    <StyledFinanceV2HeaderRow>
+                      <small>{cat.label}</small>
+                      <StyledFinanceV2Pill
+                        data-tone={
+                          cat.group === 'DIRECT' ? 'warning' : 'neutral'
+                        }
+                      >
+                        {cat.group === 'DIRECT' ? t`Direct` : t`Indirect`}
+                      </StyledFinanceV2Pill>
+                    </StyledFinanceV2HeaderRow>
+                    <strong>
+                      {formatFinanceAmountMicros(
+                        cat.displayMicros,
+                        displayCurrency,
+                      )}
+                    </strong>
+                    <small>{t`${cat.count} active bill(s)`}</small>
+                  </StyledFinanceV2ReadinessCard>
+                ))}
+              </StyledFinanceV2ReadinessGrid>
+            </StyledFinanceV2Stack>
             {data.recurringExpenses.length === 0 ? (
               <p>
                 <Trans>No recurring expenses configured yet.</Trans>
@@ -2561,6 +2889,28 @@ export const FinanceV2ExpensesTab = ({
               </StyledFinanceV2ActionGroup>
             )}
           </StyledFinanceV2HeaderRow>
+          <StyledFinanceV2HeroGrid aria-label={t`AI costs summary`}>
+            <StyledFinanceV2StatCard data-highlight="true">
+              <small>{t`Pending AI Costs (${displayCurrency})`}</small>
+              <strong>
+                {formatFinanceAmountMicros(
+                  aiPendingDisplayMicros,
+                  displayCurrency,
+                )}
+              </strong>
+              <p>
+                {t`${data.aiSpendCandidates.length} settled charge(s) ready to import`}
+                {aiFxNote ? ` · ${aiFxNote}` : ''}
+              </p>
+            </StyledFinanceV2StatCard>
+            <StyledFinanceV2StatCard>
+              <small>{t`Imported AI Costs (${displayCurrency})`}</small>
+              <strong>{formatDisplayFromAed(importedAiPostedAed)}</strong>
+              <p>
+                <Trans>Posted AI spend in loaded ledger</Trans>
+              </p>
+            </StyledFinanceV2StatCard>
+          </StyledFinanceV2HeroGrid>
           {confirmingImportAllAi && activeSelectedAiIds.length === 0 && (
             <StyledFinanceV2InlineEditor>
               <p>

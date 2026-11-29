@@ -66,6 +66,7 @@ jest.mock('@/delivery/finance/v2/finance-v2.styles', () => ({
   StyledFinanceV2BreakdownHeader: 'span',
   StyledFinanceV2ReadinessGrid: 'div',
   StyledFinanceV2ReadinessCard: 'div',
+  StyledFinanceV2CategoryCard: 'button',
 }));
 
 const sampleSnapshot: FinanceV2Snapshot = {
@@ -1912,10 +1913,12 @@ describe('DeliveryFinanceV2Workspace (G6 & G8)', () => {
       screen.getByText(/Liabilities — Money Owed to People \(USD\)/i),
     ).toBeVisible();
 
-    // Setup tab inherits USD for opening balances table & net opening equity total row
+    // Setup tab inherits USD for opening balances hero card & table total row
     await user.click(screen.getByRole('link', { name: /Setup & Exports/i }));
     expect(screen.getByLabelText(/Setup display currency/i)).toHaveValue('USD');
-    expect(screen.getByText(/Net opening equity \(USD\)/i)).toBeVisible();
+    expect(
+      screen.getAllByText(/Net opening equity \(USD\)/i).length,
+    ).toBeGreaterThanOrEqual(2);
   });
 
   it('M11 rework: excludes non-expense reversals from Expenses & Assets, buckets Asset reversals into Asset Purchases, and signs Opening Liabilities in Net Opening Equity', async () => {
@@ -2061,5 +2064,137 @@ describe('DeliveryFinanceV2Workspace (G6 & G8)', () => {
       .getByText('Opening Owed to Founder')
       .closest('table')!;
     expect(within(openTable).getByText(/AED\s*80,000\.00/)).toBeInTheDocument();
+  });
+
+  it('M12: displays totals for all Finance categories (including zero-spend categories) and lets users activate existing clients into Recurring Invoices', async () => {
+    const user = userEvent.setup();
+    const m12Snap = {
+      ...sampleSnapshot,
+      invoiceSchedules: [],
+      clients: [
+        {
+          companyId: '11111111-1111-4111-8111-111111111111',
+          companyName: 'Belfort Studio',
+          defaultProjectId: 'proj-1',
+          defaultProjectName: 'Brand Retainer',
+          fee: {
+            amountMinor: 200000,
+            amountMicros: '2000000000',
+            currency: 'USD' as const,
+            cadence: 'MONTHLY' as const,
+            monthlyEquivalentMicros: '2000000000',
+            notes: 'Due 1st of month',
+          },
+          hasActiveRecurringSchedule: false,
+          recurringScheduleCount: 0,
+          openInvoicesCount: 1,
+        },
+        {
+          companyId: '22222222-2222-4222-8222-222222222222',
+          companyName: 'Desert Bloom',
+          defaultProjectId: null,
+          defaultProjectName: null,
+          fee: null,
+          hasActiveRecurringSchedule: false,
+          recurringScheduleCount: 0,
+          openInvoicesCount: 0,
+        },
+      ],
+    };
+    mockUseQuery.mockReturnValue({
+      data: { deliveryFinanceV2: m12Snap },
+      loading: false,
+      error: undefined,
+      refetch: jest.fn(async () => undefined),
+    });
+
+    renderWorkspace('/delivery?view=finance');
+
+    // Dashboard shows All Finance Categories panel and all standard expense categories (even zero-spend ones like Team meals)
+    const allCategoriesPanel = screen.getByRole('region', {
+      name: /All finance categories summary/i,
+    });
+    expect(
+      within(allCategoriesPanel).getByText(/All Finance Categories \(AED\)/i),
+    ).toBeVisible();
+    expect(
+      within(allCategoriesPanel).getByText(/Recurring Client Invoices/i),
+    ).toBeVisible();
+    expect(
+      within(allCategoriesPanel).getByText(/Active Recurring Bills/i),
+    ).toBeVisible();
+    expect(
+      within(allCategoriesPanel).getByText(/Equipment & Fixed Assets/i),
+    ).toBeVisible();
+    expect(screen.getByText(/Team meals/i)).toBeVisible();
+    expect(screen.getByText(/Office & utilities/i)).toBeVisible();
+
+    // Expenses & Assets renders Totals by Category (AED) in both Ledger & Recurring Bills and AI Costs summary cards
+    await user.click(screen.getByRole('link', { name: /Expenses & Assets/i }));
+    expect(screen.getByText(/Totals by Category \(AED\)/i)).toBeVisible();
+    expect(screen.getByText(/^Direct Expenses \(AED\)$/i)).toBeVisible();
+    expect(screen.getByText(/^Indirect Expenses \(AED\)$/i)).toBeVisible();
+    await user.click(
+      screen.getByRole('button', { name: /Recurring Bills & Salaries/i }),
+    );
+    expect(
+      screen.getByText(/Recurring Totals by Category \(AED\)/i),
+    ).toBeVisible();
+    await user.click(screen.getByRole('button', { name: /AI Costs/i }));
+    expect(screen.getByText(/Pending AI Costs \(AED\)/i)).toBeVisible();
+
+    // Liabilities & Setup show top-level hero summary totals
+    await user.click(
+      screen.getByRole('link', { name: /Liabilities \(People\)/i }),
+    );
+    expect(
+      screen.getByText(/Total Borrowed \/ Paid Personally \(AED\)/i),
+    ).toBeVisible();
+    await user.click(screen.getByRole('link', { name: /Setup & Exports/i }));
+    expect(screen.getByText(/Opening Cash \(AED\)/i)).toBeVisible();
+    expect(
+      screen.getByText(/Opening Equipment & Assets \(AED\)/i),
+    ).toBeVisible();
+
+    // Quotes & Invoices -> Recurring Invoices shows already-added Clients even when 0 schedules exist, and supports 1-click & bulk activation
+    await user.click(screen.getByRole('link', { name: /Quotes & Invoices/i }));
+    await user.click(
+      screen.getByRole('button', { name: /Recurring Invoices \(0\)/i }),
+    );
+    expect(screen.getByText(/Active Monthly Total \(AED\)/i)).toBeVisible();
+    expect(
+      screen.getByText(/Unscheduled Monthly Clients \(AED\)/i),
+    ).toBeVisible();
+    const existingClientsPanel = screen.getByRole('region', {
+      name: /Existing clients not yet in recurring invoices/i,
+    });
+    expect(
+      within(existingClientsPanel).getByText('Belfort Studio'),
+    ).toBeVisible();
+    expect(
+      within(existingClientsPanel).getByText('Desert Bloom'),
+    ).toBeVisible();
+    // 2,000 USD * 3.6725 = AED 7,345.00
+    expect(
+      within(existingClientsPanel).getAllByText(/AED\s*7,345\.00/).length,
+    ).toBeGreaterThanOrEqual(1);
+
+    // 1-click Add to Recurring activates Belfort Studio directly
+    await user.click(
+      within(existingClientsPanel).getByRole('button', {
+        name: /\+ Add to Recurring$/i,
+      }),
+    );
+    expect(mockMutate).toHaveBeenCalledWith({
+      variables: {
+        input: expect.objectContaining({
+          action: 'activateClientRecurringSchedules',
+          companyIds: ['11111111-1111-4111-8111-111111111111'],
+          billingDayOfMonth: 1,
+          dueDayOfMonth: 17,
+          startMonth: '2026-11',
+        }),
+      },
+    });
   });
 });

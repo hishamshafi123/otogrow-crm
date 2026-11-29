@@ -74,6 +74,7 @@ import {
   resolvePayrollSettlementMonth,
   resolveRecurringInvoiceDates,
   resolveScheduledDateForMonth,
+  roundHalfUpDiv,
   todayIsoDateInTimezone,
 } from 'src/modules/delivery/finance-v2/finance-v2.policy';
 import {
@@ -82,6 +83,7 @@ import {
   FINANCE_V2_DEFAULT_FX_RATES,
   FINANCE_V2_DEFAULT_TIMEZONE,
   type FinanceV2Analytics,
+  type FinanceV2ClientDirectoryItem,
   type FinanceV2Currency,
   type FinanceV2InvoiceAgingBucket,
   type FinanceV2JournalEntryType,
@@ -2013,6 +2015,61 @@ export class DeliveryFinanceV2Service {
     return posted;
   }
 
+  private async loadActiveClientsForWorkspace(
+    manager: EntityManager,
+    workspace: WorkspaceEntity,
+    operations: DeliveryOperationsEntity | null,
+    projects: DeliveryProjectEntity[],
+  ): Promise<{ id: string; name: string }[]> {
+    const clientRoster = normalizeClientRoster(operations?.state.clientRoster);
+    const engagements = operations?.state.clients?.engagements ?? [];
+    const effectiveClientIds = resolveEffectiveClientCompanyIds(
+      clientRoster,
+      projects.map((project) => project.companyId),
+      engagements.map((engagement) => engagement.companyId),
+    );
+    if (effectiveClientIds.length === 0) return [];
+
+    let companyRows:
+      | { id: string; name: string; deletedAt?: Date | string | null }[]
+      | null = null;
+    try {
+      const queried = await manager.query(
+        `SELECT id, name, "deletedAt" FROM ${this.delivery.schema(workspace)}."company" WHERE id = ANY($1::uuid[])`,
+        [effectiveClientIds],
+      );
+      if (Array.isArray(queried)) {
+        companyRows = queried as {
+          id: string;
+          name: string;
+          deletedAt?: Date | string | null;
+        }[];
+      }
+    } catch {
+      companyRows = null;
+    }
+
+    if (companyRows && companyRows.length > 0) {
+      return companyRows
+        .filter((row) => !row.deletedAt)
+        .map((row) => ({
+          id: row.id,
+          name: row.name?.trim() || 'Client',
+        }));
+    }
+
+    const projectNameByCompanyId = new Map<string, string>();
+    for (const project of projects) {
+      if (project.companyId && !projectNameByCompanyId.has(project.companyId)) {
+        projectNameByCompanyId.set(project.companyId, project.name);
+      }
+    }
+    return effectiveClientIds.map((companyId) => ({
+      id: companyId,
+      name: projectNameByCompanyId.get(companyId) ?? 'Client',
+    }));
+  }
+
   async snapshot(
     workspace: WorkspaceEntity,
     memberId: string,
@@ -2641,59 +2698,161 @@ export class DeliveryFinanceV2Service {
         const operations = await manager
           .getRepository(DeliveryOperationsEntity)
           .findOneBy({ workspaceId: workspace.id });
-        const clientRoster = normalizeClientRoster(
-          operations?.state.clientRoster,
-        );
         const clientFees = operations?.state.clientFees ?? {};
-        const engagements = operations?.state.clients?.engagements ?? [];
-        const effectiveClientIds = resolveEffectiveClientCompanyIds(
-          clientRoster,
-          projects.map((project) => project.companyId),
-          engagements.map((engagement) => engagement.companyId),
+        const activeClientsForMrr = await this.loadActiveClientsForWorkspace(
+          manager,
+          workspace,
+          operations,
+          projects,
         );
-        let activeClientsForMrr: { id: string; name: string }[] = [];
-        if (effectiveClientIds.length > 0) {
-          let companyRows:
-            | { id: string; name: string; deletedAt?: Date | string | null }[]
-            | null = null;
-          try {
-            const queried = await manager.query(
-              `SELECT id, name, "deletedAt" FROM ${this.delivery.schema(workspace)}."company" WHERE id = ANY($1::uuid[])`,
-              [effectiveClientIds],
-            );
-            if (Array.isArray(queried)) {
-              companyRows = queried as {
-                id: string;
-                name: string;
-                deletedAt?: Date | string | null;
-              }[];
-            }
-          } catch {
-            companyRows = null;
-          }
-          if (companyRows && companyRows.length > 0) {
-            activeClientsForMrr = companyRows
-              .filter((row) => !row.deletedAt)
-              .map((row) => ({
-                id: row.id,
-                name: row.name?.trim() || 'Client',
-              }));
-          } else {
-            const projectNameByCompanyId = new Map<string, string>();
-            for (const project of projects) {
-              if (
-                project.companyId &&
-                !projectNameByCompanyId.has(project.companyId)
-              ) {
-                projectNameByCompanyId.set(project.companyId, project.name);
-              }
-            }
-            activeClientsForMrr = effectiveClientIds.map((companyId) => ({
-              id: companyId,
-              name: projectNameByCompanyId.get(companyId) ?? 'Client',
-            }));
+
+        const activeClientIdSet = new Set(
+          activeClientsForMrr.map((client) => client.id),
+        );
+        const clientProjectsByCompany = new Map<
+          string,
+          DeliveryProjectEntity[]
+        >();
+        const projectCompanyById = new Map<string, string>();
+        for (const project of projects) {
+          if (project.companyId) {
+            projectCompanyById.set(project.id, project.companyId);
+            const bucket = clientProjectsByCompany.get(project.companyId) ?? [];
+            bucket.push(project);
+            clientProjectsByCompany.set(project.companyId, bucket);
           }
         }
+        const clientNameCounts = new Map<string, number>();
+        for (const client of activeClientsForMrr) {
+          const normalized = client.name.trim().toLocaleLowerCase();
+          if (!normalized) continue;
+          clientNameCounts.set(
+            normalized,
+            (clientNameCounts.get(normalized) ?? 0) + 1,
+          );
+        }
+        const clientIdByUniqueName = new Map<string, string>();
+        for (const client of activeClientsForMrr) {
+          const normalized = client.name.trim().toLocaleLowerCase();
+          if (normalized && clientNameCounts.get(normalized) === 1) {
+            clientIdByUniqueName.set(normalized, client.id);
+          }
+        }
+        const resolveDocumentCompanyId = (doc: {
+          companyId?: string | null;
+          projectId: string | null;
+          clientName: string;
+        }): string | null => {
+          if (doc.companyId && activeClientIdSet.has(doc.companyId)) {
+            return doc.companyId;
+          }
+          if (doc.projectId) {
+            const fromProject = projectCompanyById.get(doc.projectId);
+            if (fromProject && activeClientIdSet.has(fromProject)) {
+              return fromProject;
+            }
+          }
+          return (
+            clientIdByUniqueName.get(
+              doc.clientName.trim().toLocaleLowerCase(),
+            ) ?? null
+          );
+        };
+        const scheduleCountsByCompany = new Map<
+          string,
+          { total: number; active: number }
+        >();
+        for (const schedule of invoiceSchedules) {
+          const matchedCompanyId = resolveDocumentCompanyId(schedule);
+          if (!matchedCompanyId) continue;
+          const counts = scheduleCountsByCompany.get(matchedCompanyId) ?? {
+            total: 0,
+            active: 0,
+          };
+          counts.total += 1;
+          if (schedule.status === 'ACTIVE') counts.active += 1;
+          scheduleCountsByCompany.set(matchedCompanyId, counts);
+        }
+        const openInvoicesCountByCompany = new Map<string, number>();
+        for (const invoice of enrichedInvoices) {
+          if (
+            invoice.status === 'VOID' ||
+            BigInt(invoice.outstandingMicros) <= BigInt('0')
+          ) {
+            continue;
+          }
+          const matchedCompanyId = resolveDocumentCompanyId(invoice);
+          if (!matchedCompanyId) continue;
+          openInvoicesCountByCompany.set(
+            matchedCompanyId,
+            (openInvoicesCountByCompany.get(matchedCompanyId) ?? 0) + 1,
+          );
+        }
+        const supportedCurrencySet = new Set<string>(FINANCE_V2_CURRENCIES);
+        const cadenceRank = (
+          cadence?: 'MONTHLY' | 'QUARTERLY' | 'ONE_TIME' | null,
+        ): number =>
+          cadence === 'MONTHLY'
+            ? 0
+            : cadence === 'QUARTERLY'
+              ? 1
+              : cadence === 'ONE_TIME'
+                ? 2
+                : 3;
+        const clientsDirectory: FinanceV2ClientDirectoryItem[] =
+          activeClientsForMrr
+            .map((client) => {
+              const companyProjects =
+                clientProjectsByCompany.get(client.id) ?? [];
+              const singleProject =
+                companyProjects.length === 1 ? companyProjects[0] : null;
+              const rawFee = clientFees[client.id];
+              const validFee =
+                rawFee &&
+                rawFee.amount > 0 &&
+                supportedCurrencySet.has(rawFee.currency)
+                  ? (() => {
+                      const amountMicros = minorUnitsToMicros(rawFee.amount);
+                      const monthlyEquivalentMicros =
+                        rawFee.cadence === 'MONTHLY'
+                          ? amountMicros
+                          : rawFee.cadence === 'QUARTERLY'
+                            ? roundHalfUpDiv(amountMicros, BigInt('3'))
+                            : BigInt('0');
+                      return {
+                        amountMinor: rawFee.amount,
+                        amountMicros: amountMicros.toString(),
+                        currency: rawFee.currency as FinanceV2Currency,
+                        cadence: rawFee.cadence,
+                        monthlyEquivalentMicros:
+                          monthlyEquivalentMicros.toString(),
+                        notes: rawFee.notes ?? '',
+                      };
+                    })()
+                  : null;
+              const scheduleCounts = scheduleCountsByCompany.get(client.id) ?? {
+                total: 0,
+                active: 0,
+              };
+              return {
+                companyId: client.id,
+                companyName: client.name,
+                defaultProjectId: singleProject?.id ?? null,
+                defaultProjectName: singleProject?.name ?? null,
+                fee: validFee,
+                hasActiveRecurringSchedule: scheduleCounts.active > 0,
+                recurringScheduleCount: scheduleCounts.total,
+                openInvoicesCount:
+                  openInvoicesCountByCompany.get(client.id) ?? 0,
+              };
+            })
+            .sort((left, right) => {
+              const rankDiff =
+                cadenceRank(left.fee?.cadence) -
+                cadenceRank(right.fee?.cadence);
+              if (rankDiff !== 0) return rankDiff;
+              return left.companyName.localeCompare(right.companyName);
+            });
 
         const projectedMrr = computeProjectedMrrSnapshot({
           workspaceId: workspace.id,
@@ -2986,6 +3145,7 @@ export class DeliveryFinanceV2Service {
             id: project.id,
             name: project.name,
           })),
+          clients: clientsDirectory,
           members: activeMembers.map((member) => ({
             id: member.memberId,
             name: member.name,
@@ -5353,6 +5513,153 @@ export class DeliveryFinanceV2Service {
               ok: true,
               scheduleId: schedule.id,
               status: schedule.status,
+            };
+          }
+
+          case 'activateClientRecurringSchedules': {
+            const operations = await manager
+              .getRepository(DeliveryOperationsEntity)
+              .findOneBy({ workspaceId: workspace.id });
+            const projects = await manager
+              .getRepository(DeliveryProjectEntity)
+              .find({
+                where: { workspaceId: workspace.id },
+                order: { name: 'ASC' },
+              });
+            const activeClients = await this.loadActiveClientsForWorkspace(
+              manager,
+              workspace,
+              operations,
+              projects,
+            );
+            const activeClientById = new Map(
+              activeClients.map((client) => [client.id, client]),
+            );
+            const clientProjectsByCompany = new Map<
+              string,
+              DeliveryProjectEntity[]
+            >();
+            const projectCompanyById = new Map<string, string>();
+            for (const project of projects) {
+              if (project.companyId) {
+                projectCompanyById.set(project.id, project.companyId);
+                const bucket =
+                  clientProjectsByCompany.get(project.companyId) ?? [];
+                bucket.push(project);
+                clientProjectsByCompany.set(project.companyId, bucket);
+              }
+            }
+            const nameCounts = new Map<string, number>();
+            for (const client of activeClients) {
+              const normalized = client.name.trim().toLocaleLowerCase();
+              if (!normalized) continue;
+              nameCounts.set(normalized, (nameCounts.get(normalized) ?? 0) + 1);
+            }
+            const clientIdByUniqueName = new Map<string, string>();
+            for (const client of activeClients) {
+              const normalized = client.name.trim().toLocaleLowerCase();
+              if (normalized && nameCounts.get(normalized) === 1) {
+                clientIdByUniqueName.set(normalized, client.id);
+              }
+            }
+
+            const scheduleRepo = manager.getRepository(
+              DeliveryFinanceV2InvoiceScheduleEntity,
+            );
+            const existingSchedules = await scheduleRepo.find({
+              where: { workspaceId: workspace.id },
+            });
+            const scheduledCompanyIds = new Set<string>();
+            for (const existing of existingSchedules) {
+              let matched: string | null = null;
+              if (
+                existing.companyId &&
+                activeClientById.has(existing.companyId)
+              ) {
+                matched = existing.companyId;
+              } else if (existing.projectId) {
+                matched = projectCompanyById.get(existing.projectId) ?? null;
+              }
+              if (!matched) {
+                matched =
+                  clientIdByUniqueName.get(
+                    existing.clientName.trim().toLocaleLowerCase(),
+                  ) ?? null;
+              }
+              if (matched) scheduledCompanyIds.add(matched);
+            }
+
+            const clientFees = operations?.state.clientFees ?? {};
+            const supportedCurrencies = new Set<string>(FINANCE_V2_CURRENCIES);
+            const uniqueRequestedIds = [...new Set(input.companyIds)];
+            const createdScheduleIds: string[] = [];
+            let skippedCount = 0;
+
+            for (const companyId of uniqueRequestedIds) {
+              const client = activeClientById.get(companyId);
+              const fee = clientFees[companyId];
+              if (
+                !client ||
+                !fee ||
+                fee.cadence !== 'MONTHLY' ||
+                fee.amount <= 0 ||
+                !supportedCurrencies.has(fee.currency) ||
+                scheduledCompanyIds.has(companyId)
+              ) {
+                skippedCount += 1;
+                continue;
+              }
+              const amountMicros = minorUnitsToMicros(fee.amount).toString();
+              const totals = calculateDocumentLineTotals([
+                {
+                  id: randomUUID(),
+                  label: `${client.name} monthly retainer`,
+                  description: '',
+                  quantity: '1',
+                  unitPriceMicros: amountMicros,
+                  discountPercent: '0',
+                },
+              ]);
+              if (BigInt(totals.totalMicros) <= BigInt('0')) {
+                skippedCount += 1;
+                continue;
+              }
+              const companyProjects =
+                clientProjectsByCompany.get(companyId) ?? [];
+              const singleProjectId =
+                companyProjects.length === 1 ? companyProjects[0].id : null;
+              const schedule = scheduleRepo.create({
+                id: randomUUID(),
+                workspaceId: workspace.id,
+                clientName: client.name,
+                clientEmail: '',
+                clientAddress: '',
+                companyId,
+                projectId: singleProjectId,
+                currency: fee.currency as FinanceV2Currency,
+                lineItems: totals.lineItems,
+                subtotalMicros: totals.subtotalMicros,
+                discountTotalMicros: totals.discountTotalMicros,
+                totalMicros: totals.totalMicros,
+                billingDayOfMonth: input.billingDayOfMonth,
+                dueDayOfMonth: input.dueDayOfMonth,
+                startMonth: input.startMonth,
+                endMonth: null,
+                notes: fee.notes || profile.defaultInvoiceNotes,
+                status: 'ACTIVE',
+                sourceQuoteId: null,
+                createdBy: memberId,
+              });
+              await scheduleRepo.save(schedule);
+              scheduledCompanyIds.add(companyId);
+              createdScheduleIds.push(schedule.id);
+            }
+
+            return {
+              ok: true,
+              createdCount: createdScheduleIds.length,
+              skippedCount,
+              scheduleIds: createdScheduleIds,
             };
           }
 
