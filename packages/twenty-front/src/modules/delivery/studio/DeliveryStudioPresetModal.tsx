@@ -176,6 +176,14 @@ const VARIABLES_BY_KIND: Record<StudioPresetKind, string[]> = {
   TEXT_HOOK: ['{{product_name}}', '{{brand_notes}}'],
   CASTING_PERSONA: ['{{brand_notes}}'],
   ENVIRONMENT: ['{{brand_notes}}'],
+  END_SCREEN: [
+    '{{brand_name}}',
+    '{{headline}}',
+    '{{subheadline}}',
+    '{{cta_text}}',
+    '{{offer_text}}',
+    '{{brand_notes}}',
+  ],
 };
 
 const QUICK_ANGLE_TEMPLATES: { label: string; angles: string[] }[] = [
@@ -233,6 +241,7 @@ export const DeliveryStudioPresetModal = ({
     'COLD' | 'WARM' | 'RETARGETING' | 'ORGANIC'
   >('COLD');
   const [error, setError] = useState('');
+  const [confirmArchive, setConfirmArchive] = useState(false);
 
   const [upsertPreset, { loading: saving }] = useMutation<{
     upsertDeliveryStudioPreset: StudioPresetDTO;
@@ -260,6 +269,7 @@ export const DeliveryStudioPresetModal = ({
     setExamplesText((preset.examplesJson ?? []).join('\n'));
     setPlatform(preset.configJson?.platform ?? 'ALL');
     setFunnelStage(preset.configJson?.funnelStage ?? 'COLD');
+    setConfirmArchive(false);
     setError('');
   };
 
@@ -273,6 +283,7 @@ export const DeliveryStudioPresetModal = ({
     setAngleLayout('GRID_SHEET');
     setAngles(['Front Full-Body', 'Back Full-Body']);
     setExamplesText('');
+    setConfirmArchive(false);
     setError('');
   };
 
@@ -620,16 +631,38 @@ export const DeliveryStudioPresetModal = ({
         </StyledSplit>
 
         <StyledFooter>
-          <div>
-            {selectedId && (
-              <StyledDeliveryButton
-                type="button"
-                disabled={archiving}
-                onClick={() => void handleArchive()}
-              >
-                Archive Preset
-              </StyledDeliveryButton>
-            )}
+          <div style={{ display: 'flex', gap: 6 }}>
+            {selectedId &&
+              (confirmArchive ? (
+                <>
+                  <StyledDeliveryButton
+                    type="button"
+                    disabled={archiving}
+                    onClick={() => void handleArchive()}
+                    style={{
+                      borderColor: themeCssVariables.color.red,
+                      color: themeCssVariables.color.red11,
+                    }}
+                  >
+                    {archiving ? 'Archiving…' : 'Confirm Archive'}
+                  </StyledDeliveryButton>
+                  <StyledDeliveryButton
+                    type="button"
+                    disabled={archiving}
+                    onClick={() => setConfirmArchive(false)}
+                  >
+                    Keep
+                  </StyledDeliveryButton>
+                </>
+              ) : (
+                <StyledDeliveryButton
+                  type="button"
+                  disabled={archiving}
+                  onClick={() => setConfirmArchive(true)}
+                >
+                  Archive Preset
+                </StyledDeliveryButton>
+              ))}
           </div>
           <div style={{ display: 'flex', gap: 8 }}>
             <StyledDeliveryButton type="button" onClick={onClose}>

@@ -442,11 +442,16 @@ export class DeliveryMediaProbeService {
           ? clip.durationSec
           : undefined;
 
-      if (safeStart > 0) {
-        args.push('-ss', safeStart.toFixed(3));
-      }
-      if (safeDur !== undefined) {
-        args.push('-t', safeDur.toFixed(3));
+      if (clip.isStillImage) {
+        const holdDur = Math.max(0.5, safeDur ?? 2.5);
+        args.push('-loop', '1', '-t', holdDur.toFixed(3));
+      } else {
+        if (safeStart > 0) {
+          args.push('-ss', safeStart.toFixed(3));
+        }
+        if (safeDur !== undefined) {
+          args.push('-t', safeDur.toFixed(3));
+        }
       }
       args.push('-i', clip.filePath);
 
@@ -455,12 +460,15 @@ export class DeliveryMediaProbeService {
       );
 
       if (hasAnyAudio) {
-        if (clip.hasAudio && !clip.muted) {
+        if (!clip.isStillImage && clip.hasAudio && !clip.muted) {
           filterParts.push(
             `[${idx}:a:0]aformat=sample_rates=48000:channel_layouts=stereo,asetpts=PTS-STARTPTS[a${idx}]`,
           );
         } else {
-          const silenceDur = Math.max(0.25, safeDur ?? 1);
+          const silenceDur = Math.max(
+            0.25,
+            clip.isStillImage ? (safeDur ?? 2.5) : (safeDur ?? 1),
+          );
           filterParts.push(
             `anullsrc=channel_layout=stereo:sample_rate=48000,atrim=0:${silenceDur.toFixed(3)},asetpts=PTS-STARTPTS[a${idx}]`,
           );
@@ -531,6 +539,7 @@ export type VideoComposeClipInput = {
   durationSec?: number;
   hasAudio: boolean;
   muted?: boolean;
+  isStillImage?: boolean;
 };
 
 export type VideoComposeOptions = {

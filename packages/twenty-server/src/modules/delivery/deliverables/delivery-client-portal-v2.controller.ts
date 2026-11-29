@@ -226,6 +226,104 @@ export class DeliveryClientPortalV2Controller {
     return this.portal.getDashboard(access, session, monthKey);
   }
 
+  @Get('drive/browse')
+  async browseDriveLibrary(
+    @Query('rootFolderId') rootFolderId: string | undefined,
+    @Query('folderId') folderId: string | undefined,
+    @Req() req: Request,
+    @Res({ passthrough: true }) res: Response,
+  ) {
+    this.setSecurityHeaders(res);
+    await this.applyThrottle(
+      `client-portal-v2:drive-browse:ip:${req.ip}`,
+      180,
+      600_000,
+    );
+    const cookieValue = readCookie(req, CLIENT_PORTAL_V2_COOKIE_NAME);
+    const { access, session } =
+      await this.portal.verifySessionCookie(cookieValue);
+    return this.portal.browseDriveLibrary(
+      access,
+      session,
+      rootFolderId,
+      folderId,
+    );
+  }
+
+  @Post('drive/reviews')
+  @HttpCode(HttpStatus.OK)
+  async submitDriveReview(
+    @Body() body: unknown,
+    @Req() req: Request,
+    @Res({ passthrough: true }) res: Response,
+  ) {
+    this.setSecurityHeaders(res);
+    this.assertAllowedOrigin(req, true);
+    await this.applyThrottle(
+      `client-portal-v2:drive-review:ip:${req.ip}`,
+      90,
+      600_000,
+    );
+    const cookieValue = readCookie(req, CLIENT_PORTAL_V2_COOKIE_NAME);
+    const { access, session } =
+      await this.portal.verifySessionCookie(cookieValue);
+    return this.portal.submitDriveReview(access, session, body);
+  }
+
+  @Post('drive/seen')
+  @HttpCode(HttpStatus.OK)
+  async markDriveFileSeen(
+    @Body() body: unknown,
+    @Req() req: Request,
+    @Res({ passthrough: true }) res: Response,
+  ) {
+    this.setSecurityHeaders(res);
+    this.assertAllowedOrigin(req, true);
+    await this.applyThrottle(
+      `client-portal-v2:drive-seen:ip:${req.ip}`,
+      180,
+      600_000,
+    );
+    const cookieValue = readCookie(req, CLIENT_PORTAL_V2_COOKIE_NAME);
+    const { access, session } =
+      await this.portal.verifySessionCookie(cookieValue);
+    return this.portal.markDriveFileSeen(access, session, body);
+  }
+
+  @Get('drive/stream/:fileId')
+  async streamDriveFile(
+    @Param('fileId') fileId: string,
+    @Query('download') download: string | undefined,
+    @Req() req: Request,
+    @Res() res: Response,
+  ) {
+    res.setHeader('Referrer-Policy', 'no-referrer');
+    await this.applyThrottle(
+      `client-portal-v2:drive-media:ip:${req.ip}`,
+      300,
+      600_000,
+    );
+    const cookieValue = readCookie(req, CLIENT_PORTAL_V2_COOKIE_NAME);
+    const { access } = await this.portal.verifySessionCookie(cookieValue);
+    const verified = await this.portal.authorizeClientDriveStream(
+      access,
+      fileId,
+    );
+
+    await this.driveService.streamDriveFile(
+      access.workspaceId,
+      verified.fileId,
+      req,
+      res,
+      {
+        mimeType: verified.mimeType || 'application/octet-stream',
+        downloadFilename: verified.name || 'video.mp4',
+        forceDownload: download === '1' || download === 'true',
+        knownSizeBytes: verified.sizeBytes,
+      },
+    );
+  }
+
   @Post('deliverables/:id/review')
   @HttpCode(HttpStatus.OK)
   async submitReview(

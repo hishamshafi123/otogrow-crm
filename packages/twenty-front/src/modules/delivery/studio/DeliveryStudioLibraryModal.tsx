@@ -4,7 +4,12 @@ import { useStore } from 'jotai';
 import { useEffect, useMemo, useState } from 'react';
 import { themeCssVariables } from 'twenty-ui/theme-constants';
 import {
+  ARCHIVE_DELIVERY_STUDIO_PRESET,
   ARCHIVE_DELIVERY_STUDIO_REFERENCE_VIDEO,
+  CLEAR_DELIVERY_STUDIO_PRESET_IMAGE,
+  CREATE_DELIVERY_STUDIO_AUTOMATED_AVATAR,
+  CREATE_DELIVERY_STUDIO_AUTOMATED_ENVIRONMENT,
+  UPDATE_DELIVERY_STUDIO_REFERENCE_VIDEO,
   UPSERT_DELIVERY_STUDIO_PRESET,
 } from '@/delivery/studio/delivery-studio.graphql';
 import {
@@ -548,6 +553,7 @@ type DeliveryStudioLibraryModalProps = {
   referenceVideos: StudioReferenceVideoDTO[];
   onSelectPreset: (preset: StudioPresetDTO) => void;
   onSelectReferenceVideo: (video: StudioReferenceVideoDTO) => void;
+  onDeletedPreset?: (presetId: string) => void;
   onDeletedReferenceVideo?: (videoId: string) => void;
   onCreated: () => Promise<void> | void;
   onClose: () => void;
@@ -568,6 +574,7 @@ export const DeliveryStudioLibraryModal = ({
   referenceVideos,
   onSelectPreset,
   onSelectReferenceVideo,
+  onDeletedPreset,
   onDeletedReferenceVideo,
   onCreated,
   onClose,
@@ -576,10 +583,24 @@ export const DeliveryStudioLibraryModal = ({
   const [scope, setScope] = useState<'ALL' | 'CLIENT'>('ALL');
   const [search, setSearch] = useState('');
   const [creating, setCreating] = useState(false);
+  const [editingPresetId, setEditingPresetId] = useState<string | null>(null);
+  const [confirmDeletePresetId, setConfirmDeletePresetId] = useState<
+    string | null
+  >(null);
+  const [deletingPresetId, setDeletingPresetId] = useState<string | null>(null);
+  const [clearingPhotoPresetId, setClearingPhotoPresetId] = useState<
+    string | null
+  >(null);
   const [busy, setBusy] = useState(false);
   const [pendingTrimFile, setPendingTrimFile] = useState<File | null>(null);
   const [editingRefVideo, setEditingRefVideo] =
     useState<StudioReferenceVideoDTO | null>(null);
+  const [editingMetaVideoId, setEditingMetaVideoId] = useState<string | null>(
+    null,
+  );
+  const [videoTitleDraft, setVideoTitleDraft] = useState('');
+  const [videoNotesDraft, setVideoNotesDraft] = useState('');
+  const [savingVideoMeta, setSavingVideoMeta] = useState(false);
   const [confirmDeleteVideoId, setConfirmDeleteVideoId] = useState<
     string | null
   >(null);
@@ -591,7 +612,7 @@ export const DeliveryStudioLibraryModal = ({
   );
   const [error, setError] = useState<string | null>(null);
 
-  // Create form state (Avatars & Environments)
+  // Create / Edit form state (Avatars & Environments)
   const [name, setName] = useState('');
   const [prompt, setPrompt] = useState('');
   const [clientOnly, setClientOnly] = useState(false);
@@ -612,9 +633,274 @@ export const DeliveryStudioLibraryModal = ({
     upsertDeliveryStudioPreset: StudioPresetDTO;
   }>(UPSERT_DELIVERY_STUDIO_PRESET);
 
+  const [archivePreset] = useMutation<{
+    archiveDeliveryStudioPreset: { archived: boolean; id: string };
+  }>(ARCHIVE_DELIVERY_STUDIO_PRESET);
+
+  const [clearPresetImage] = useMutation<{
+    clearDeliveryStudioPresetImage: StudioPresetDTO;
+  }>(CLEAR_DELIVERY_STUDIO_PRESET_IMAGE);
+
   const [archiveReferenceVideo] = useMutation<{
     archiveDeliveryStudioReferenceVideo: { archived: boolean; id: string };
   }>(ARCHIVE_DELIVERY_STUDIO_REFERENCE_VIDEO);
+
+  const [updateReferenceVideo] = useMutation<{
+    updateDeliveryStudioReferenceVideo: StudioReferenceVideoDTO;
+  }>(UPDATE_DELIVERY_STUDIO_REFERENCE_VIDEO);
+
+  const [createAutomatedAvatar] = useMutation<{
+    createDeliveryStudioAutomatedAvatar: {
+      preset: StudioPresetDTO;
+      stepsCompleted: number;
+      totalCreditsUsed: number;
+    };
+  }>(CREATE_DELIVERY_STUDIO_AUTOMATED_AVATAR);
+
+  const [createAutomatedEnvironment] = useMutation<{
+    createDeliveryStudioAutomatedEnvironment: {
+      preset: StudioPresetDTO;
+      analysis: {
+        environmentPrompt: string;
+        description: string;
+        hasPeople: boolean;
+        peopleSummary: string;
+      };
+      cleanedPeople: boolean;
+      creditsUsed: number;
+    };
+  }>(CREATE_DELIVERY_STUDIO_AUTOMATED_ENVIRONMENT);
+
+  // Automated AI Creator state (Milestone 6)
+  const [autoCreateOpen, setAutoCreateOpen] = useState(false);
+  const [autoName, setAutoName] = useState('');
+  const [autoCategory, setAutoCategory] = useState('');
+  const [autoClientOnly, setAutoClientOnly] = useState(false);
+  const [autoRefDataUrl, setAutoRefDataUrl] = useState<string | null>(null);
+  const [autoRefFileName, setAutoRefFileName] = useState<string | null>(null);
+  const [autoAvatarSteps, setAutoAvatarSteps] = useState<string[]>([
+    'Generate a brand-new, completely distinct editorial fashion model inspired only by the overall pose, lighting, and camera framing of the reference photo. Change the facial structure, eyes, nose, jawline, hairstyle, skin tone nuances, and styling so the person is a 100% original individual with natural photorealistic skin texture.',
+    'Refine the model into a crisp, ultra-clean commercial lookbook full-body/3-quarter portrait wearing neutral minimalist studio basics against an uncluttered soft backdrop, maintaining consistent natural face & proportions ready for virtual try-on.',
+  ]);
+  const [autoEnvRemovePeople, setAutoEnvRemovePeople] = useState(true);
+  const [autoEnvCustomNotes, setAutoEnvCustomNotes] = useState('');
+  const [autoBusy, setAutoBusy] = useState(false);
+  const [autoResultNote, setAutoResultNote] = useState<string | null>(null);
+
+  const readFileAsDataUrl = (file: File): Promise<string> =>
+    new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result ?? ''));
+      reader.onerror = () => reject(new Error('Could not read selected file.'));
+      reader.readAsDataURL(file);
+    });
+
+  const handleRunAutoAvatar = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!autoName.trim()) {
+      setError('Give your new AI avatar a name first.');
+      return;
+    }
+    if (!autoRefDataUrl) {
+      setError('Upload a reference photo to start the automated avatar pipeline.');
+      return;
+    }
+    const cleanSteps = autoAvatarSteps
+      .map((s) => s.trim())
+      .filter((s) => s.length >= 4);
+    if (cleanSteps.length === 0) {
+      setError('Add at least one transformation step prompt.');
+      return;
+    }
+    setError(null);
+    setAutoResultNote(null);
+    setAutoBusy(true);
+    try {
+      const res = await createAutomatedAvatar({
+        variables: {
+          input: {
+            companyId: autoClientOnly && companyId ? companyId : null,
+            projectId: autoClientOnly && projectId ? projectId : null,
+            name: autoName.trim(),
+            category: autoCategory.trim() || 'AI Created',
+            referenceImageDataUrl: autoRefDataUrl,
+            steps: cleanSteps.map((promptText) => ({ prompt: promptText })),
+            aspectRatio: '9:16',
+          },
+        },
+      });
+      const result = res.data?.createDeliveryStudioAutomatedAvatar;
+      await onCreated();
+      if (result?.preset) {
+        onSelectPreset(result.preset);
+      }
+      setAutoResultNote(
+        `Created "${autoName.trim()}" across ${result?.stepsCompleted ?? cleanSteps.length} AI steps and saved to your Avatar Library!`,
+      );
+      setAutoName('');
+      setAutoRefDataUrl(null);
+      setAutoRefFileName(null);
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : 'Automated avatar pipeline failed. Please try again.',
+      );
+    } finally {
+      setAutoBusy(false);
+    }
+  };
+
+  const handleRunAutoEnvironment = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!autoName.trim()) {
+      setError('Give your new environment a name first.');
+      return;
+    }
+    if (!autoRefDataUrl) {
+      setError('Upload a location/place photo first.');
+      return;
+    }
+    setError(null);
+    setAutoResultNote(null);
+    setAutoBusy(true);
+    try {
+      const res = await createAutomatedEnvironment({
+        variables: {
+          input: {
+            companyId: autoClientOnly && companyId ? companyId : null,
+            projectId: autoClientOnly && projectId ? projectId : null,
+            name: autoName.trim(),
+            category: autoCategory.trim() || undefined,
+            referenceImageDataUrl: autoRefDataUrl,
+            removePeople: autoEnvRemovePeople,
+            customNotes: autoEnvCustomNotes.trim() || undefined,
+            aspectRatio: '9:16',
+          },
+        },
+      });
+      const result = res.data?.createDeliveryStudioAutomatedEnvironment;
+      await onCreated();
+      if (result?.preset) {
+        onSelectPreset(result.preset);
+      }
+      setAutoResultNote(
+        result?.cleanedPeople
+          ? `Analyzed scene with Gemini, automatically removed people (${result.analysis.peopleSummary}), and saved clean backdrop "${autoName.trim()}"!`
+          : `Analyzed scene with Gemini (no people detected) and saved "${autoName.trim()}" to your Environment Library!`,
+      );
+      setAutoName('');
+      setAutoRefDataUrl(null);
+      setAutoRefFileName(null);
+      setAutoEnvCustomNotes('');
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : 'Automated environment creation failed. Please try again.',
+      );
+    } finally {
+      setAutoBusy(false);
+    }
+  };
+
+  const resetPresetForm = () => {
+    setEditingPresetId(null);
+    setName('');
+    setPrompt('');
+    setClientOnly(false);
+    setSelectedFile(null);
+    setCreating(false);
+    setError(null);
+  };
+
+  const openEditPreset = (preset: StudioPresetDTO) => {
+    setEditingPresetId(preset.id);
+    setName(preset.name);
+    setPrompt(preset.masterPrompt || preset.description || '');
+    setClientOnly(Boolean(preset.companyId));
+    setSelectedFile(null);
+    setCreating(true);
+    setError(null);
+  };
+
+  const handleDeletePreset = async (presetId: string) => {
+    setError(null);
+    setDeletingPresetId(presetId);
+    try {
+      await archivePreset({ variables: { id: presetId } });
+      setConfirmDeletePresetId(null);
+      if (editingPresetId === presetId) {
+        resetPresetForm();
+      }
+      await onCreated();
+      onDeletedPreset?.(presetId);
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : `Failed to delete ${mode === 'AVATAR' ? 'avatar' : 'environment'}.`,
+      );
+    } finally {
+      setDeletingPresetId(null);
+    }
+  };
+
+  const handleClearPresetPhoto = async (preset: StudioPresetDTO) => {
+    setError(null);
+    setClearingPhotoPresetId(preset.id);
+    try {
+      const res = await clearPresetImage({
+        variables: { presetId: preset.id },
+      });
+      await onCreated();
+      const updated = res.data?.clearDeliveryStudioPresetImage;
+      if (updated?.id && preset.id === selectedId) {
+        onSelectPreset(updated);
+      }
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : 'Failed to remove reference photo.',
+      );
+    } finally {
+      setClearingPhotoPresetId(null);
+    }
+  };
+
+  const handleSaveReferenceVideoMeta = async (videoId: string) => {
+    const cleanTitle = videoTitleDraft.trim();
+    if (!cleanTitle) {
+      setError('Reference video title cannot be empty.');
+      return;
+    }
+    setError(null);
+    setSavingVideoMeta(true);
+    try {
+      const res = await updateReferenceVideo({
+        variables: {
+          input: {
+            id: videoId,
+            title: cleanTitle,
+            notes: videoNotesDraft.trim(),
+          },
+        },
+      });
+      await onCreated();
+      const updated = res.data?.updateDeliveryStudioReferenceVideo;
+      if (updated?.id && videoId === selectedId) {
+        onSelectReferenceVideo(updated);
+      }
+      setEditingMetaVideoId(null);
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : 'Failed to update reference video.',
+      );
+    } finally {
+      setSavingVideoMeta(false);
+    }
+  };
 
   const handleDeleteReferenceVideo = async (videoId: string) => {
     setError(null);
@@ -713,11 +999,15 @@ export const DeliveryStudioLibraryModal = ({
       return;
     }
 
+    const editingPreset = editingPresetId
+      ? presets.find((p) => p.id === editingPresetId)
+      : undefined;
+
     if (!name.trim()) {
       setError(`Give this ${mode === 'AVATAR' ? 'avatar' : 'environment'} a name.`);
       return;
     }
-    if (!prompt.trim() && !selectedFile) {
+    if (!prompt.trim() && !selectedFile && !editingPreset?.thumbnailPath) {
       setError('Add a description or upload a reference photo.');
       return;
     }
@@ -727,6 +1017,7 @@ export const DeliveryStudioLibraryModal = ({
       const res = await upsertPreset({
         variables: {
           input: {
+            ...(editingPresetId ? { id: editingPresetId } : {}),
             kind: presetKind,
             companyId: clientOnly && companyId ? companyId : null,
             projectId: clientOnly && projectId ? projectId : null,
@@ -752,7 +1043,11 @@ export const DeliveryStudioLibraryModal = ({
       if (savedPreset) {
         onSelectPreset(savedPreset);
       }
-      onClose();
+      if (editingPresetId) {
+        resetPresetForm();
+      } else {
+        onClose();
+      }
     } catch (err) {
       setError(
         err instanceof Error ? err.message : 'Failed to save to library.',
@@ -816,25 +1111,441 @@ export const DeliveryStudioLibraryModal = ({
               />
             </StyledAddFileButton>
           ) : (
-            <StyledAddButton
-              type="button"
-              onClick={() => {
-                setCreating((prev) => !prev);
-                setError(null);
-              }}
-            >
-              {creating
-                ? 'Cancel'
-                : `+ Add ${mode === 'AVATAR' ? 'avatar' : 'environment'}`}
-            </StyledAddButton>
+            <div style={{ display: 'flex', gap: 6 }}>
+              <StyledAddButton
+                type="button"
+                style={{
+                  borderColor: autoCreateOpen
+                    ? themeCssVariables.color.blue
+                    : undefined,
+                  color: autoCreateOpen
+                    ? themeCssVariables.color.blue
+                    : undefined,
+                }}
+                onClick={() => {
+                  setCreating(false);
+                  setAutoCreateOpen((prev) => !prev);
+                  setError(null);
+                  setAutoResultNote(null);
+                }}
+              >
+                {autoCreateOpen
+                  ? 'Close AI Creator'
+                  : mode === 'AVATAR'
+                    ? '✨ Auto-Create Avatar'
+                    : '✨ Auto-Create Environment'}
+              </StyledAddButton>
+              <StyledAddButton
+                type="button"
+                onClick={() => {
+                  setAutoCreateOpen(false);
+                  if (creating) {
+                    resetPresetForm();
+                  } else {
+                    setEditingPresetId(null);
+                    setName('');
+                    setPrompt('');
+                    setClientOnly(false);
+                    setSelectedFile(null);
+                    setCreating(true);
+                    setError(null);
+                  }
+                }}
+              >
+                {creating
+                  ? 'Cancel'
+                  : `+ Add ${mode === 'AVATAR' ? 'avatar' : 'environment'}`}
+              </StyledAddButton>
+            </div>
           )}
         </StyledToolbar>
 
         <StyledBody>
           {error && <StyledError>{error}</StyledError>}
+          {autoResultNote && (
+            <div
+              style={{
+                background: themeCssVariables.color.transparent.green2,
+                border: `1px solid ${themeCssVariables.color.green}`,
+                borderRadius: 8,
+                color: themeCssVariables.color.green,
+                fontSize: 12,
+                padding: '8px 12px',
+              }}
+            >
+              {autoResultNote}
+            </div>
+          )}
+
+          {autoCreateOpen && mode === 'AVATAR' && (
+            <StyledCreatePanel onSubmit={(e) => void handleRunAutoAvatar(e)}>
+              <div
+                style={{
+                  alignItems: 'center',
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                }}
+              >
+                <div>
+                  <strong style={{ fontSize: 13 }}>
+                    ✨ Automated Avatar Creator (Multi-Step AI Pipeline)
+                  </strong>
+                  <div
+                    style={{
+                      color: themeCssVariables.font.color.tertiary,
+                      fontSize: 11,
+                      marginTop: 2,
+                    }}
+                  >
+                    Upload any reference photo and run sequential AI steps (default
+                    2 steps) so the final saved avatar is 100% original and distinct.
+                  </div>
+                </div>
+              </div>
+
+              <div
+                style={{
+                  display: 'grid',
+                  gap: 8,
+                  gridTemplateColumns: '1fr 180px',
+                }}
+              >
+                <label>
+                  New Avatar Name
+                  <input
+                    type="text"
+                    placeholder="e.g. Nordic Streetwear Model"
+                    value={autoName}
+                    onChange={(e) => setAutoName(e.target.value)}
+                  />
+                </label>
+                <label>
+                  Category
+                  <input
+                    type="text"
+                    placeholder="e.g. Editorial"
+                    value={autoCategory}
+                    onChange={(e) => setAutoCategory(e.target.value)}
+                  />
+                </label>
+              </div>
+
+              <StyledFilePickerRow>
+                {autoRefDataUrl && (
+                  <StyledPreviewThumb src={autoRefDataUrl} alt="Avatar seed" />
+                )}
+                <StyledFileButton>
+                  {autoRefFileName
+                    ? `Reference: ${autoRefFileName}`
+                    : '+ Upload reference photo'}
+                  <input
+                    type="file"
+                    accept="image/png,image/jpeg,image/webp"
+                    onChange={async (e) => {
+                      const file = e.target.files?.[0];
+                      e.target.value = '';
+                      if (!file) return;
+                      try {
+                        const url = await readFileAsDataUrl(file);
+                        setAutoRefDataUrl(url);
+                        setAutoRefFileName(file.name);
+                      } catch {
+                        setError('Failed to read selected image.');
+                      }
+                    }}
+                  />
+                </StyledFileButton>
+                {autoRefDataUrl && (
+                  <StyledClearFileButton
+                    type="button"
+                    onClick={() => {
+                      setAutoRefDataUrl(null);
+                      setAutoRefFileName(null);
+                    }}
+                  >
+                    Clear
+                  </StyledClearFileButton>
+                )}
+              </StyledFilePickerRow>
+
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                <div
+                  style={{
+                    alignItems: 'center',
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                  }}
+                >
+                  <span
+                    style={{
+                      color: themeCssVariables.font.color.secondary,
+                      fontSize: 12,
+                      fontWeight: 600,
+                    }}
+                  >
+                    Pipeline Steps ({autoAvatarSteps.length} / 5)
+                  </span>
+                  {autoAvatarSteps.length < 5 && (
+                    <StyledAddButton
+                      type="button"
+                      style={{ fontSize: 11, padding: '3px 9px' }}
+                      onClick={() =>
+                        setAutoAvatarSteps((prev) => [
+                          ...prev,
+                          'Refine lighting, natural skin details, and neutral clean studio look.',
+                        ])
+                      }
+                    >
+                      + Add Step
+                    </StyledAddButton>
+                  )}
+                </div>
+
+                {autoAvatarSteps.map((stepText, idx) => (
+                  <div
+                    key={idx}
+                    style={{
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: 4,
+                    }}
+                  >
+                    <div
+                      style={{
+                        alignItems: 'center',
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                      }}
+                    >
+                      <span
+                        style={{
+                          color: themeCssVariables.font.color.tertiary,
+                          fontSize: 11,
+                          fontWeight: 600,
+                        }}
+                      >
+                        Step {idx + 1} Prompt
+                      </span>
+                      {autoAvatarSteps.length > 1 && (
+                        <StyledClearFileButton
+                          type="button"
+                          onClick={() =>
+                            setAutoAvatarSteps((prev) =>
+                              prev.filter((_, i) => i !== idx),
+                            )
+                          }
+                        >
+                          Remove step
+                        </StyledClearFileButton>
+                      )}
+                    </div>
+                    <textarea
+                      value={stepText}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setAutoAvatarSteps((prev) =>
+                          prev.map((item, i) => (i === idx ? val : item)),
+                        );
+                      }}
+                    />
+                  </div>
+                ))}
+              </div>
+
+              <StyledCreateRow>
+                {companyId ? (
+                  <label
+                    style={{
+                      alignItems: 'center',
+                      display: 'inline-flex',
+                      flexDirection: 'row',
+                      gap: 6,
+                    }}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={autoClientOnly}
+                      onChange={(e) => setAutoClientOnly(e.target.checked)}
+                    />
+                    Save for this client only
+                  </label>
+                ) : (
+                  <span />
+                )}
+                <StyledPrimaryButton type="submit" disabled={autoBusy}>
+                  {autoBusy
+                    ? `Running ${autoAvatarSteps.length}-step AI pipeline…`
+                    : `Run ${autoAvatarSteps.length}-Step Avatar Pipeline & Save`}
+                </StyledPrimaryButton>
+              </StyledCreateRow>
+            </StyledCreatePanel>
+          )}
+
+          {autoCreateOpen && mode === 'ENVIRONMENT' && (
+            <StyledCreatePanel
+              onSubmit={(e) => void handleRunAutoEnvironment(e)}
+            >
+              <div>
+                <strong style={{ fontSize: 13 }}>
+                  ✨ Automated Environment Creator (Gemini Scene Analysis + People
+                  Cleanup)
+                </strong>
+                <div
+                  style={{
+                    color: themeCssVariables.font.color.tertiary,
+                    fontSize: 11,
+                    marginTop: 2,
+                  }}
+                >
+                  Upload any place photo — Gemini breaks down architecture &amp;
+                  lighting, detects any people, automatically cleans them out,
+                  and saves a spotless backdrop + prompt to your library.
+                </div>
+              </div>
+
+              <div
+                style={{
+                  display: 'grid',
+                  gap: 8,
+                  gridTemplateColumns: '1fr 180px',
+                }}
+              >
+                <label>
+                  Environment Name
+                  <input
+                    type="text"
+                    placeholder="e.g. Sunlit Paris Limestone Corner"
+                    value={autoName}
+                    onChange={(e) => setAutoName(e.target.value)}
+                  />
+                </label>
+                <label>
+                  Category (optional)
+                  <input
+                    type="text"
+                    placeholder="Auto-detected by AI"
+                    value={autoCategory}
+                    onChange={(e) => setAutoCategory(e.target.value)}
+                  />
+                </label>
+              </div>
+
+              <StyledFilePickerRow>
+                {autoRefDataUrl && (
+                  <StyledPreviewThumb
+                    src={autoRefDataUrl}
+                    alt="Environment source"
+                  />
+                )}
+                <StyledFileButton>
+                  {autoRefFileName
+                    ? `Location photo: ${autoRefFileName}`
+                    : '+ Upload location / place photo'}
+                  <input
+                    type="file"
+                    accept="image/png,image/jpeg,image/webp"
+                    onChange={async (e) => {
+                      const file = e.target.files?.[0];
+                      e.target.value = '';
+                      if (!file) return;
+                      try {
+                        const url = await readFileAsDataUrl(file);
+                        setAutoRefDataUrl(url);
+                        setAutoRefFileName(file.name);
+                      } catch {
+                        setError('Failed to read selected image.');
+                      }
+                    }}
+                  />
+                </StyledFileButton>
+                {autoRefDataUrl && (
+                  <StyledClearFileButton
+                    type="button"
+                    onClick={() => {
+                      setAutoRefDataUrl(null);
+                      setAutoRefFileName(null);
+                    }}
+                  >
+                    Clear
+                  </StyledClearFileButton>
+                )}
+              </StyledFilePickerRow>
+
+              <label>
+                Optional Direction (e.g. keep warm afternoon shadows, preserve
+                concrete texture)
+                <input
+                  type="text"
+                  placeholder="Optional cleanup or lighting instruction…"
+                  value={autoEnvCustomNotes}
+                  onChange={(e) => setAutoEnvCustomNotes(e.target.value)}
+                />
+              </label>
+
+              <StyledCreateRow>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                  <label
+                    style={{
+                      alignItems: 'center',
+                      display: 'inline-flex',
+                      flexDirection: 'row',
+                      gap: 6,
+                    }}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={autoEnvRemovePeople}
+                      onChange={(e) => setAutoEnvRemovePeople(e.target.checked)}
+                    />
+                    Auto-detect &amp; remove all people from the scene
+                  </label>
+                  {companyId && (
+                    <label
+                      style={{
+                        alignItems: 'center',
+                        display: 'inline-flex',
+                        flexDirection: 'row',
+                        gap: 6,
+                      }}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={autoClientOnly}
+                        onChange={(e) => setAutoClientOnly(e.target.checked)}
+                      />
+                      Save for this client only
+                    </label>
+                  )}
+                </div>
+                <StyledPrimaryButton type="submit" disabled={autoBusy}>
+                  {autoBusy
+                    ? 'Analyzing & Cleaning Scene…'
+                    : 'Analyze, Clean People & Save'}
+                </StyledPrimaryButton>
+              </StyledCreateRow>
+            </StyledCreatePanel>
+          )}
 
           {creating && mode !== 'REFERENCE_VIDEO' && (
             <StyledCreatePanel onSubmit={(e) => void handleCreateSubmit(e)}>
+              <div
+                style={{
+                  alignItems: 'center',
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                }}
+              >
+                <strong style={{ fontSize: 13 }}>
+                  {editingPresetId
+                    ? `Edit ${mode === 'AVATAR' ? 'Avatar' : 'Environment'}`
+                    : `New ${mode === 'AVATAR' ? 'Avatar' : 'Environment'}`}
+                </strong>
+                {editingPresetId && (
+                  <StyledClearFileButton type="button" onClick={resetPresetForm}>
+                    Cancel edit
+                  </StyledClearFileButton>
+                )}
+              </div>
               <label>
                 Name
                 <input
@@ -870,9 +1581,11 @@ export const DeliveryStudioLibraryModal = ({
                   <StyledFileButton>
                     {selectedFile
                       ? `Photo: ${selectedFile.name}`
-                      : mode === 'AVATAR'
-                        ? '+ Upload avatar picture'
-                        : '+ Upload environment photo'}
+                      : editingPresetId
+                        ? 'Replace photo (optional)'
+                        : mode === 'AVATAR'
+                          ? '+ Upload avatar picture'
+                          : '+ Upload environment photo'}
                     <input
                       type="file"
                       accept="image/png,image/jpeg,image/webp"
@@ -910,7 +1623,11 @@ export const DeliveryStudioLibraryModal = ({
                     </label>
                   )}
                   <StyledPrimaryButton type="submit" disabled={busy}>
-                    {busy ? 'Saving…' : 'Save & Select'}
+                    {busy
+                      ? 'Saving…'
+                      : editingPresetId
+                        ? 'Save Changes'
+                        : 'Save & Select'}
                   </StyledPrimaryButton>
                 </div>
               </StyledCreateRow>
@@ -927,6 +1644,8 @@ export const DeliveryStudioLibraryModal = ({
               <StyledGrid>
                 {filteredPresets.map((preset) => {
                   const isUploadingThis = uploadingPresetId === preset.id;
+                  const isClearingPhoto = clearingPhotoPresetId === preset.id;
+                  const isDeletingThis = deletingPresetId === preset.id;
                   return (
                     <StyledCard
                       key={preset.id}
@@ -959,6 +1678,26 @@ export const DeliveryStudioLibraryModal = ({
                               .map((w) => w[0]?.toUpperCase() ?? '')
                               .join('')}
                           </StyledGlyph>
+                        )}
+                        {preset.thumbnailPath && (
+                          <StyledMiniPlayButton
+                            type="button"
+                            disabled={isClearingPhoto}
+                            title="Remove reference photo"
+                            aria-label="Remove reference photo"
+                            style={{
+                              left: 6,
+                              position: 'absolute',
+                              top: 6,
+                              zIndex: 3,
+                            }}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              void handleClearPresetPhoto(preset);
+                            }}
+                          >
+                            {isClearingPhoto ? '…' : '×'}
+                          </StyledMiniPlayButton>
                         )}
                         <StyledCardPhotoButton
                           onClick={(e) => e.stopPropagation()}
@@ -996,6 +1735,51 @@ export const DeliveryStudioLibraryModal = ({
                         <StyledScopeTag>
                           {preset.companyId ? 'Client' : 'Shared agency'}
                         </StyledScopeTag>
+                        <StyledCardActionsRow
+                          onClick={(e) => e.stopPropagation()}
+                        >
+                          {confirmDeletePresetId === preset.id ? (
+                            <>
+                              <StyledCardActionBtn
+                                type="button"
+                                data-danger="true"
+                                disabled={isDeletingThis}
+                                onClick={() =>
+                                  void handleDeletePreset(preset.id)
+                                }
+                              >
+                                {isDeletingThis ? 'Deleting…' : 'Confirm'}
+                              </StyledCardActionBtn>
+                              <StyledCardActionBtn
+                                type="button"
+                                disabled={isDeletingThis}
+                                onClick={() => setConfirmDeletePresetId(null)}
+                              >
+                                Cancel
+                              </StyledCardActionBtn>
+                            </>
+                          ) : (
+                            <>
+                              <StyledCardActionBtn
+                                type="button"
+                                title="Edit name, description, or scope"
+                                onClick={() => openEditPreset(preset)}
+                              >
+                                Edit
+                              </StyledCardActionBtn>
+                              <StyledCardActionBtn
+                                type="button"
+                                data-danger="true"
+                                title="Archive and remove from library"
+                                onClick={() =>
+                                  setConfirmDeletePresetId(preset.id)
+                                }
+                              >
+                                Delete
+                              </StyledCardActionBtn>
+                            </>
+                          )}
+                        </StyledCardActionsRow>
                       </StyledCardMeta>
                     </StyledCard>
                   );
@@ -1011,6 +1795,7 @@ export const DeliveryStudioLibraryModal = ({
             <StyledGrid>
               {filteredVideos.map((vid) => {
                 const isPlayingCard = playingVideoId === vid.id;
+                const isEditingMeta = editingMetaVideoId === vid.id;
                 const totalUses = vid.usageCount ?? 0;
                 const clientUses = vid.clientUsageCount ?? 0;
                 const usageLabel =
@@ -1027,10 +1812,12 @@ export const DeliveryStudioLibraryModal = ({
                     tabIndex={0}
                     data-selected={vid.id === selectedId}
                     onClick={() => {
+                      if (isEditingMeta) return;
                       onSelectReferenceVideo(vid);
                       onClose();
                     }}
                     onKeyDown={(e) => {
+                      if (isEditingMeta) return;
                       if (e.key === 'Enter' || e.key === ' ') {
                         e.preventDefault();
                         onSelectReferenceVideo(vid);
@@ -1114,60 +1901,132 @@ export const DeliveryStudioLibraryModal = ({
                       </StyledVideoBottomOverlay>
                     </StyledVideoBox>
                     <StyledCardMeta>
-                      <strong>{vid.title}</strong>
-                      <span>{vid.notes || vid.originalFileName}</span>
-                      <StyledScopeTag>
-                        {vid.companyId ? 'Client' : 'Shared agency'}
-                      </StyledScopeTag>
-                      <StyledCardActionsRow
-                        onClick={(e) => e.stopPropagation()}
-                      >
-                        {confirmDeleteVideoId === vid.id ? (
-                          <>
+                      {isEditingMeta ? (
+                        <div
+                          style={{
+                            display: 'flex',
+                            flexDirection: 'column',
+                            gap: 6,
+                          }}
+                          onClick={(e) => e.stopPropagation()}
+                        >
+                          <input
+                            type="text"
+                            value={videoTitleDraft}
+                            onChange={(e) => setVideoTitleDraft(e.target.value)}
+                            placeholder="Video title"
+                            style={{
+                              background: themeCssVariables.background.primary,
+                              border: `1px solid ${themeCssVariables.border.color.medium}`,
+                              borderRadius: 6,
+                              color: themeCssVariables.font.color.primary,
+                              fontSize: 12,
+                              padding: '4px 6px',
+                            }}
+                          />
+                          <input
+                            type="text"
+                            value={videoNotesDraft}
+                            onChange={(e) => setVideoNotesDraft(e.target.value)}
+                            placeholder="Motion / pacing notes"
+                            style={{
+                              background: themeCssVariables.background.primary,
+                              border: `1px solid ${themeCssVariables.border.color.medium}`,
+                              borderRadius: 6,
+                              color: themeCssVariables.font.color.primary,
+                              fontSize: 11,
+                              padding: '4px 6px',
+                            }}
+                          />
+                          <StyledCardActionsRow>
                             <StyledCardActionBtn
                               type="button"
-                              data-danger="true"
-                              disabled={deletingVideoId === vid.id}
+                              disabled={savingVideoMeta}
                               onClick={() =>
-                                void handleDeleteReferenceVideo(vid.id)
+                                void handleSaveReferenceVideoMeta(vid.id)
                               }
                             >
-                              {deletingVideoId === vid.id
-                                ? 'Deleting…'
-                                : 'Confirm'}
+                              {savingVideoMeta ? 'Saving…' : 'Save'}
                             </StyledCardActionBtn>
                             <StyledCardActionBtn
                               type="button"
-                              disabled={deletingVideoId === vid.id}
-                              onClick={() => setConfirmDeleteVideoId(null)}
+                              disabled={savingVideoMeta}
+                              onClick={() => setEditingMetaVideoId(null)}
                             >
                               Cancel
                             </StyledCardActionBtn>
-                          </>
-                        ) : (
-                          <>
-                            <StyledCardActionBtn
-                              type="button"
-                              title="Trim this uploaded reference video"
-                              onClick={() => {
-                                setError(null);
-                                setPlayingVideoId(null);
-                                setEditingRefVideo(vid);
-                              }}
-                            >
-                              ✂ Trim
-                            </StyledCardActionBtn>
-                            <StyledCardActionBtn
-                              type="button"
-                              data-danger="true"
-                              title="Delete this reference video from library"
-                              onClick={() => setConfirmDeleteVideoId(vid.id)}
-                            >
-                              Delete
-                            </StyledCardActionBtn>
-                          </>
-                        )}
-                      </StyledCardActionsRow>
+                          </StyledCardActionsRow>
+                        </div>
+                      ) : (
+                        <>
+                          <strong>{vid.title}</strong>
+                          <span>{vid.notes || vid.originalFileName}</span>
+                          <StyledScopeTag>
+                            {vid.companyId ? 'Client' : 'Shared agency'}
+                          </StyledScopeTag>
+                          <StyledCardActionsRow
+                            onClick={(e) => e.stopPropagation()}
+                          >
+                            {confirmDeleteVideoId === vid.id ? (
+                              <>
+                                <StyledCardActionBtn
+                                  type="button"
+                                  data-danger="true"
+                                  disabled={deletingVideoId === vid.id}
+                                  onClick={() =>
+                                    void handleDeleteReferenceVideo(vid.id)
+                                  }
+                                >
+                                  {deletingVideoId === vid.id
+                                    ? 'Deleting…'
+                                    : 'Confirm'}
+                                </StyledCardActionBtn>
+                                <StyledCardActionBtn
+                                  type="button"
+                                  disabled={deletingVideoId === vid.id}
+                                  onClick={() => setConfirmDeleteVideoId(null)}
+                                >
+                                  Cancel
+                                </StyledCardActionBtn>
+                              </>
+                            ) : (
+                              <>
+                                <StyledCardActionBtn
+                                  type="button"
+                                  title="Rename or edit notes"
+                                  onClick={() => {
+                                    setError(null);
+                                    setEditingMetaVideoId(vid.id);
+                                    setVideoTitleDraft(vid.title);
+                                    setVideoNotesDraft(vid.notes || '');
+                                  }}
+                                >
+                                  Edit
+                                </StyledCardActionBtn>
+                                <StyledCardActionBtn
+                                  type="button"
+                                  title="Trim this uploaded reference video"
+                                  onClick={() => {
+                                    setError(null);
+                                    setPlayingVideoId(null);
+                                    setEditingRefVideo(vid);
+                                  }}
+                                >
+                                  ✂ Trim
+                                </StyledCardActionBtn>
+                                <StyledCardActionBtn
+                                  type="button"
+                                  data-danger="true"
+                                  title="Delete this reference video from library"
+                                  onClick={() => setConfirmDeleteVideoId(vid.id)}
+                                >
+                                  Delete
+                                </StyledCardActionBtn>
+                              </>
+                            )}
+                          </StyledCardActionsRow>
+                        </>
+                      )}
                     </StyledCardMeta>
                   </StyledCard>
                 );

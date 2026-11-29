@@ -154,6 +154,12 @@ const StyledStageWrapper = styled.div`
   flex-direction: column;
   gap: ${themeCssVariables.spacing[3]};
   padding: ${themeCssVariables.spacing[3]};
+  position: sticky;
+  top: 16px;
+
+  @media (max-width: 1220px) {
+    position: static;
+  }
 `;
 
 const StyledVideoViewport = styled.div<{

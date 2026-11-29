@@ -1,11 +1,14 @@
 import {
   BadRequestException,
+  ForbiddenException,
   Injectable,
   NotFoundException,
   UnauthorizedException,
 } from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource, In, IsNull, Not } from 'typeorm';
+import { z } from 'zod';
+import { type WorkspaceAuthContext } from 'src/engine/core-modules/auth/types/workspace-auth-context.type';
 import { TwentyConfigService } from 'src/engine/core-modules/twenty-config/twenty-config.service';
 import { DeliveryMetaReportEntity } from 'src/modules/delivery/advertising/entities/delivery-meta-report.entity';
 import { type MetaInsightRow } from 'src/modules/delivery/advertising/delivery-meta.types';
@@ -17,6 +20,7 @@ import { DeliveryContentPlanEntity } from 'src/modules/delivery/content/entities
 import { DeliveryContentVariantEntity } from 'src/modules/delivery/content/entities/delivery-content-variant.entity';
 import { DeliveryContentVersionEntity } from 'src/modules/delivery/content/entities/delivery-content-version.entity';
 import { DeliveryClientPortalAccessService } from 'src/modules/delivery/deliverables/delivery-client-portal-access.service';
+import { DeliveryDriveService } from 'src/modules/delivery/deliverables/delivery-drive.service';
 import {
   clientPortalAuthenticateSchema,
   clientPortalReviewSchema,
@@ -32,6 +36,10 @@ import { DeliveryClientPortalAccessEntity } from 'src/modules/delivery/deliverab
 import { DeliveryContentMetricSnapshotEntity } from 'src/modules/delivery/deliverables/entities/delivery-content-metric-snapshot.entity';
 import { DeliveryDeliverableEntity } from 'src/modules/delivery/deliverables/entities/delivery-deliverable.entity';
 import { DeliveryDeliverableReviewEntity } from 'src/modules/delivery/deliverables/entities/delivery-deliverable-review.entity';
+import {
+  DeliveryPortalDriveReviewEntity,
+  type PortalDriveReviewDecision,
+} from 'src/modules/delivery/deliverables/entities/delivery-portal-drive-review.entity';
 import { DeliveryVideoHookVariationEntity } from 'src/modules/delivery/deliverables/entities/delivery-video-hook-variation.entity';
 import { DeliveryReleaseEntity } from 'src/modules/delivery/development/entities/delivery-release.entity';
 import { DeliveryReleaseVersionEntity } from 'src/modules/delivery/development/entities/delivery-release-version.entity';
@@ -44,8 +52,38 @@ import { DeliverySeoReportEntity } from 'src/modules/delivery/seo-results/entiti
 import { DeliverySeoVersionEntity } from 'src/modules/delivery/seo-results/entities/delivery-seo-version.entity';
 import { recordOtogrowActivity } from 'src/modules/otogrow-activity/record-otogrow-activity';
 
+const submitDriveReviewSchema = z
+  .object({
+    driveRootFolderId: z.string().trim().min(1).max(200),
+    projectLabel: z.string().trim().max(120).optional(),
+    driveFolderId: z.string().trim().max(200).nullable().optional(),
+    driveFolderName: z.string().trim().max(200).optional(),
+    driveFileId: z.string().trim().min(1).max(200),
+    driveFileName: z.string().trim().min(1).max(300),
+    driveWebUrl: z.string().trim().max(1000).nullable().optional(),
+    decision: z.enum(['APPROVED', 'CHANGES_REQUESTED', 'COMMENT']),
+    comment: z.string().trim().max(3000).optional(),
+    timestampSec: z.number().min(0).max(86400).nullable().optional(),
+    isWinner: z.boolean().optional(),
+    authorName: z.string().trim().max(120).optional(),
+  })
+  .strict();
+
+const markDriveSeenSchema = z
+  .object({
+    driveRootFolderId: z.string().trim().min(1).max(200),
+    projectLabel: z.string().trim().max(120).optional(),
+    driveFolderId: z.string().trim().max(200).nullable().optional(),
+    driveFolderName: z.string().trim().max(200).optional(),
+    driveFileId: z.string().trim().min(1).max(200),
+    driveFileName: z.string().trim().min(1).max(300),
+    driveWebUrl: z.string().trim().max(1000).nullable().optional(),
+  })
+  .strict();
+
 export type ClientDashboardTabKey =
   | 'overview'
+  | 'drive_library'
   | 'ai_videos'
   | 'social'
   | 'static_ads'
@@ -210,11 +248,114 @@ const toServiceLabel = (key: string): string => {
 const matchesAnyPattern = (values: string[], patterns: RegExp[]): boolean =>
   values.some((value) => patterns.some((rx) => rx.test(value)));
 
+type SummarizedDriveFileState = {
+  driveFileId: string;
+  driveRootFolderId: string;
+  driveFolderId: string | null;
+  status: 'NEW' | 'SEEN' | 'APPROVED' | 'CHANGES_REQUESTED';
+  isWinner: boolean;
+  seenByClientAt: string | null;
+  unresolvedChangesCount: number;
+  latestUpdatedAt: string | null;
+  reviews: Array<{
+    id: string;
+    decision: PortalDriveReviewDecision;
+    comment: string;
+    timestampSec: number | null;
+    isWinner: boolean;
+    authorName: string;
+    authorType: string;
+    resolvedAt: string | null;
+    createdAt: string;
+  }>;
+};
+
+const summarizeDriveFileReviews = (
+  rows: DeliveryPortalDriveReviewEntity[],
+): Map<string, SummarizedDriveFileState> => {
+  const byFile = new Map<string, DeliveryPortalDriveReviewEntity[]>();
+  for (const row of rows) {
+    const list = byFile.get(row.driveFileId) ?? [];
+    list.push(row);
+    byFile.set(row.driveFileId, list);
+  }
+
+  const result = new Map<string, SummarizedDriveFileState>();
+  for (const [driveFileId, fileRows] of byFile.entries()) {
+    const sortedAsc = [...fileRows].sort(
+      (a, b) => a.createdAt.getTime() - b.createdAt.getTime(),
+    );
+    let status: 'NEW' | 'SEEN' | 'APPROVED' | 'CHANGES_REQUESTED' = 'NEW';
+    let isWinner = false;
+    let seenAt: Date | null = null;
+    let unresolvedChangesCount = 0;
+
+    for (const r of sortedAsc) {
+      if (r.seenByClientAt && (!seenAt || r.seenByClientAt > seenAt)) {
+        seenAt = r.seenByClientAt;
+      }
+      if (r.decision === 'APPROVED') {
+        status = 'APPROVED';
+      } else if (r.decision === 'CHANGES_REQUESTED') {
+        status = 'CHANGES_REQUESTED';
+        if (!r.resolvedAt) {
+          unresolvedChangesCount += 1;
+        }
+      } else if (status === 'NEW' && (r.seenByClientAt || r.decision === 'COMMENT')) {
+        status = 'SEEN';
+      }
+      if (r.isWinner) {
+        isWinner = true;
+      } else if (r.decision !== 'PENDING') {
+        // Explicit update on a substantive review respects false too only if previously set via toggle
+      }
+    }
+    // Let the most recent substantive review (or latest row) govern isWinner toggle if explicitly toggled
+    const latestRow = sortedAsc[sortedAsc.length - 1];
+    if (latestRow) {
+      isWinner = Boolean(latestRow.isWinner);
+    }
+
+    const visibleReviews = sortedAsc
+      .filter(
+        (r) =>
+          r.decision !== 'PENDING' ||
+          Boolean(r.comment?.trim()) ||
+          Boolean(r.isWinner),
+      )
+      .map((r) => ({
+        id: r.id,
+        decision: r.decision,
+        comment: r.comment,
+        timestampSec: r.timestampSec === null ? null : Number(r.timestampSec),
+        isWinner: Boolean(r.isWinner),
+        authorName: r.authorName,
+        authorType: r.authorType,
+        resolvedAt: r.resolvedAt ? r.resolvedAt.toISOString() : null,
+        createdAt: r.createdAt.toISOString(),
+      }));
+
+    result.set(driveFileId, {
+      driveFileId,
+      driveRootFolderId: latestRow.driveRootFolderId,
+      driveFolderId: latestRow.driveFolderId,
+      status,
+      isWinner,
+      seenByClientAt: seenAt ? seenAt.toISOString() : null,
+      unresolvedChangesCount,
+      latestUpdatedAt: latestRow ? latestRow.updatedAt.toISOString() : null,
+      reviews: visibleReviews,
+    });
+  }
+  return result;
+};
+
 @Injectable()
 export class DeliveryClientPortalV2Service {
   constructor(
     @InjectDataSource() private readonly dataSource: DataSource,
     private readonly portalAccess: DeliveryClientPortalAccessService,
+    private readonly driveService: DeliveryDriveService,
     private readonly twentyConfigService: TwentyConfigService,
   ) {}
 
@@ -1262,6 +1403,74 @@ export class DeliveryClientPortalV2Service {
       return detected;
     };
 
+    const [driveRoots, allDriveReviews] = await Promise.all([
+      this.driveService.getClientDriveRoots(workspaceId, companyId),
+      this.dataSource.getRepository(DeliveryPortalDriveReviewEntity).find({
+        where: { workspaceId, companyId },
+        order: { createdAt: 'DESC' },
+        take: 1000,
+      }),
+    ]);
+
+    const driveReviewMap = summarizeDriveFileReviews(allDriveReviews);
+    const driveReviewedFiles = Array.from(driveReviewMap.values());
+    const driveProjects = driveRoots.rootFolders.map((r) => {
+      const scoped = driveReviewedFiles.filter(
+        (item) => item.driveRootFolderId === r.id,
+      );
+      return {
+        id: r.id,
+        rootFolderId: r.id,
+        label: r.label?.trim() || r.name,
+        folderName: r.name,
+        webViewLink: showDriveLinks ? r.webViewLink : null,
+        isPrimary: r.isDefault,
+        approvedCount: scoped.filter((x) => x.status === 'APPROVED').length,
+        changesRequestedCount: scoped.filter(
+          (x) => x.status === 'CHANGES_REQUESTED' && x.unresolvedChangesCount > 0,
+        ).length,
+        winnerCount: scoped.filter((x) => x.isWinner).length,
+      };
+    });
+
+    const driveApprovedCount = driveReviewedFiles.filter(
+      (x) => x.status === 'APPROVED',
+    ).length;
+    const driveChangesRequestedCount = driveReviewedFiles.filter(
+      (x) => x.status === 'CHANGES_REQUESTED' && x.unresolvedChangesCount > 0,
+    ).length;
+    const driveWinnerCount = driveReviewedFiles.filter((x) => x.isWinner).length;
+
+    const recentDriveReviews = allDriveReviews
+      .filter(
+        (r) =>
+          r.decision !== 'PENDING' ||
+          Boolean(r.comment?.trim()) ||
+          Boolean(r.isWinner),
+      )
+      .slice(0, 12)
+      .map((r) => ({
+        id: r.id,
+        driveRootFolderId: r.driveRootFolderId,
+        projectLabel: r.projectLabel,
+        driveFolderId: r.driveFolderId,
+        driveFolderName: r.driveFolderName,
+        driveFileId: r.driveFileId,
+        driveFileName: r.driveFileName,
+        decision: r.decision,
+        isWinner: Boolean(r.isWinner),
+        authorName: r.authorName,
+        authorType: r.authorType,
+        comment: r.comment,
+        timestampSec: r.timestampSec === null ? null : Number(r.timestampSec),
+        resolvedAt: r.resolvedAt ? r.resolvedAt.toISOString() : null,
+        createdAt: r.createdAt.toISOString(),
+      }));
+
+    const hasDriveLibraryTab = resolveTabEnabled(
+      'drive_library',
+      driveRoots.connected && driveProjects.length > 0,
+    );
     const hasAiVideosTab = resolveTabEnabled(
       'ai_videos',
       allVideoCount > 0 ||
@@ -1312,9 +1521,16 @@ export class DeliveryClientPortalV2Service {
       {
         key: 'overview',
         label: 'Overview',
-        badgeCount: pendingApprovalCount,
+        badgeCount: pendingApprovalCount + driveChangesRequestedCount,
       },
     ];
+    if (hasDriveLibraryTab) {
+      tabs.push({
+        key: 'drive_library',
+        label: driveProjects.length > 1 ? 'Projects & Video Library' : 'Video Library',
+        badgeCount: driveChangesRequestedCount,
+      });
+    }
     if (hasAiVideosTab) {
       tabs.push({
         key: 'ai_videos',
@@ -1374,6 +1590,18 @@ export class DeliveryClientPortalV2Service {
 
     // Build tailored top KPIs matching active tabs only
     const kpis: ClientDashboardKpi[] = [];
+    if (hasDriveLibraryTab) {
+      kpis.push({
+        key: 'drive_library',
+        label: driveProjects.length > 1 ? 'Active Projects' : 'Drive Approvals',
+        value:
+          driveProjects.length > 1
+            ? String(driveProjects.length)
+            : `${driveApprovedCount}`,
+        sublabel: `${driveApprovedCount} approved • ${driveChangesRequestedCount} change request(s)${driveWinnerCount > 0 ? ` • ${driveWinnerCount} winner(s)` : ''}`,
+        tab: 'drive_library',
+      });
+    }
     if (hasAiVideosTab) {
       const variationCount = visibleVideoDeliverables.reduce(
         (acc, item) => acc + item.variations.length,
@@ -1529,6 +1757,15 @@ export class DeliveryClientPortalV2Service {
       tabs,
       kpis: kpis.slice(0, 6),
       pendingApprovalCount,
+      driveConnected: driveRoots.connected,
+      projects: driveProjects,
+      driveSummary: {
+        approvedCount: driveApprovedCount,
+        changesRequestedCount: driveChangesRequestedCount,
+        winnerCount: driveWinnerCount,
+        totalReviewedFiles: driveReviewedFiles.length,
+        recentReviews: recentDriveReviews,
+      },
       aiVideos: visibleVideoDeliverables,
       staticDeliverables: visibleStaticDeliverables,
       social: hasSocialTab ? socialSection : emptySocialSection,
@@ -1752,5 +1989,478 @@ export class DeliveryClientPortalV2Service {
       throw new NotFoundException('Variation media not found.');
     }
     return variation;
+  }
+
+  async browseDriveLibrary(
+    access: DeliveryClientPortalAccessEntity,
+    _session: ClientPortalV2SessionPayload,
+    rootFolderId?: string,
+    folderId?: string,
+  ) {
+    const browse = await this.driveService.browseClientDriveFolderForPortal(
+      access.workspaceId,
+      access.companyId,
+      rootFolderId ?? null,
+      folderId ?? null,
+    );
+    const showDriveLinks = Boolean(access.showDriveLinks);
+
+    const allReviews = await this.dataSource
+      .getRepository(DeliveryPortalDriveReviewEntity)
+      .find({
+        where: {
+          workspaceId: access.workspaceId,
+          companyId: access.companyId,
+        },
+        order: { createdAt: 'DESC' },
+        take: 1500,
+      });
+
+    const reviewByFile = summarizeDriveFileReviews(allReviews);
+    const allReviewedList = Array.from(reviewByFile.values());
+
+    const projects = browse.projects.map((p) => {
+      const scoped = allReviewedList.filter(
+        (item) => item.driveRootFolderId === p.rootFolderId,
+      );
+      return {
+        ...p,
+        webViewLink: showDriveLinks ? p.webViewLink : null,
+        approvedCount: scoped.filter((x) => x.status === 'APPROVED').length,
+        changesRequestedCount: scoped.filter(
+          (x) =>
+            x.status === 'CHANGES_REQUESTED' && x.unresolvedChangesCount > 0,
+        ).length,
+        winnerCount: scoped.filter((x) => x.isWinner).length,
+      };
+    });
+
+    const activeProject = browse.activeProject
+      ? (projects.find(
+          (p) => p.rootFolderId === browse.activeProject?.rootFolderId,
+        ) ?? null)
+      : null;
+
+    const folderStats = new Map<
+      string,
+      { approvedCount: number; changesRequestedCount: number; winnerCount: number }
+    >();
+    for (const item of allReviewedList) {
+      if (!item.driveFolderId) continue;
+      const current = folderStats.get(item.driveFolderId) ?? {
+        approvedCount: 0,
+        changesRequestedCount: 0,
+        winnerCount: 0,
+      };
+      if (item.status === 'APPROVED') current.approvedCount += 1;
+      if (item.status === 'CHANGES_REQUESTED' && item.unresolvedChangesCount > 0) {
+        current.changesRequestedCount += 1;
+      }
+      if (item.isWinner) current.winnerCount += 1;
+      folderStats.set(item.driveFolderId, current);
+    }
+
+    const fourteenDaysAgoMs = Date.now() - 14 * 24 * 60 * 60 * 1000;
+
+    const files = browse.files.map((file) => {
+      const state = reviewByFile.get(file.id);
+      const status = state?.status ?? 'NEW';
+      const isNew = status === 'NEW';
+      const modifiedMs = file.modifiedTime ? Date.parse(file.modifiedTime) : NaN;
+      const isRecentlyAdded =
+        Number.isFinite(modifiedMs) && modifiedMs >= fourteenDaysAgoMs;
+
+      return {
+        id: file.id,
+        name: file.name,
+        mimeType: file.mimeType,
+        sizeBytes: file.sizeBytes,
+        thumbnailLink: file.thumbnailLink,
+        modifiedTime: file.modifiedTime,
+        sequenceNumber: file.sequenceNumber,
+        isVideo: file.isVideo,
+        isImage: file.isImage,
+        streamUrl: `/portal/client/drive/stream/${encodeURIComponent(file.id)}`,
+        downloadUrl: `/portal/client/drive/stream/${encodeURIComponent(file.id)}?download=1`,
+        driveWebUrl: showDriveLinks ? file.webViewLink : null,
+        status,
+        isNew,
+        isRecentlyAdded,
+        isWinner: state?.isWinner ?? false,
+        seenByClientAt: state?.seenByClientAt ?? null,
+        unresolvedChangesCount: state?.unresolvedChangesCount ?? 0,
+        reviews: state?.reviews ?? [],
+      };
+    });
+
+    const subfolders = browse.subfolders.map((folder) => {
+      const stats = folderStats.get(folder.id);
+      return {
+        ...folder,
+        webViewLink: showDriveLinks ? folder.webViewLink : null,
+        approvedCount: stats?.approvedCount ?? 0,
+        changesRequestedCount: stats?.changesRequestedCount ?? 0,
+        winnerCount: stats?.winnerCount ?? 0,
+      };
+    });
+
+    const topLevelFolders = browse.topLevelFolders.map((folder) => {
+      const stats = folderStats.get(folder.id);
+      return {
+        ...folder,
+        webViewLink: showDriveLinks ? folder.webViewLink : null,
+        approvedCount: stats?.approvedCount ?? 0,
+        changesRequestedCount: stats?.changesRequestedCount ?? 0,
+        winnerCount: stats?.winnerCount ?? 0,
+      };
+    });
+
+    return {
+      connected: browse.connected,
+      projects,
+      activeProject,
+      currentFolderId: browse.currentFolderId,
+      currentFolderName: browse.currentFolderName,
+      breadcrumbs: browse.breadcrumbs,
+      topLevelFolders,
+      subfolders,
+      files,
+      summary: {
+        totalFiles: files.length,
+        videoCount: files.filter((f) => f.isVideo).length,
+        newCount: files.filter((f) => f.isNew).length,
+        approvedCount: files.filter((f) => f.status === 'APPROVED').length,
+        changesRequestedCount: files.filter(
+          (f) => f.status === 'CHANGES_REQUESTED',
+        ).length,
+        winnerCount: files.filter((f) => f.isWinner).length,
+      },
+    };
+  }
+
+  async submitDriveReview(
+    access: DeliveryClientPortalAccessEntity,
+    session: ClientPortalV2SessionPayload,
+    rawBody: unknown,
+  ) {
+    const parsed = submitDriveReviewSchema.safeParse(rawBody);
+    if (!parsed.success) {
+      throw new BadRequestException(
+        parsed.error.issues[0]?.message ?? 'Invalid Drive video review.',
+      );
+    }
+    const input = parsed.data;
+    const verified = await this.driveService.verifyDriveFileBelongsToClient(
+      access.workspaceId,
+      access.companyId,
+      input.driveFileId,
+    );
+    const authorName =
+      input.authorName?.trim() || session.name?.trim() || 'Client';
+
+    return this.dataSource.transaction(async (manager) => {
+      const repo = manager.getRepository(DeliveryPortalDriveReviewEntity);
+      const existingRows = await repo.find({
+        where: {
+          workspaceId: access.workspaceId,
+          companyId: access.companyId,
+          driveFileId: verified.fileId,
+        },
+        order: { createdAt: 'DESC' },
+      });
+
+      const previousWinner = existingRows[0]?.isWinner ?? false;
+      const nextIsWinner =
+        input.isWinner !== undefined ? input.isWinner : previousWinner;
+
+      const now = new Date();
+      const saved = await repo.save(
+        repo.create({
+          workspaceId: access.workspaceId,
+          companyId: access.companyId,
+          driveRootFolderId: verified.rootFolderId,
+          projectLabel: input.projectLabel?.trim() || '',
+          driveFolderId: input.driveFolderId ?? null,
+          driveFolderName: input.driveFolderName?.trim() || '',
+          driveFileId: verified.fileId,
+          driveFileName: input.driveFileName.trim() || verified.name,
+          driveWebUrl: input.driveWebUrl ?? verified.webViewLink,
+          decision: input.decision,
+          isWinner: nextIsWinner,
+          authorName,
+          authorType: 'CLIENT',
+          comment: input.comment?.trim() || '',
+          timestampSec:
+            input.timestampSec === undefined || input.timestampSec === null
+              ? null
+              : Number(input.timestampSec.toFixed(2)),
+          seenByClientAt: now,
+          resolvedAt: null,
+          resolvedById: null,
+        }),
+      );
+
+      if (input.decision === 'APPROVED') {
+        const unresolvedChanges = existingRows.filter(
+          (row) => row.decision === 'CHANGES_REQUESTED' && !row.resolvedAt,
+        );
+        for (const row of unresolvedChanges) {
+          row.resolvedAt = now;
+          await repo.save(row);
+        }
+      }
+
+      await recordOtogrowActivity(manager, {
+        workspaceId: access.workspaceId,
+        actorId: null,
+        actorType: 'CLIENT',
+        category: 'CLIENT',
+        action: `CLIENT_DRIVE_VIDEO_${input.decision}`,
+        outcome: 'RECORDED',
+        summary: `${authorName} marked "${saved.driveFileName}"${saved.projectLabel ? ` (${saved.projectLabel})` : ''} as ${input.decision}${saved.comment ? `: "${saved.comment.slice(0, 120)}"` : ''}.`,
+        sourceType: 'deliverable',
+        sourceId: saved.id,
+        changes: [
+          {
+            field: 'driveReview',
+            before: null,
+            after: `${input.decision}${nextIsWinner ? ' (Winner)' : ''}`,
+          },
+        ],
+      });
+
+      const refreshedRows = await repo.find({
+        where: {
+          workspaceId: access.workspaceId,
+          companyId: access.companyId,
+          driveFileId: verified.fileId,
+        },
+        order: { createdAt: 'ASC' },
+      });
+      const summarized = summarizeDriveFileReviews(refreshedRows).get(
+        verified.fileId,
+      );
+
+      return {
+        review: {
+          id: saved.id,
+          decision: saved.decision,
+          comment: saved.comment,
+          timestampSec:
+            saved.timestampSec === null ? null : Number(saved.timestampSec),
+          isWinner: Boolean(saved.isWinner),
+          authorName: saved.authorName,
+          authorType: saved.authorType,
+          resolvedAt: saved.resolvedAt ? saved.resolvedAt.toISOString() : null,
+          createdAt: saved.createdAt.toISOString(),
+        },
+        fileState: summarized ?? {
+          driveFileId: verified.fileId,
+          driveRootFolderId: verified.rootFolderId,
+          driveFolderId: saved.driveFolderId,
+          status: input.decision === 'APPROVED' ? 'APPROVED' : input.decision === 'CHANGES_REQUESTED' ? 'CHANGES_REQUESTED' : 'SEEN',
+          isWinner: nextIsWinner,
+          seenByClientAt: now.toISOString(),
+          unresolvedChangesCount: input.decision === 'CHANGES_REQUESTED' ? 1 : 0,
+          latestUpdatedAt: now.toISOString(),
+          reviews: [],
+        },
+      };
+    });
+  }
+
+  async markDriveFileSeen(
+    access: DeliveryClientPortalAccessEntity,
+    session: ClientPortalV2SessionPayload,
+    rawBody: unknown,
+  ) {
+    const parsed = markDriveSeenSchema.safeParse(rawBody);
+    if (!parsed.success) {
+      throw new BadRequestException(
+        parsed.error.issues[0]?.message ?? 'Invalid seen payload.',
+      );
+    }
+    const input = parsed.data;
+    const verified = await this.driveService.verifyDriveFileBelongsToClient(
+      access.workspaceId,
+      access.companyId,
+      input.driveFileId,
+    );
+
+    const repo = this.dataSource.getRepository(DeliveryPortalDriveReviewEntity);
+    const existing = await repo.findOne({
+      where: {
+        workspaceId: access.workspaceId,
+        companyId: access.companyId,
+        driveFileId: verified.fileId,
+      },
+      order: { createdAt: 'DESC' },
+    });
+
+    const now = new Date();
+    if (!existing) {
+      await repo.save(
+        repo.create({
+          workspaceId: access.workspaceId,
+          companyId: access.companyId,
+          driveRootFolderId: verified.rootFolderId,
+          projectLabel: input.projectLabel?.trim() || '',
+          driveFolderId: input.driveFolderId ?? null,
+          driveFolderName: input.driveFolderName?.trim() || '',
+          driveFileId: verified.fileId,
+          driveFileName: input.driveFileName.trim() || verified.name,
+          driveWebUrl: input.driveWebUrl ?? verified.webViewLink,
+          decision: 'PENDING',
+          isWinner: false,
+          authorName: session.name?.trim() || 'Client',
+          authorType: 'CLIENT',
+          comment: '',
+          timestampSec: null,
+          seenByClientAt: now,
+          resolvedAt: null,
+          resolvedById: null,
+        }),
+      );
+    } else if (!existing.seenByClientAt) {
+      existing.seenByClientAt = now;
+      await repo.save(existing);
+    }
+
+    return {
+      ok: true,
+      driveFileId: verified.fileId,
+      seenByClientAt: (existing?.seenByClientAt ?? now).toISOString(),
+    };
+  }
+
+  async authorizeClientDriveStream(
+    access: DeliveryClientPortalAccessEntity,
+    driveFileId: string,
+  ) {
+    return this.driveService.verifyDriveFileBelongsToClient(
+      access.workspaceId,
+      access.companyId,
+      driveFileId,
+    );
+  }
+
+  async listDriveReviewsForCompany(
+    auth: WorkspaceAuthContext,
+    companyId: string,
+  ) {
+    if (auth.type !== 'user') {
+      throw new ForbiddenException('Sign in to view client Drive reviews.');
+    }
+    if (!isUuidString(companyId)) {
+      throw new BadRequestException('Invalid company ID.');
+    }
+    const workspaceId = auth.workspace.id;
+    const rows = await this.dataSource
+      .getRepository(DeliveryPortalDriveReviewEntity)
+      .find({
+        where: { workspaceId, companyId },
+        order: { createdAt: 'DESC' },
+        take: 500,
+      });
+
+    const fileMap = summarizeDriveFileReviews(rows);
+    const fileStates = Array.from(fileMap.values());
+    const substantiveReviews = rows
+      .filter(
+        (r) =>
+          r.decision !== 'PENDING' ||
+          Boolean(r.comment?.trim()) ||
+          Boolean(r.isWinner),
+      )
+      .map((r) => ({
+        id: r.id,
+        companyId: r.companyId,
+        driveRootFolderId: r.driveRootFolderId,
+        projectLabel: r.projectLabel || 'Main Project',
+        driveFolderId: r.driveFolderId,
+        driveFolderName: r.driveFolderName,
+        driveFileId: r.driveFileId,
+        driveFileName: r.driveFileName,
+        driveWebUrl: r.driveWebUrl,
+        decision: r.decision,
+        isWinner: Boolean(r.isWinner),
+        authorName: r.authorName,
+        authorType: r.authorType,
+        comment: r.comment,
+        timestampSec: r.timestampSec === null ? null : Number(r.timestampSec),
+        resolvedAt: r.resolvedAt ? r.resolvedAt.toISOString() : null,
+        resolvedById: r.resolvedById,
+        createdAt: r.createdAt.toISOString(),
+      }));
+
+    return {
+      summary: {
+        totalReviewedFiles: fileStates.length,
+        approvedCount: fileStates.filter((f) => f.status === 'APPROVED').length,
+        changesRequestedCount: fileStates.filter(
+          (f) => f.status === 'CHANGES_REQUESTED',
+        ).length,
+        unresolvedChangesCount: substantiveReviews.filter(
+          (r) => r.decision === 'CHANGES_REQUESTED' && !r.resolvedAt,
+        ).length,
+        winnerCount: fileStates.filter((f) => f.isWinner).length,
+      },
+      reviews: substantiveReviews,
+    };
+  }
+
+  async resolveDriveReview(
+    auth: WorkspaceAuthContext,
+    reviewId: string,
+    resolved: boolean,
+  ) {
+    if (auth.type !== 'user') {
+      throw new ForbiddenException('Sign in to update client Drive reviews.');
+    }
+    if (!isUuidString(reviewId)) {
+      throw new BadRequestException('Invalid review ID.');
+    }
+    const workspaceId = auth.workspace.id;
+    const memberId = auth.workspaceMemberId;
+
+    return this.dataSource.transaction(async (manager) => {
+      const repo = manager.getRepository(DeliveryPortalDriveReviewEntity);
+      const review = await repo.findOne({
+        where: { id: reviewId, workspaceId },
+      });
+      if (!review) {
+        throw new NotFoundException('Client Drive review not found.');
+      }
+
+      review.resolvedAt = resolved ? new Date() : null;
+      review.resolvedById = resolved ? memberId : null;
+      await repo.save(review);
+
+      await recordOtogrowActivity(manager, {
+        workspaceId,
+        actorId: memberId,
+        category: 'DELIVERY',
+        action: resolved
+          ? 'CLIENT_DRIVE_REVIEW_RESOLVED'
+          : 'CLIENT_DRIVE_REVIEW_REOPENED',
+        outcome: 'RECORDED',
+        summary: `${resolved ? 'Resolved' : 'Reopened'} client feedback on "${review.driveFileName}".`,
+        sourceType: 'deliverable',
+        sourceId: review.id,
+        changes: [
+          {
+            field: 'resolvedAt',
+            before: null,
+            after: review.resolvedAt ? review.resolvedAt.toISOString() : null,
+          },
+        ],
+      });
+
+      return {
+        id: review.id,
+        resolvedAt: review.resolvedAt ? review.resolvedAt.toISOString() : null,
+        resolvedById: review.resolvedById,
+      };
+    });
   }
 }

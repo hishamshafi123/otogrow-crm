@@ -2,12 +2,17 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { styled } from '@linaria/react';
 import { Link, useParams } from 'react-router-dom';
 import { themeCssVariables } from 'twenty-ui/theme-constants';
+import {
+  ClientPortalDriveLibraryTab,
+  type PortalDriveProjectSummary,
+} from '@/delivery/deliverables/ClientPortalDriveLibraryTab';
 import { REACT_APP_SERVER_BASE_URL } from '~/config';
 
 let latestDashboardReqId = 0;
 
 type ClientDashboardTabKey =
   | 'overview'
+  | 'drive_library'
   | 'ai_videos'
   | 'social'
   | 'static_ads'
@@ -111,6 +116,31 @@ type PortalDashboardData = {
     tab: ClientDashboardTabKey;
   }>;
   pendingApprovalCount: number;
+  driveConnected?: boolean;
+  projects?: PortalDriveProjectSummary[];
+  driveSummary?: {
+    approvedCount: number;
+    changesRequestedCount: number;
+    winnerCount: number;
+    totalReviewedFiles: number;
+    recentReviews: Array<{
+      id: string;
+      driveRootFolderId: string;
+      projectLabel: string;
+      driveFolderId: string | null;
+      driveFolderName: string;
+      driveFileId: string;
+      driveFileName: string;
+      decision: string;
+      isWinner: boolean;
+      authorName: string;
+      authorType: string;
+      comment: string;
+      timestampSec: number | null;
+      resolvedAt: string | null;
+      createdAt: string;
+    }>;
+  };
   aiVideos: PortalDeliverable[];
   staticDeliverables: PortalDeliverable[];
   social: {
@@ -700,6 +730,10 @@ export const ClientDashboardPortalPage = () => {
   const [submittingAuth, setSubmittingAuth] = useState(false);
 
   const [activeTab, setActiveTab] = useState<ClientDashboardTabKey>('overview');
+  const [selectedProjectRootId, setSelectedProjectRootId] = useState<
+    string | null
+  >(null);
+  const [hasInitializedTab, setHasInitializedTab] = useState(false);
   const [selectedDeliverableId, setSelectedDeliverableId] = useState<
     string | null
   >(null);
@@ -763,6 +797,13 @@ export const ClientDashboardPortalPage = () => {
           return false;
         }
         setDashboard(data);
+        if (data.projects && data.projects.length > 0) {
+          setSelectedProjectRootId((prev) =>
+            prev && data.projects?.some((p) => p.rootFolderId === prev)
+              ? prev
+              : data.projects![0].rootFolderId,
+          );
+        }
         if (data.client.stakeholderName) {
           setReviewAuthor((prev) => prev || data.client.stakeholderName || '');
         }
@@ -833,6 +874,21 @@ export const ClientDashboardPortalPage = () => {
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [selectedDeliverableId]);
+
+  // Auto-open Projects & Video Library when client has linked Drive projects on initial load
+  useEffect(() => {
+    if (!dashboard || hasInitializedTab) return;
+    const hasDriveTab = dashboard.tabs.some((tab) => tab.key === 'drive_library');
+    if (
+      hasDriveTab &&
+      ((dashboard.projects?.length ?? 0) > 1 ||
+        (dashboard.aiVideos.length === 0 &&
+          dashboard.staticDeliverables.length === 0))
+    ) {
+      setActiveTab('drive_library');
+    }
+    setHasInitializedTab(true);
+  }, [dashboard, hasInitializedTab]);
 
   // Keep activeTab valid when tabs change
   useEffect(() => {
@@ -1309,6 +1365,45 @@ export const ClientDashboardPortalPage = () => {
           </StyledRow>
 
           <StyledRow>
+            {dashboard.projects && dashboard.projects.length > 1 && (
+              <StyledRow
+                style={{
+                  gap: 4,
+                  padding: 3,
+                  borderRadius: 10,
+                  border: `1px solid ${themeCssVariables.border.color.medium}`,
+                  background: themeCssVariables.background.secondary,
+                }}
+              >
+                {dashboard.projects.map((project) => {
+                  const isSelected =
+                    (selectedProjectRootId ||
+                      dashboard.projects?.[0]?.rootFolderId) ===
+                    project.rootFolderId;
+                  return (
+                    <StyledButton
+                      key={project.rootFolderId}
+                      type="button"
+                      primary={isSelected}
+                      style={{
+                        padding: '6px 12px',
+                        fontSize: 12,
+                        ...(isSelected
+                          ? { background: accentColor, borderColor: accentColor }
+                          : { borderColor: 'transparent', background: 'transparent' }),
+                      }}
+                      onClick={() => {
+                        setSelectedProjectRootId(project.rootFolderId);
+                        setActiveTab('drive_library');
+                      }}
+                    >
+                      {project.label}
+                    </StyledButton>
+                  );
+                })}
+              </StyledRow>
+            )}
+
             <StyledSelect
               aria-label="Select month"
               value={dashboard.activeMonthKey}
@@ -1332,7 +1427,13 @@ export const ClientDashboardPortalPage = () => {
               </StyledLinkButton>
             )}
 
-            <StyledButton type="button" onClick={() => void handleSignOut()}>
+            <StyledButton
+              type="button"
+              onClick={() => {
+                setHasInitializedTab(false);
+                void handleSignOut();
+              }}
+            >
               Sign Out
             </StyledButton>
           </StyledRow>
@@ -1383,6 +1484,147 @@ export const ClientDashboardPortalPage = () => {
         {/* OVERVIEW TAB */}
         {activeTab === 'overview' && (
           <StyledStack>
+            {dashboard.driveConnected &&
+              dashboard.projects &&
+              dashboard.projects.length > 0 && (
+                <StyledCard>
+                  <StyledRow style={{ justifyContent: 'space-between' }}>
+                    <div>
+                      <strong style={{ fontSize: 16 }}>
+                        {dashboard.projects.length > 1
+                          ? 'Your Projects & Video Folders'
+                          : 'Google Drive Video Library'}
+                      </strong>
+                      <div style={{ fontSize: 13, opacity: 0.74, marginTop: 3 }}>
+                        Browse monthly folders, spot newly added videos, approve
+                        creatives, or leave timestamped change requests.
+                      </div>
+                    </div>
+                    <StyledButton
+                      type="button"
+                      primary
+                      style={{
+                        background: accentColor,
+                        borderColor: accentColor,
+                      }}
+                      onClick={() => setActiveTab('drive_library')}
+                    >
+                      Open Video Library →
+                    </StyledButton>
+                  </StyledRow>
+
+                  <div
+                    style={{
+                      display: 'grid',
+                      gridTemplateColumns:
+                        'repeat(auto-fit, minmax(230px, 1fr))',
+                      gap: 12,
+                    }}
+                  >
+                    {dashboard.projects.map((project) => (
+                      <div
+                        key={project.rootFolderId}
+                        style={{
+                          padding: 14,
+                          borderRadius: 12,
+                          border: `1px solid ${themeCssVariables.border.color.medium}`,
+                          background: themeCssVariables.background.secondary,
+                          display: 'flex',
+                          flexDirection: 'column',
+                          gap: 10,
+                        }}
+                      >
+                        <StyledRow style={{ justifyContent: 'space-between' }}>
+                          <strong style={{ fontSize: 15 }}>
+                            {project.label}
+                          </strong>
+                          {project.winnerCount > 0 && (
+                            <StyledBadge>★ {project.winnerCount}</StyledBadge>
+                          )}
+                        </StyledRow>
+                        <StyledRow style={{ gap: 6 }}>
+                          <StyledBadge tone="success">
+                            ✓ {project.approvedCount} Approved
+                          </StyledBadge>
+                          {project.changesRequestedCount > 0 && (
+                            <StyledBadge tone="warning">
+                              ⚠ {project.changesRequestedCount} Changes
+                            </StyledBadge>
+                          )}
+                        </StyledRow>
+                        <StyledButton
+                          type="button"
+                          onClick={() => {
+                            setSelectedProjectRootId(project.rootFolderId);
+                            setActiveTab('drive_library');
+                          }}
+                        >
+                          Browse {project.label} Folders →
+                        </StyledButton>
+                      </div>
+                    ))}
+                  </div>
+
+                  {dashboard.driveSummary &&
+                    dashboard.driveSummary.recentReviews.length > 0 && (
+                      <StyledStack style={{ gap: 8, marginTop: 4 }}>
+                        <strong style={{ fontSize: 13, opacity: 0.8 }}>
+                          Recent Approvals &amp; Change Notes
+                        </strong>
+                        {dashboard.driveSummary.recentReviews
+                          .slice(0, 5)
+                          .map((rev) => (
+                            <StyledRow
+                              key={rev.id}
+                              style={{
+                                justifyContent: 'space-between',
+                                padding: '8px 12px',
+                                borderRadius: 10,
+                                background:
+                                  themeCssVariables.background.secondary,
+                                fontSize: 12,
+                              }}
+                            >
+                              <StyledRow style={{ gap: 8 }}>
+                                <StyledBadge
+                                  tone={
+                                    rev.decision === 'APPROVED'
+                                      ? 'success'
+                                      : rev.decision === 'CHANGES_REQUESTED'
+                                        ? 'warning'
+                                        : 'neutral'
+                                  }
+                                >
+                                  {rev.decision === 'APPROVED'
+                                    ? 'Approved'
+                                    : rev.decision === 'CHANGES_REQUESTED'
+                                      ? rev.resolvedAt
+                                        ? 'Resolved ✓'
+                                        : 'Changes Requested'
+                                      : 'Note'}
+                                </StyledBadge>
+                                <strong>{rev.driveFileName}</strong>
+                                {rev.projectLabel && (
+                                  <span style={{ opacity: 0.65 }}>
+                                    ({rev.projectLabel})
+                                  </span>
+                                )}
+                                {rev.comment && (
+                                  <span style={{ opacity: 0.85 }}>
+                                    — “{rev.comment.slice(0, 80)}”
+                                  </span>
+                                )}
+                              </StyledRow>
+                              <span style={{ opacity: 0.6 }}>
+                                {rev.authorName}
+                              </span>
+                            </StyledRow>
+                          ))}
+                      </StyledStack>
+                    )}
+                </StyledCard>
+              )}
+
             {dashboard.pendingApprovalCount > 0 && (
               <StyledCard>
                 <StyledRow style={{ justifyContent: 'space-between' }}>
@@ -1462,7 +1704,12 @@ export const ClientDashboardPortalPage = () => {
             )}
 
             {dashboard.aiVideos.length === 0 &&
-              dashboard.staticDeliverables.length === 0 && (
+              dashboard.staticDeliverables.length === 0 &&
+              !(
+                dashboard.driveConnected &&
+                dashboard.projects &&
+                dashboard.projects.length > 0
+              ) && (
                 <StyledCard>
                   <strong>
                     No deliverables published for{' '}
@@ -1475,6 +1722,26 @@ export const ClientDashboardPortalPage = () => {
                 </StyledCard>
               )}
           </StyledStack>
+        )}
+
+        {/* PROJECTS & GOOGLE DRIVE VIDEO LIBRARY TAB */}
+        {activeTab === 'drive_library' && (
+          <ClientPortalDriveLibraryTab
+            accentColor={accentColor}
+            initialProjects={dashboard.projects ?? []}
+            selectedRootFolderId={selectedProjectRootId}
+            onSelectRootFolderId={(rootId) => setSelectedProjectRootId(rootId)}
+            defaultAuthorName={
+              reviewAuthor || dashboard.client.stakeholderName || ''
+            }
+            onReviewMutated={() => {
+              void loadDashboard(dashboard.activeMonthKey, false);
+            }}
+            onUnauthorized={() => {
+              setDashboard(null);
+              setHasInitializedTab(false);
+            }}
+          />
         )}
 
         {/* AI VIDEOS & VARIATIONS TAB */}

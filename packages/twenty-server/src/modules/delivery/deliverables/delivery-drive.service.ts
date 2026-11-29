@@ -303,6 +303,86 @@ export type DriveFolderOption = {
   webViewLink: string | null;
 };
 
+export type DriveFolderEntryOption = {
+  id: string;
+  name: string;
+  kind: 'folder' | 'file';
+  mimeType: string;
+  webViewLink: string | null;
+  thumbnailLink?: string | null;
+  sizeBytes?: number;
+  modifiedTime?: string | null;
+  sequenceNumber: number | null;
+};
+
+const extractDriveSequenceNumber = (name: string): number | null => {
+  const trimmed = name.trim();
+  if (!trimmed) return null;
+  // Strip common file extension first (e.g. "21.mp4" -> "21")
+  const base = trimmed.replace(/\.[a-z0-9]{1,5}$/i, '').trim();
+  // Pure integer ("1", "27", "028") or leading integer followed by separator ("27 - Jacket", "27_v2")
+  const match = /^(\d{1,5})(?:\s*[-_.\s].*)?$/.exec(base);
+  if (!match) return null;
+  const parsed = Number.parseInt(match[1], 10);
+  if (!Number.isFinite(parsed) || parsed <= 0 || parsed > 99999) return null;
+  return parsed;
+};
+
+const sortDriveEntriesNaturally = (
+  items: DriveFolderEntryOption[],
+): DriveFolderEntryOption[] =>
+  [...items].sort((a, b) => {
+    if (a.kind !== b.kind) return a.kind === 'folder' ? -1 : 1;
+    if (a.sequenceNumber !== null && b.sequenceNumber !== null) {
+      if (a.sequenceNumber !== b.sequenceNumber) {
+        return a.sequenceNumber - b.sequenceNumber;
+      }
+    } else if (a.sequenceNumber !== null) {
+      return -1;
+    } else if (b.sequenceNumber !== null) {
+      return 1;
+    }
+    return a.name.localeCompare(b.name, undefined, {
+      numeric: true,
+      sensitivity: 'base',
+    });
+  });
+
+const computeDriveSequenceSummary = (items: DriveFolderEntryOption[]) => {
+  let maxNumber = 0;
+  let folderCount = 0;
+  let videoCount = 0;
+  for (const item of items) {
+    if (item.kind === 'folder') {
+      folderCount += 1;
+    } else if (
+      item.mimeType.startsWith('video/') ||
+      /\.(mp4|mov|webm|m4v|avi)$/i.test(item.name)
+    ) {
+      videoCount += 1;
+    }
+    if (item.sequenceNumber !== null && item.sequenceNumber > maxNumber) {
+      maxNumber = item.sequenceNumber;
+    }
+  }
+  const nextSequenceNumber = maxNumber > 0 ? maxNumber + 1 : items.length + 1;
+  const suggestedSaveStyle: 'NUMBERED_FOLDER' | 'NUMBERED_FILE' =
+    folderCount > 0 && videoCount === 0
+      ? 'NUMBERED_FOLDER'
+      : videoCount > 0 && folderCount === 0
+        ? 'NUMBERED_FILE'
+        : folderCount >= videoCount
+          ? 'NUMBERED_FOLDER'
+          : 'NUMBERED_FILE';
+
+  return {
+    nextSequenceNumber,
+    monthFolderCount: folderCount,
+    monthVideoCount: videoCount,
+    suggestedSaveStyle,
+  };
+};
+
 export type MonthStartDaySource = 'EXPLICIT' | 'BILLING_SCHEDULE' | 'DEFAULT';
 
 export type ClientDriveMappingDTO = {
@@ -1150,11 +1230,71 @@ export class DeliveryDriveService {
       }));
   }
 
+  private async listDirectChildren(
+    drive: drive_v3.Drive,
+    parentId: string,
+    search?: string | null,
+    pageSize = 200,
+  ): Promise<DriveFolderEntryOption[]> {
+    const clauses = [
+      'trashed = false',
+      `'${escapeDriveQueryValue(parentId)}' in parents`,
+    ];
+    if (search?.trim()) {
+      clauses.push(
+        `name contains '${escapeDriveQueryValue(search.trim().slice(0, 80))}'`,
+      );
+    }
+    const res = await drive.files.list({
+      q: clauses.join(' and '),
+      fields:
+        'files(id,name,mimeType,webViewLink,thumbnailLink,size,modifiedTime)',
+      orderBy: 'folder,name_natural',
+      pageSize: Math.min(200, Math.max(10, pageSize)),
+      supportsAllDrives: true,
+      includeItemsFromAllDrives: true,
+    });
+    const raw = (res.data.files ?? [])
+      .filter(
+        (
+          f,
+        ): f is {
+          id: string;
+          name: string;
+          mimeType?: string | null;
+          webViewLink?: string | null;
+          thumbnailLink?: string | null;
+          size?: string | null;
+          modifiedTime?: string | null;
+        } => Boolean(f.id && f.name),
+      )
+      .map<DriveFolderEntryOption>((f) => {
+        const isFolder = f.mimeType === FOLDER_MIME;
+        return {
+          id: f.id,
+          name: f.name,
+          kind: isFolder ? 'folder' : 'file',
+          mimeType: f.mimeType ?? (isFolder ? FOLDER_MIME : 'application/octet-stream'),
+          webViewLink:
+            f.webViewLink ??
+            (isFolder
+              ? `https://drive.google.com/drive/folders/${f.id}`
+              : `https://drive.google.com/file/d/${f.id}/view`),
+          thumbnailLink: f.thumbnailLink ?? null,
+          sizeBytes: f.size ? Number(f.size) || 0 : 0,
+          modifiedTime: f.modifiedTime ?? null,
+          sequenceNumber: extractDriveSequenceNumber(f.name),
+        };
+      });
+    return sortDriveEntriesNaturally(raw);
+  }
+
   async listClientSubfolders(
     auth: WorkspaceAuthContext,
     companyId: string,
     search?: string | null,
     requestedRootFolderId?: string | null,
+    requestedFolderId?: string | null,
   ): Promise<{
     connected: boolean;
     clientMapped: boolean;
@@ -1169,7 +1309,13 @@ export class DeliveryDriveService {
     activeCycleLabel: string;
     expectedMonthFolderName: string;
     matchedMonthFolder: DriveFolderOption | null;
+    selectedFolder: DriveFolderOption | null;
     monthSubfolders: DriveFolderOption[];
+    monthItems: DriveFolderEntryOption[];
+    nextSequenceNumber: number;
+    monthFolderCount: number;
+    monthVideoCount: number;
+    suggestedSaveStyle: 'NUMBERED_FOLDER' | 'NUMBERED_FILE';
     subfolders: DriveFolderOption[];
   }> {
     const { workspaceId, memberId, userWorkspaceId } = this.identity(auth);
@@ -1195,6 +1341,15 @@ export class DeliveryDriveService {
       pattern,
     );
 
+    const emptySequence = {
+      selectedFolder: null as DriveFolderOption | null,
+      monthItems: [] as DriveFolderEntryOption[],
+      nextSequenceNumber: 1,
+      monthFolderCount: 0,
+      monthVideoCount: 0,
+      suggestedSaveStyle: 'NUMBERED_FOLDER' as const,
+    };
+
     if (!connection || connection.revokedAt) {
       return {
         connected: false,
@@ -1212,6 +1367,7 @@ export class DeliveryDriveService {
         matchedMonthFolder: null,
         monthSubfolders: [],
         subfolders: [],
+        ...emptySequence,
       };
     }
 
@@ -1235,6 +1391,7 @@ export class DeliveryDriveService {
         matchedMonthFolder: null,
         monthSubfolders: [],
         subfolders: [],
+        ...emptySequence,
       };
     }
 
@@ -1245,6 +1402,7 @@ export class DeliveryDriveService {
         : null) ?? rootFolders[0];
 
     const searchTrimmed = search?.trim() || '';
+    const requestedFolderTrimmed = requestedFolderId?.trim() || '';
 
     try {
       const { drive } = await this.getAuthorizedDriveClient(workspaceId);
@@ -1260,19 +1418,49 @@ export class DeliveryDriveService {
         monthStartDay,
       });
 
+      const explicitSelectedFolder = requestedFolderTrimmed
+        ? allRootChildren.find((f) => f.id === requestedFolderTrimmed) ?? {
+            id: requestedFolderTrimmed,
+            name: 'Selected Folder',
+            webViewLink: `https://drive.google.com/drive/folders/${requestedFolderTrimmed}`,
+          }
+        : null;
+      const activeContainerFolder =
+        explicitSelectedFolder ?? matchedMonthFolder;
+
+      let allMonthItems: DriveFolderEntryOption[] = [];
+      let monthItems: DriveFolderEntryOption[] = [];
       let monthSubfolders: DriveFolderOption[] = [];
-      if (matchedMonthFolder) {
+
+      if (activeContainerFolder) {
         try {
-          monthSubfolders = await this.listDirectChildFolders(
+          // Always fetch full unfiltered list first so nextSequenceNumber is 100% accurate even while searching!
+          allMonthItems = await this.listDirectChildren(
             drive,
-            matchedMonthFolder.id,
-            searchTrimmed || null,
-            60,
+            activeContainerFolder.id,
+            null,
+            200,
           );
+          monthItems = searchTrimmed
+            ? allMonthItems.filter((item) =>
+                item.name.toLowerCase().includes(searchTrimmed.toLowerCase()),
+              )
+            : allMonthItems;
+          monthSubfolders = monthItems
+            .filter((item) => item.kind === 'folder')
+            .map((item) => ({
+              id: item.id,
+              name: item.name,
+              webViewLink: item.webViewLink,
+            }));
         } catch {
+          allMonthItems = [];
+          monthItems = [];
           monthSubfolders = [];
         }
       }
+
+      const seqSummary = computeDriveSequenceSummary(allMonthItems);
 
       let subfolders = allRootChildren;
       if (searchTrimmed) {
@@ -1306,7 +1494,10 @@ export class DeliveryDriveService {
         activeCycleLabel: cycle.cycleLabel,
         expectedMonthFolderName,
         matchedMonthFolder,
+        selectedFolder: activeContainerFolder,
         monthSubfolders,
+        monthItems,
+        ...seqSummary,
         subfolders,
       };
     } catch {
@@ -1326,6 +1517,7 @@ export class DeliveryDriveService {
         matchedMonthFolder: null,
         monthSubfolders: [],
         subfolders: [],
+        ...emptySequence,
       };
     }
   }
@@ -2108,17 +2300,38 @@ export class DeliveryDriveService {
         (variation) => variation.renderStatus === 'READY',
       );
 
+      const includeOriginal =
+        typeof deliverable.mediaMeta?.includeOriginalInVariationFolder ===
+        'boolean'
+          ? deliverable.mediaMeta.includeOriginalInVariationFolder
+          : connection.includeOriginalInVariationFolder;
+
       const shouldUseVariationFolder =
         readyVariations.length > 0 ||
-        (deliverable.hasVariations &&
-          connection.includeOriginalInVariationFolder);
+        (deliverable.hasVariations && includeOriginal);
+
+      const resolvedSequenceNum =
+        typeof deliverable.mediaMeta?.driveSequenceNumber === 'number' &&
+        Number.isFinite(deliverable.mediaMeta.driveSequenceNumber) &&
+        deliverable.mediaMeta.driveSequenceNumber > 0
+          ? Math.floor(deliverable.mediaMeta.driveSequenceNumber)
+          : deliverable.sequenceNumber;
 
       if (!shouldUseVariationFolder) {
-        // Standalone file: e.g. Month / 1.mp4
-        const fileName = formatDriveDeliverableFilename(
-          deliverable.sequenceNumber,
-          deliverable.mimeType,
-        );
+        // Standalone file: e.g. Month / 21.mp4 or custom base name
+        const customFileBase = deliverable.mediaMeta?.driveFileBaseName?.trim();
+        const ext =
+          (deliverable.mimeType
+            ? formatDriveDeliverableFilename(1, deliverable.mimeType)
+                .split('.')
+                .pop()
+            : 'mp4') || 'mp4';
+        const fileName = customFileBase
+          ? `${sanitizeFolderName(customFileBase.replace(/\.[a-z0-9]{1,5}$/i, ''))}.${ext}`
+          : formatDriveDeliverableFilename(
+              resolvedSequenceNum,
+              deliverable.mimeType,
+            );
 
         if (
           deliverable.driveFileId &&
@@ -2168,9 +2381,13 @@ export class DeliveryDriveService {
         return;
       }
 
-      // Deliverable WITH variations: Month / <sequenceNumber> / v1.mp4, v2.mp4, v3.mp4
+      // Deliverable WITH variations: Month / <folderName or sequenceNumber> / v1.mp4, v2.mp4, v3.mp4 (+ optional original.mp4)
       let itemFolder: DriveFolderOption | null = null;
-      const expectedItemFolderName = String(deliverable.sequenceNumber);
+      const explicitItemFolderName =
+        deliverable.mediaMeta?.driveItemFolderName?.trim();
+      const expectedItemFolderName = explicitItemFolderName
+        ? sanitizeFolderName(explicitItemFolderName)
+        : String(resolvedSequenceNum);
       if (
         deliverable.driveFolderId &&
         deliverable.driveFolderId !== parentFolder.id
@@ -2286,7 +2503,7 @@ export class DeliveryDriveService {
           masterDriveFileId,
         );
         if (masterExists) {
-          if (connection.includeOriginalInVariationFolder) {
+          if (includeOriginal) {
             await this.moveOrRenameDriveFile(
               drive,
               masterDriveFileId,
@@ -2305,10 +2522,7 @@ export class DeliveryDriveService {
         } else {
           masterDriveFileId = null;
         }
-      } else if (
-        connection.includeOriginalInVariationFolder &&
-        deliverable.storageKey
-      ) {
+      } else if (includeOriginal && deliverable.storageKey) {
         const uploadedOrig = await this.uploadLocalFileToDrive(drive, {
           storageKey: deliverable.storageKey,
           parentFolderId: itemFolder.id,
@@ -2548,4 +2762,314 @@ export class DeliveryDriveService {
     const stream = driveResponse.data as unknown as Readable;
     await pipeline(stream, createWriteStream(destPath));
   }
+
+  async getClientDriveRoots(
+    workspaceId: string,
+    companyId: string,
+  ): Promise<{
+    connected: boolean;
+    rootFolders: ClientDriveRootFolderOption[];
+  }> {
+    const [connection, mapping] = await Promise.all([
+      this.dataSource
+        .getRepository(DeliveryDriveConnectionEntity)
+        .findOne({ where: { workspaceId, revokedAt: IsNull() } }),
+      this.dataSource
+        .getRepository(DeliveryClientDriveMappingEntity)
+        .findOne({ where: { workspaceId, companyId } }),
+    ]);
+    return {
+      connected: Boolean(connection),
+      rootFolders: readClientRootFolders(mapping),
+    };
+  }
+
+  private async resolveParentChainToRoot(
+    drive: drive_v3.Drive,
+    targetId: string,
+    allowedRootIds: Set<string>,
+    maxDepth = 7,
+  ): Promise<{
+    matchedRootId: string | null;
+    chain: Array<{ id: string; name: string }>;
+    targetMeta: {
+      id: string;
+      name: string;
+      mimeType: string;
+      sizeBytes: number;
+      webViewLink: string | null;
+      modifiedTime: string | null;
+      trashed: boolean;
+    } | null;
+  }> {
+    const chain: Array<{ id: string; name: string }> = [];
+    let currentId: string | null = targetId;
+    let targetMeta: {
+      id: string;
+      name: string;
+      mimeType: string;
+      sizeBytes: number;
+      webViewLink: string | null;
+      modifiedTime: string | null;
+      trashed: boolean;
+    } | null = null;
+    const visited = new Set<string>();
+
+    for (let depth = 0; depth <= maxDepth && currentId; depth += 1) {
+      if (visited.has(currentId)) break;
+      visited.add(currentId);
+
+      const meta: { data: drive_v3.Schema$File } = await drive.files.get({
+        fileId: currentId,
+        fields: 'id,name,mimeType,size,webViewLink,modifiedTime,parents,trashed',
+        supportsAllDrives: true,
+      });
+      const data: drive_v3.Schema$File = meta.data;
+      if (!data.id || data.trashed) {
+        return { matchedRootId: null, chain: [], targetMeta: null };
+      }
+
+      const itemName = data.name || 'Untitled';
+      if (depth === 0) {
+        targetMeta = {
+          id: data.id,
+          name: itemName,
+          mimeType: data.mimeType || 'application/octet-stream',
+          sizeBytes: data.size ? Number(data.size) || 0 : 0,
+          webViewLink: data.webViewLink ?? null,
+          modifiedTime: data.modifiedTime ?? null,
+          trashed: Boolean(data.trashed),
+        };
+      }
+      chain.unshift({ id: data.id, name: itemName });
+
+      if (allowedRootIds.has(data.id)) {
+        return { matchedRootId: data.id, chain, targetMeta };
+      }
+
+      const parents: string[] = Array.isArray(data.parents) ? data.parents : [];
+      currentId = parents[0] ?? null;
+    }
+
+    return { matchedRootId: null, chain: [], targetMeta };
+  }
+
+  async verifyDriveFileBelongsToClient(
+    workspaceId: string,
+    companyId: string,
+    driveFileId: string,
+  ): Promise<{
+    fileId: string;
+    name: string;
+    mimeType: string;
+    sizeBytes: number;
+    webViewLink: string | null;
+    rootFolderId: string;
+  }> {
+    const trimmed = driveFileId.trim();
+    if (!trimmed || trimmed.length > 200) {
+      throw new BadRequestException('Invalid Google Drive file ID.');
+    }
+    const { connected, rootFolders } = await this.getClientDriveRoots(
+      workspaceId,
+      companyId,
+    );
+    if (!connected || rootFolders.length === 0) {
+      throw new NotFoundException(
+        'No Google Drive folders are linked for this client.',
+      );
+    }
+
+    const allowedRootIds = new Set(rootFolders.map((r) => r.id));
+    const { drive } = await this.getAuthorizedDriveClient(workspaceId);
+    const { matchedRootId, targetMeta } = await this.resolveParentChainToRoot(
+      drive,
+      trimmed,
+      allowedRootIds,
+    );
+
+    if (!matchedRootId || !targetMeta) {
+      throw new ForbiddenException(
+        'This file does not belong to your client Drive workspace.',
+      );
+    }
+
+    return {
+      fileId: targetMeta.id,
+      name: targetMeta.name,
+      mimeType: targetMeta.mimeType,
+      sizeBytes: targetMeta.sizeBytes,
+      webViewLink:
+        targetMeta.webViewLink ??
+        `https://drive.google.com/file/d/${targetMeta.id}/view`,
+      rootFolderId: matchedRootId,
+    };
+  }
+
+  async browseClientDriveFolderForPortal(
+    workspaceId: string,
+    companyId: string,
+    requestedRootFolderId?: string | null,
+    requestedFolderId?: string | null,
+  ): Promise<{
+    connected: boolean;
+    projects: Array<{
+      id: string;
+      rootFolderId: string;
+      label: string;
+      folderName: string;
+      webViewLink: string | null;
+      isPrimary: boolean;
+    }>;
+    activeProject: {
+      id: string;
+      rootFolderId: string;
+      label: string;
+      folderName: string;
+      webViewLink: string | null;
+      isPrimary: boolean;
+    } | null;
+    currentFolderId: string | null;
+    currentFolderName: string | null;
+    breadcrumbs: Array<{ id: string; name: string }>;
+    topLevelFolders: Array<{
+      id: string;
+      name: string;
+      webViewLink: string | null;
+    }>;
+    subfolders: Array<{
+      id: string;
+      name: string;
+      webViewLink: string | null;
+      modifiedTime: string | null;
+      sequenceNumber: number | null;
+    }>;
+    files: Array<{
+      id: string;
+      name: string;
+      mimeType: string;
+      sizeBytes: number;
+      webViewLink: string | null;
+      thumbnailLink: string | null;
+      modifiedTime: string | null;
+      sequenceNumber: number | null;
+      isVideo: boolean;
+      isImage: boolean;
+    }>;
+  }> {
+    const { connected, rootFolders } = await this.getClientDriveRoots(
+      workspaceId,
+      companyId,
+    );
+    const projects = rootFolders.map((r) => ({
+      id: r.id,
+      rootFolderId: r.id,
+      label: r.label?.trim() || r.name,
+      folderName: r.name,
+      webViewLink: r.webViewLink,
+      isPrimary: r.isDefault,
+    }));
+
+    if (!connected || projects.length === 0) {
+      return {
+        connected,
+        projects,
+        activeProject: null,
+        currentFolderId: null,
+        currentFolderName: null,
+        breadcrumbs: [],
+        topLevelFolders: [],
+        subfolders: [],
+        files: [],
+      };
+    }
+
+    const activeProject =
+      (requestedRootFolderId
+        ? projects.find((p) => p.rootFolderId === requestedRootFolderId.trim())
+        : null) ?? projects[0];
+
+    const { drive } = await this.getAuthorizedDriveClient(workspaceId);
+    const topLevelFolders = await this.listDirectChildFolders(
+      drive,
+      activeProject.rootFolderId,
+      null,
+      100,
+    );
+
+    let browseFolderId = activeProject.rootFolderId;
+    let browseFolderName = activeProject.label;
+    let breadcrumbs: Array<{ id: string; name: string }> = [
+      { id: activeProject.rootFolderId, name: activeProject.label },
+    ];
+
+    const cleanRequestedFolder = requestedFolderId?.trim() || null;
+    if (
+      cleanRequestedFolder &&
+      cleanRequestedFolder !== activeProject.rootFolderId
+    ) {
+      const allowedSet = new Set([activeProject.rootFolderId]);
+      const resolved = await this.resolveParentChainToRoot(
+        drive,
+        cleanRequestedFolder,
+        allowedSet,
+      );
+      if (resolved.matchedRootId && resolved.chain.length > 0) {
+        browseFolderId = cleanRequestedFolder;
+        browseFolderName =
+          resolved.chain[resolved.chain.length - 1]?.name ?? activeProject.label;
+        breadcrumbs = resolved.chain.map((crumb, idx) =>
+          idx === 0 ? { ...crumb, name: activeProject.label } : crumb,
+        );
+      }
+    }
+
+    const entries = await this.listDirectChildren(drive, browseFolderId, null, 200);
+    const subfolders = entries
+      .filter((e) => e.kind === 'folder')
+      .map((e) => ({
+        id: e.id,
+        name: e.name,
+        webViewLink: e.webViewLink,
+        modifiedTime: e.modifiedTime ?? null,
+        sequenceNumber: e.sequenceNumber,
+      }));
+    const files = entries
+      .filter((e) => e.kind === 'file')
+      .map((e) => {
+        const mime = (e.mimeType || '').toLowerCase();
+        const lowerName = e.name.toLowerCase();
+        const isVideo =
+          mime.startsWith('video/') ||
+          /\.(mp4|mov|webm|m4v)$/i.test(lowerName);
+        const isImage =
+          mime.startsWith('image/') ||
+          /\.(png|jpg|jpeg|webp|gif)$/i.test(lowerName);
+        return {
+          id: e.id,
+          name: e.name,
+          mimeType: e.mimeType,
+          sizeBytes: e.sizeBytes ?? 0,
+          webViewLink: e.webViewLink,
+          thumbnailLink: e.thumbnailLink ?? null,
+          modifiedTime: e.modifiedTime ?? null,
+          sequenceNumber: e.sequenceNumber,
+          isVideo,
+          isImage,
+        };
+      });
+
+    return {
+      connected: true,
+      projects,
+      activeProject,
+      currentFolderId: browseFolderId,
+      currentFolderName: browseFolderName,
+      breadcrumbs,
+      topLevelFolders,
+      subfolders,
+      files,
+    };
+  }
 }
+

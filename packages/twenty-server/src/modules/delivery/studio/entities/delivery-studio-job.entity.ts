@@ -9,7 +9,13 @@ import {
 import { WorkspaceRelatedEntity } from 'src/engine/workspace-manager/types/workspace-related-entity';
 import { type StudioRoutingMode } from 'src/modules/delivery/studio/entities/delivery-studio-provider-config.entity';
 
-export type StudioJobKind = 'CHARACTER_SHEET' | 'VIDEO_GENERATION';
+export type StudioJobKind =
+  | 'CHARACTER_SHEET'
+  | 'VIDEO_GENERATION'
+  | 'END_SCREEN_IMAGE'
+  | 'END_SCREEN_VIDEO'
+  | 'AVATAR_PIPELINE'
+  | 'ENVIRONMENT_CLEANUP';
 
 export type StudioJobStatus =
   | 'QUEUED'

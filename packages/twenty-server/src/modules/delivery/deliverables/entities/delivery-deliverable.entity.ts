@@ -58,6 +58,10 @@ export type DeliverableMediaMeta = {
   driveRootFolderId?: string | null;
   driveTargetFolderId?: string | null;
   driveSubfolderName?: string | null;
+  driveSequenceNumber?: number | null;
+  driveItemFolderName?: string | null;
+  driveFileBaseName?: string | null;
+  includeOriginalInVariationFolder?: boolean | null;
   aiVideoAnalysis?: StudioCachedVideoAnalysis | null;
 };
 

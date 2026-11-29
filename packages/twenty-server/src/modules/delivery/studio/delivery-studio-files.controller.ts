@@ -40,6 +40,10 @@ import {
   STUDIO_MAX_VIDEO_UPLOAD_BYTES,
   verifyStudioMediaToken,
 } from 'src/modules/delivery/studio/delivery-studio.policy';
+import {
+  DeliveryStudioFontsService,
+  STUDIO_MAX_FONT_UPLOAD_BYTES,
+} from 'src/modules/delivery/studio/delivery-studio-fonts.service';
 import { DeliveryStudioService } from 'src/modules/delivery/studio/delivery-studio.service';
 
 const STUDIO_UPLOAD_TMP = path.join(os.tmpdir(), 'otogrow-studio-uploads');
@@ -78,7 +82,10 @@ type StudioUploadedFile = {
 @Controller('portal/delivery-studio')
 @UseGuards(WorkspaceAuthGuard, RequireAccessTokenGuard, CustomPermissionGuard)
 export class DeliveryStudioFilesController {
-  constructor(private readonly studio: DeliveryStudioService) {}
+  constructor(
+    private readonly studio: DeliveryStudioService,
+    private readonly fonts: DeliveryStudioFontsService,
+  ) {}
 
   @Post('reference-videos/upload')
   @UseInterceptors(
@@ -457,6 +464,40 @@ export class DeliveryStudioFilesController {
       await fs.rm(file.path, { force: true }).catch(() => undefined);
     }
   }
+
+  @Post('fonts/upload')
+  @UseInterceptors(
+    FileInterceptor('file', {
+      dest: STUDIO_UPLOAD_TMP,
+      limits: {
+        fileSize: STUDIO_MAX_FONT_UPLOAD_BYTES,
+        files: 1,
+        fields: 8,
+      },
+    }),
+  )
+  async uploadCustomFont(
+    @UploadedFile() file: StudioUploadedFile | undefined,
+    @Body() body: Record<string, string | undefined>,
+  ) {
+    if (!file) {
+      throw new BadRequestException(
+        'Attach a font file (.ttf, .otf, .woff2, or .woff).',
+      );
+    }
+    try {
+      return await this.fonts.uploadCustomFont(getWorkspaceAuthContext(), {
+        tempFilePath: file.path,
+        originalFileName: file.originalname,
+        sizeBytes: file.size,
+        family: body.family,
+        category: body.category,
+        setAsDefault: body.setAsDefault === 'true',
+      });
+    } finally {
+      await fs.rm(file.path, { force: true }).catch(() => undefined);
+    }
+  }
 }
 
 @Controller('delivery-studio/media')
@@ -464,6 +505,7 @@ export class DeliveryStudioFilesController {
 export class DeliveryStudioMediaController {
   constructor(
     private readonly studio: DeliveryStudioService,
+    private readonly fonts: DeliveryStudioFontsService,
     private readonly storage: FileStorageDriverFactory,
     private readonly config: TwentyConfigService,
   ) {}
@@ -510,12 +552,15 @@ export class DeliveryStudioMediaController {
       throw new UnauthorizedException('Invalid or expired studio media token.');
     }
 
-    const target = await this.studio.resolveMediaStreamTarget(
-      verified.w,
-      verified.t,
-      verified.id,
-      verified.subId,
-    );
+    const target =
+      verified.t === 'studio-font'
+        ? await this.fonts.resolveFontMediaTarget(verified.w, verified.id)
+        : await this.studio.resolveMediaStreamTarget(
+            verified.w,
+            verified.t,
+            verified.id,
+            verified.subId,
+          );
     if (!target) {
       throw new NotFoundException('Studio media file not found.');
     }
@@ -528,9 +573,17 @@ export class DeliveryStudioMediaController {
         : null;
 
     res.setHeader('Content-Type', target.mimeType);
-    res.setHeader('Cache-Control', 'private, max-age=3600');
+    res.setHeader(
+      'Cache-Control',
+      verified.t === 'studio-font'
+        ? 'public, max-age=31536000, immutable'
+        : 'private, max-age=3600',
+    );
     res.setHeader('Accept-Ranges', 'bytes');
     res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+    if (verified.t === 'studio-font') {
+      res.setHeader('Access-Control-Allow-Origin', '*');
+    }
 
     if (parsedRange === 'INVALID') {
       res.status(HttpStatus.REQUESTED_RANGE_NOT_SATISFIABLE);

@@ -4,6 +4,7 @@ import { type ClientHubItem } from '@/delivery/client-workspace/client-hub.types
 import { formatBillingMode } from '@/delivery/client-workspace/client-hub-format';
 import { ClientSetupLink } from '@/delivery/onboarding/ClientSetupLink';
 import { ClientPortalAccessCard } from '@/delivery/deliverables/ClientPortalAccessCard';
+import { ClientPortalDriveReviewsCard } from '@/delivery/deliverables/ClientPortalDriveReviewsCard';
 import {
   StyledClientProject,
   StyledClientTag,
@@ -33,6 +34,8 @@ export const ClientPortalSection = ({
         companyId={companyId}
         companyName={hubClient?.name}
       />
+
+      <ClientPortalDriveReviewsCard companyId={companyId} />
 
       <StyledDeliveryCard>
         <StyledDeliveryStack>

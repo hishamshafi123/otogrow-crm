@@ -1268,4 +1268,139 @@ export class DeliveryStudioPromptAiService {
       };
     }
   }
+
+  async analyzeEnvironmentPhoto(params: {
+    imageBytes: Buffer;
+    mimeType: string;
+    customNotes?: string;
+    overrideApiKey?: string | null;
+    preferredModelId?: string | null;
+  }): Promise<{
+    environmentPrompt: string;
+    description: string;
+    hasPeople: boolean;
+    peopleSummary: string;
+    suggestedCategory: string;
+    modelId: string | null;
+    source: 'GEMINI' | 'FALLBACK';
+  }> {
+    const gemini = this.pickGeminiModel(
+      params.overrideApiKey,
+      params.preferredModelId,
+    );
+    const fallbackPrompt =
+      params.customNotes?.trim() ||
+      'Clean architectural editorial setting matching the uploaded reference photo with authentic natural lighting, refined material textures, uncluttered background, and zero people or bystanders.';
+
+    if (!gemini) {
+      return {
+        environmentPrompt: fallbackPrompt,
+        description: 'Reference environment setting.',
+        hasPeople: true,
+        peopleSummary: 'Gemini unavailable — running cleanup pass if requested.',
+        suggestedCategory: 'Indoor',
+        modelId: null,
+        source: 'FALLBACK',
+      };
+    }
+
+    try {
+      const compacted = await compactImageForGemini(
+        params.imageBytes,
+        params.mimeType,
+      );
+      const response = await generateText({
+        model: gemini.model,
+        system: [
+          'You are an expert location scout, architectural cinematographer, and visual prompt director for commercial fashion & ecommerce shoots.',
+          'Analyze the uploaded location/environment photograph in rich visual detail.',
+          'CRITICAL: You must accurately detect if ANY humans, people, pedestrians, reflections of people, or partial body parts appear anywhere in the image.',
+          'Return STRICT JSON ONLY (no markdown fences) matching this exact shape:',
+          '{',
+          '  "environmentPrompt": "Detailed 2-4 sentence cinematic location description covering architecture, wall/floor materials, furniture/props, lighting direction & color temperature, depth of field, and atmosphere — NEVER mentioning any people or clothing models.",',
+          '  "description": "Concise 8-14 word summary card subtitle",',
+          '  "hasPeople": true or false,',
+          '  "peopleSummary": "Short note on where people appear, or None",',
+          '  "suggestedCategory": "Indoor" | "Outdoor" | "Studio" | "Street" | "Retail"',
+          '}',
+        ].join('\n'),
+        messages: [
+          {
+            role: 'user',
+            content: [
+              {
+                type: 'image',
+                image: compacted.bytes,
+                mediaType: compacted.mimeType,
+              },
+              {
+                type: 'text',
+                text: params.customNotes?.trim()
+                  ? `Inspect this environment carefully. Extra direction: ${params.customNotes.trim()}`
+                  : 'Inspect this environment carefully and return the JSON breakdown.',
+              },
+            ],
+          },
+        ],
+        maxOutputTokens: 700,
+        maxRetries: 0,
+        abortSignal: AbortSignal.timeout(25_000),
+      });
+
+      const raw = response.text
+        .trim()
+        .replace(/^```(?:json)?\s*/i, '')
+        .replace(/\s*```$/, '')
+        .trim();
+      const jsonMatch = raw.match(/\{[\s\S]*\}/);
+      if (jsonMatch) {
+        const parsed = JSON.parse(jsonMatch[0]) as Record<string, unknown>;
+        const environmentPrompt =
+          typeof parsed.environmentPrompt === 'string' &&
+          parsed.environmentPrompt.trim().length > 12
+            ? parsed.environmentPrompt.trim()
+            : fallbackPrompt;
+        const description =
+          typeof parsed.description === 'string' && parsed.description.trim()
+            ? parsed.description.trim().slice(0, 220)
+            : 'Analyzed clean environment backdrop.';
+        const hasPeople = Boolean(parsed.hasPeople);
+        const peopleSummary =
+          typeof parsed.peopleSummary === 'string'
+            ? parsed.peopleSummary.trim().slice(0, 240)
+            : hasPeople
+              ? 'People detected in scene'
+              : 'None';
+        const suggestedCategory =
+          typeof parsed.suggestedCategory === 'string' &&
+          parsed.suggestedCategory.trim()
+            ? parsed.suggestedCategory.trim().slice(0, 60)
+            : 'Indoor';
+        return {
+          environmentPrompt,
+          description,
+          hasPeople,
+          peopleSummary,
+          suggestedCategory,
+          modelId: gemini.modelId,
+          source: 'GEMINI',
+        };
+      }
+    } catch (error) {
+      this.logger.warn(
+        `Gemini environment photo analysis failed: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+
+    return {
+      environmentPrompt: fallbackPrompt,
+      description: 'Reference environment setting.',
+      hasPeople: true,
+      peopleSummary: 'Fallback mode — cleanup pass ready.',
+      suggestedCategory: 'Indoor',
+      modelId: gemini.modelId,
+      source: 'FALLBACK',
+    };
+  }
 }
+

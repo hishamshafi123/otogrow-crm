@@ -42,9 +42,21 @@ export const ARCHIVE_DELIVERY_STUDIO_PRESET = gql`
   }
 `;
 
+export const CLEAR_DELIVERY_STUDIO_PRESET_IMAGE = gql`
+  mutation ClearDeliveryStudioPresetImage($presetId: String!) {
+    clearDeliveryStudioPresetImage(presetId: $presetId)
+  }
+`;
+
 export const ARCHIVE_DELIVERY_STUDIO_REFERENCE_VIDEO = gql`
   mutation ArchiveDeliveryStudioReferenceVideo($id: String!) {
     archiveDeliveryStudioReferenceVideo(id: $id)
+  }
+`;
+
+export const UPDATE_DELIVERY_STUDIO_REFERENCE_VIDEO = gql`
+  mutation UpdateDeliveryStudioReferenceVideo($input: JSON!) {
+    updateDeliveryStudioReferenceVideo(input: $input)
   }
 `;
 
@@ -108,12 +120,24 @@ export const CANCEL_DELIVERY_STUDIO_JOB = gql`
   }
 `;
 
+export const DELETE_DELIVERY_STUDIO_JOB = gql`
+  mutation DeleteDeliveryStudioJob($jobId: String!) {
+    deleteDeliveryStudioJob(jobId: $jobId)
+  }
+`;
+
 export const SET_DELIVERY_STUDIO_ASSET_APPROVED = gql`
   mutation SetDeliveryStudioAssetApproved(
     $assetId: String!
     $approved: Boolean!
   ) {
     setDeliveryStudioAssetApproved(assetId: $assetId, approved: $approved)
+  }
+`;
+
+export const UPDATE_DELIVERY_STUDIO_ASSET = gql`
+  mutation UpdateDeliveryStudioAsset($input: JSON!) {
+    updateDeliveryStudioAsset(input: $input)
   }
 `;
 
@@ -140,11 +164,13 @@ export const GET_DELIVERY_STUDIO_CLIENT_DRIVE_FOLDERS = gql`
     $companyId: String!
     $search: String
     $rootFolderId: String
+    $folderId: String
   ) {
     deliveryStudioClientDriveFolders(
       companyId: $companyId
       search: $search
       rootFolderId: $rootFolderId
+      folderId: $folderId
     )
   }
 `;
@@ -152,6 +178,12 @@ export const GET_DELIVERY_STUDIO_CLIENT_DRIVE_FOLDERS = gql`
 export const IMPORT_DELIVERY_STUDIO_PRODUCT_FROM_URL = gql`
   mutation ImportDeliveryStudioProductFromUrl($input: JSON!) {
     importDeliveryStudioProductFromUrl(input: $input)
+  }
+`;
+
+export const IMPORT_DELIVERY_STUDIO_PRODUCTS_FROM_URLS = gql`
+  mutation ImportDeliveryStudioProductsFromUrls($input: JSON!) {
+    importDeliveryStudioProductsFromUrls(input: $input)
   }
 `;
 
@@ -184,3 +216,78 @@ export const REFINE_DELIVERY_STUDIO_VIDEO_PROMPT = gql`
     refineDeliveryStudioVideoPrompt(input: $input)
   }
 `;
+
+export const GET_DELIVERY_STUDIO_MY_CREDITS = gql`
+  query DeliveryStudioMyCredits {
+    deliveryStudioMyCredits
+  }
+`;
+
+export const GET_DELIVERY_STUDIO_ADMIN_CREDITS_OVERVIEW = gql`
+  query DeliveryStudioAdminCreditsOverview {
+    deliveryStudioAdminCreditsOverview
+  }
+`;
+
+export const ADMIN_ADJUST_DELIVERY_STUDIO_CREDITS = gql`
+  mutation AdminAdjustDeliveryStudioCredits($input: JSON!) {
+    adminAdjustDeliveryStudioCredits(input: $input)
+  }
+`;
+
+export const GET_DELIVERY_STUDIO_FONTS = gql`
+  query DeliveryStudioFonts($search: String) {
+    deliveryStudioFonts(search: $search)
+  }
+`;
+
+export const INSTALL_DELIVERY_STUDIO_GOOGLE_FONT = gql`
+  mutation InstallDeliveryStudioGoogleFont($input: JSON!) {
+    installDeliveryStudioGoogleFont(input: $input)
+  }
+`;
+
+export const SET_DEFAULT_DELIVERY_STUDIO_FONT = gql`
+  mutation SetDefaultDeliveryStudioFont($fontId: String!) {
+    setDefaultDeliveryStudioFont(fontId: $fontId)
+  }
+`;
+
+export const ARCHIVE_DELIVERY_STUDIO_FONT = gql`
+  mutation ArchiveDeliveryStudioFont($fontId: String!) {
+    archiveDeliveryStudioFont(fontId: $fontId)
+  }
+`;
+
+export const GENERATE_DELIVERY_STUDIO_END_SCREEN_IMAGE = gql`
+  mutation GenerateDeliveryStudioEndScreenImage($input: JSON!) {
+    generateDeliveryStudioEndScreenImage(input: $input)
+  }
+`;
+
+export const ANIMATE_DELIVERY_STUDIO_END_SCREEN = gql`
+  mutation AnimateDeliveryStudioEndScreen($input: JSON!) {
+    animateDeliveryStudioEndScreen(input: $input)
+  }
+`;
+
+export const APPEND_DELIVERY_STUDIO_END_SCREEN_TO_VIDEO = gql`
+  mutation AppendDeliveryStudioEndScreenToVideo($input: JSON!) {
+    appendDeliveryStudioEndScreenToVideo(input: $input)
+  }
+`;
+
+export const CREATE_DELIVERY_STUDIO_AUTOMATED_AVATAR = gql`
+  mutation CreateDeliveryStudioAutomatedAvatar($input: JSON!) {
+    createDeliveryStudioAutomatedAvatar(input: $input)
+  }
+`;
+
+export const CREATE_DELIVERY_STUDIO_AUTOMATED_ENVIRONMENT = gql`
+  mutation CreateDeliveryStudioAutomatedEnvironment($input: JSON!) {
+    createDeliveryStudioAutomatedEnvironment(input: $input)
+  }
+`;
+
+
+

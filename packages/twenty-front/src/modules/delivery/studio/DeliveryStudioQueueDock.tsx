@@ -4,9 +4,11 @@ import { useState } from 'react';
 import { themeCssVariables } from 'twenty-ui/theme-constants';
 import {
   CANCEL_DELIVERY_STUDIO_JOB,
+  DELETE_DELIVERY_STUDIO_JOB,
   RETRY_DELIVERY_STUDIO_JOB,
 } from '@/delivery/studio/delivery-studio.graphql';
 import {
+  formatCredits,
   type StudioClientOption,
   type StudioJobDTO,
   type StudioRoutingMode,
@@ -110,9 +112,10 @@ export const DeliveryStudioQueueDock = ({
   onJumpToClient,
   onRefresh,
 }: DeliveryStudioQueueDockProps) => {
-  const [expanded, setExpanded] = useState(false);
+  const [expanded, setExpanded] = useState(true);
   const [retryJob] = useMutation(RETRY_DELIVERY_STUDIO_JOB);
   const [cancelJob] = useMutation(CANCEL_DELIVERY_STUDIO_JOB);
+  const [deleteJob] = useMutation(DELETE_DELIVERY_STUDIO_JOB);
 
   const activeJobs = jobs.filter((j) =>
     ['QUEUED', 'STAGING', 'PROCESSING', 'DOWNLOADING'].includes(j.status),
@@ -129,6 +132,11 @@ export const DeliveryStudioQueueDock = ({
 
   const handleCancel = async (jobId: string) => {
     await cancelJob({ variables: { jobId } });
+    onRefresh();
+  };
+
+  const handleDelete = async (jobId: string) => {
+    await deleteJob({ variables: { jobId } });
     onRefresh();
   };
 
@@ -203,8 +211,10 @@ export const DeliveryStudioQueueDock = ({
                     )}
                   </div>
                   <span style={{ fontSize: 11, opacity: 0.7 }}>
-                    {clientName(job.companyId)} · {job.modelKey} · est. $
-                    {Number(job.estimatedCostUsd || 0).toFixed(2)}
+                    {clientName(job.companyId)} · {job.modelKey} ·{' '}
+                    {job.actualCredits != null
+                      ? formatCredits(job.actualCredits)
+                      : `est. ${formatCredits(job.estimatedCredits ?? 0)}`}
                     {job.errorMessage ? ` · ${job.errorMessage}` : ''}
                   </span>
                 </div>
@@ -236,6 +246,12 @@ export const DeliveryStudioQueueDock = ({
                         onClick={() => void handleRetry(job.id, 'KIE_ONLY')}
                       >
                         Retry on Kie.ai
+                      </StyledDeliveryButton>
+                      <StyledDeliveryButton
+                        type="button"
+                        onClick={() => void handleDelete(job.id)}
+                      >
+                        Remove
                       </StyledDeliveryButton>
                     </>
                   )}

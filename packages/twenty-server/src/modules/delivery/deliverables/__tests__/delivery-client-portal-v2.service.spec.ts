@@ -235,6 +235,13 @@ describe('DeliveryClientPortalV2Service', () => {
       verifyPortalLogin: jest.fn(),
       verifyByAccessCodeOnly: jest.fn(),
     };
+    const driveService = {
+      getClientDriveRoots: jest
+        .fn()
+        .mockResolvedValue({ connected: false, rootFolders: [] }),
+      browseClientDriveFolderForPortal: jest.fn(),
+      verifyDriveFileBelongsToClient: jest.fn(),
+    };
     const config = {
       get: jest.fn().mockReturnValue(secret),
     };
@@ -242,6 +249,7 @@ describe('DeliveryClientPortalV2Service', () => {
     const service = new DeliveryClientPortalV2Service(
       dataSource as never,
       portalAccess as never,
+      driveService as never,
       config as never,
     );
 

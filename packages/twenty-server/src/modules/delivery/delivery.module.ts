@@ -200,6 +200,7 @@ import { DeliveryDeliverableEntity } from 'src/modules/delivery/deliverables/ent
 import { DeliveryVideoHookProjectEntity } from 'src/modules/delivery/deliverables/entities/delivery-video-hook-project.entity';
 import { DeliveryVideoHookVariationEntity } from 'src/modules/delivery/deliverables/entities/delivery-video-hook-variation.entity';
 import { DeliveryDeliverableReviewEntity } from 'src/modules/delivery/deliverables/entities/delivery-deliverable-review.entity';
+import { DeliveryPortalDriveReviewEntity } from 'src/modules/delivery/deliverables/entities/delivery-portal-drive-review.entity';
 import { DeliveryContentMetricSnapshotEntity } from 'src/modules/delivery/deliverables/entities/delivery-content-metric-snapshot.entity';
 import { DeliveryMediaProbeService } from 'src/modules/delivery/deliverables/delivery-media-probe.service';
 import { DeliveryClientPortalAccessService } from 'src/modules/delivery/deliverables/delivery-client-portal-access.service';
@@ -218,11 +219,16 @@ import {
 } from 'src/modules/delivery/deliverables/delivery-deliverables-files.controller';
 import { DeliveryDeliverablesResolver } from 'src/modules/delivery/deliverables/delivery-deliverables.resolver';
 import { DeliveryStudioAssetEntity } from 'src/modules/delivery/studio/entities/delivery-studio-asset.entity';
+import { DeliveryStudioCreditAccountEntity } from 'src/modules/delivery/studio/entities/delivery-studio-credit-account.entity';
+import { DeliveryStudioCreditLedgerEntity } from 'src/modules/delivery/studio/entities/delivery-studio-credit-ledger.entity';
+import { DeliveryStudioFontEntity } from 'src/modules/delivery/studio/entities/delivery-studio-font.entity';
 import { DeliveryStudioJobEntity } from 'src/modules/delivery/studio/entities/delivery-studio-job.entity';
 import { DeliveryStudioPresetEntity } from 'src/modules/delivery/studio/entities/delivery-studio-preset.entity';
 import { DeliveryStudioProductKitEntity } from 'src/modules/delivery/studio/entities/delivery-studio-product-kit.entity';
 import { DeliveryStudioProviderConfigEntity } from 'src/modules/delivery/studio/entities/delivery-studio-provider-config.entity';
 import { DeliveryStudioReferenceVideoEntity } from 'src/modules/delivery/studio/entities/delivery-studio-reference-video.entity';
+import { DeliveryStudioCreditsService } from 'src/modules/delivery/studio/delivery-studio-credits.service';
+import { DeliveryStudioFontsService } from 'src/modules/delivery/studio/delivery-studio-fonts.service';
 import { DeliveryStudioProviderRouterService } from 'src/modules/delivery/studio/delivery-studio-provider-router.service';
 import { DeliveryStudioPromptAiService } from 'src/modules/delivery/studio/delivery-studio-prompt-ai.service';
 import { DeliveryStudioService } from 'src/modules/delivery/studio/delivery-studio.service';
@@ -257,6 +263,7 @@ import { DeliveryStudioAgentController } from 'src/modules/delivery/studio/deliv
       DeliveryVideoHookProjectEntity,
       DeliveryVideoHookVariationEntity,
       DeliveryDeliverableReviewEntity,
+      DeliveryPortalDriveReviewEntity,
       DeliveryContentMetricSnapshotEntity,
       DeliveryInboxBindingEntity,
       DeliveryInboxConsentEntity,
@@ -338,6 +345,9 @@ import { DeliveryStudioAgentController } from 'src/modules/delivery/studio/deliv
       DeliveryStudioReferenceVideoEntity,
       DeliveryStudioProductKitEntity,
       DeliveryStudioAssetEntity,
+      DeliveryStudioCreditAccountEntity,
+      DeliveryStudioCreditLedgerEntity,
+      DeliveryStudioFontEntity,
       DeliveryStudioJobEntity,
     ]),
   ],
@@ -358,6 +368,8 @@ import { DeliveryStudioAgentController } from 'src/modules/delivery/studio/deliv
     DeliveryChatFilesController,
   ],
   providers: [
+    DeliveryStudioCreditsService,
+    DeliveryStudioFontsService,
     DeliveryStudioProviderRouterService,
     DeliveryStudioPromptAiService,
     DeliveryStudioService,

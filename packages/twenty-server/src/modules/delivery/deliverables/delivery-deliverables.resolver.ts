@@ -7,6 +7,7 @@ import { CustomPermissionGuard } from 'src/engine/guards/custom-permission.guard
 import { RequireAccessTokenGuard } from 'src/engine/guards/require-access-token.guard';
 import { WorkspaceAuthGuard } from 'src/engine/guards/workspace-auth.guard';
 import { DeliveryClientPortalAccessService } from 'src/modules/delivery/deliverables/delivery-client-portal-access.service';
+import { DeliveryClientPortalV2Service } from 'src/modules/delivery/deliverables/delivery-client-portal-v2.service';
 import { DeliveryDeliverablesService } from 'src/modules/delivery/deliverables/delivery-deliverables.service';
 import { DeliveryDriveService } from 'src/modules/delivery/deliverables/delivery-drive.service';
 import { DeliveryVideoHooksService } from 'src/modules/delivery/deliverables/delivery-video-hooks.service';
@@ -18,6 +19,7 @@ export class DeliveryDeliverablesResolver {
   constructor(
     private readonly deliverables: DeliveryDeliverablesService,
     private readonly portalAccess: DeliveryClientPortalAccessService,
+    private readonly portalV2: DeliveryClientPortalV2Service,
     private readonly driveService: DeliveryDriveService,
     private readonly vpsCleanup: DeliveryVpsCleanupService,
     private readonly videoHooks: DeliveryVideoHooksService,
@@ -237,6 +239,28 @@ export class DeliveryDeliverablesResolver {
     return this.deliverables.deleteContentMetricSnapshot(
       getWorkspaceAuthContext(),
       id,
+    );
+  }
+
+  @Query(() => GraphQLJSON)
+  deliveryPortalDriveReviews(
+    @Args('companyId', { type: () => String }) companyId: string,
+  ) {
+    return this.portalV2.listDriveReviewsForCompany(
+      getWorkspaceAuthContext(),
+      companyId,
+    );
+  }
+
+  @Mutation(() => GraphQLJSON)
+  resolveDeliveryPortalDriveReview(
+    @Args('reviewId', { type: () => String }) reviewId: string,
+    @Args('resolved', { type: () => Boolean }) resolved: boolean,
+  ) {
+    return this.portalV2.resolveDriveReview(
+      getWorkspaceAuthContext(),
+      reviewId,
+      resolved,
     );
   }
 }

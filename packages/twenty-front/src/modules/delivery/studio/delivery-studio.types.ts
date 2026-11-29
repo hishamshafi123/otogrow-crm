@@ -7,10 +7,12 @@ export type StudioPresetKind =
   | 'VIDEO_GENERATION'
   | 'TEXT_HOOK'
   | 'CASTING_PERSONA'
-  | 'ENVIRONMENT';
+  | 'ENVIRONMENT'
+  | 'END_SCREEN';
 export type StudioStageKey =
   | 'CHARACTER_SHEET'
   | 'VIDEO_GENERATION'
+  | 'END_SCREENS'
   | 'BATCH_MATRIX'
   | 'TEXT_HOOKS';
 
@@ -42,11 +44,24 @@ export type StudioModelSpecDTO = {
   };
   pricing: {
     unit: 'PER_IMAGE' | 'PER_SECOND';
+    baseRateCredits?: number;
     baseRateUsd?: number;
     baseUsd?: number;
     resolutionMultipliers?: Record<string, number>;
     billsInputVideoDuration?: boolean;
     minRefVideoRatioOfOutput?: number;
+    providerCreditRates?: {
+      wavespeed?: {
+        perImage?: Record<string, number>;
+        perSecWithoutRefVideo?: Record<string, number>;
+        perSecWithRefVideo?: Record<string, number>;
+      };
+      kie?: {
+        perImage?: Record<string, number>;
+        perSecWithoutRefVideo?: Record<string, number>;
+        perSecWithRefVideo?: Record<string, number>;
+      };
+    };
     providerRates?: {
       wavespeed?: {
         perImage?: Record<string, number>;
@@ -196,7 +211,11 @@ export type StudioAssetDTO = {
   id: string;
   companyId: string;
   projectId: string | null;
-  kind: 'CHARACTER_SHEET' | 'GENERATED_VIDEO';
+  kind:
+    | 'CHARACTER_SHEET'
+    | 'GENERATED_VIDEO'
+    | 'END_SCREEN_IMAGE'
+    | 'END_SCREEN_VIDEO';
   productKitId: string | null;
   referenceVideoId: string | null;
   characterAssetId: string | null;
@@ -287,7 +306,13 @@ export type StudioJobDTO = {
   batchId: string | null;
   companyId: string;
   projectId: string | null;
-  jobKind: 'CHARACTER_SHEET' | 'VIDEO_GENERATION';
+  jobKind:
+    | 'CHARACTER_SHEET'
+    | 'VIDEO_GENERATION'
+    | 'END_SCREEN_IMAGE'
+    | 'END_SCREEN_VIDEO'
+    | 'AVATAR_PIPELINE'
+    | 'ENVIRONMENT_CLEANUP';
   title: string;
   modelKey: string;
   routingMode: StudioRoutingMode;
@@ -302,7 +327,9 @@ export type StudioJobDTO = {
     | 'FAILED'
     | 'CANCELLED';
   progress: number;
-  estimatedCostUsd: string;
+  estimatedCredits?: number;
+  actualCredits?: number | null;
+  estimatedCostUsd: string | null;
   actualCostUsd: string | null;
   attempts: StudioJobAttemptDTO[];
   outputAssetIds: string[];
@@ -313,6 +340,65 @@ export type StudioJobDTO = {
   completedAt: string | null;
   createdAt: string;
   updatedAt: string;
+};
+
+export type StudioCreditLedgerEntryDTO = {
+  id: string;
+  memberId?: string;
+  companyId: string | null;
+  jobId: string | null;
+  actionKind: string;
+  modelKey: string | null;
+  providerUsed?: string | null;
+  creditsDelta: number;
+  actualUsdCost?: number | null;
+  balanceAfter: number;
+  description: string;
+  createdAt: string;
+};
+
+export type StudioMyCreditsDTO = {
+  memberId: string;
+  memberName: string;
+  allottedCredits: number;
+  bonusCredits: number;
+  usedCredits: number;
+  balanceCredits: number;
+  isNegative: boolean;
+  monthlyAllotmentCredits: number;
+  creditsPerUsd: number;
+  actualUsdSpent?: number | null;
+  recentEntries: StudioCreditLedgerEntryDTO[];
+};
+
+export type StudioAdminCreditAccountDTO = {
+  id: string;
+  memberId: string;
+  memberName: string;
+  memberEmail: string;
+  allottedCredits: number;
+  bonusCredits: number;
+  usedCredits: number;
+  balanceCredits: number;
+  isNegative: boolean;
+  monthlyAllotmentCredits: number;
+  actualUsdSpent: number;
+  notes: string;
+  updatedAt: string;
+};
+
+export type StudioAdminCreditsOverviewDTO = {
+  creditsPerUsd: number;
+  totals: {
+    totalAllottedCredits: number;
+    totalBonusCredits: number;
+    totalUsedCredits: number;
+    totalBalanceCredits: number;
+    totalActualUsdSpent: number;
+    negativeAccountsCount: number;
+  };
+  accounts: StudioAdminCreditAccountDTO[];
+  recentLedger: StudioCreditLedgerEntryDTO[];
 };
 
 export type StudioHookDefaultSettingDTO = {
@@ -342,6 +428,18 @@ export type StudioDriveRootFolderDTO = {
   isDefault: boolean;
 };
 
+export type StudioDriveFolderEntryDTO = {
+  id: string;
+  name: string;
+  kind: 'folder' | 'file';
+  mimeType: string;
+  webViewLink: string | null;
+  thumbnailLink?: string | null;
+  sizeBytes?: number;
+  modifiedTime?: string | null;
+  sequenceNumber: number | null;
+};
+
 export type StudioDriveFoldersResponseDTO = {
   connected: boolean;
   clientMapped?: boolean;
@@ -356,13 +454,21 @@ export type StudioDriveFoldersResponseDTO = {
   activeCycleLabel?: string;
   expectedMonthFolderName?: string;
   matchedMonthFolder?: StudioDriveFolderOptionDTO | null;
+  selectedFolder?: StudioDriveFolderOptionDTO | null;
   monthSubfolders?: StudioDriveFolderOptionDTO[];
+  monthItems?: StudioDriveFolderEntryDTO[];
+  nextSequenceNumber?: number;
+  monthFolderCount?: number;
+  monthVideoCount?: number;
+  suggestedSaveStyle?: 'NUMBERED_FOLDER' | 'NUMBERED_FILE';
   subfolders?: StudioDriveFolderOptionDTO[];
   folders?: StudioDriveFolderOptionDTO[];
 };
 
 export type StudioWorkspacePayload = {
+  isAdmin?: boolean;
   canManageProviders: boolean;
+  myCredits?: StudioMyCreditsDTO | null;
   catalog: StudioModelSpecDTO[];
   hookStylePresets: Record<string, Record<string, unknown>>;
   providerConfig: StudioProviderConfigDTO;
@@ -376,6 +482,8 @@ export type StudioWorkspacePayload = {
   productKits: StudioProductKitDTO[];
   characterSheets: StudioAssetDTO[];
   generatedVideos: StudioAssetDTO[];
+  endScreenImages?: StudioAssetDTO[];
+  endScreenVideos?: StudioAssetDTO[];
   jobs: StudioJobDTO[];
 };
 
@@ -436,6 +544,38 @@ export type StudioAgentCapabilitiesDTO = {
     description: string;
   }>;
 };
+
+export type StudioFontDTO = {
+  id: string;
+  family: string;
+  displayName: string;
+  source: 'GOOGLE_FONTS' | 'UPLOADED' | 'SYSTEM';
+  category: string;
+  variants: string[];
+  googleCssUrl: string | null;
+  fontFileUrl: string | null;
+  mimeType: string | null;
+  sizeBytes: number;
+  isDefault: boolean;
+  createdAt: string;
+  updatedAt: string;
+};
+
+export type StudioGoogleFontCatalogEntryDTO = {
+  family: string;
+  category: 'sans-serif' | 'serif' | 'display' | 'handwriting' | 'monospace';
+  variants: string[];
+  popularFor: string;
+  googleCssUrl: string;
+  installed: boolean;
+};
+
+export type StudioFontsCatalogResponseDTO = {
+  installed: StudioFontDTO[];
+  catalog: StudioGoogleFontCatalogEntryDTO[];
+};
+
+export const STUDIO_CREDITS_PER_USD = 10;
 
 export const studioMediaUrl = (relativePath: string | null | undefined): string => {
   if (!relativePath) return '';
@@ -513,6 +653,86 @@ export const estimateModelCostUsd = (
     rateMap?.[res] ?? rateMap?.[res.toLowerCase()] ?? baseRate * mult;
 
   return Number((perSecRate * totalBilledSec * count).toFixed(4));
+};
+
+export const estimateModelCredits = (
+  model: StudioModelSpecDTO | undefined,
+  opts: {
+    resolution?: string;
+    durationSec?: number;
+    referenceVideoDurationSec?: number | null;
+    count?: number;
+    provider?: StudioProviderId;
+  },
+): number => {
+  if (!model) return 0;
+  const res = opts.resolution || model.capabilities.defaultResolution;
+  const count = Math.max(1, opts.count ?? 1);
+  const providerKey = opts.provider ?? 'wavespeed';
+  const creditTable =
+    model.pricing.providerCreditRates?.[providerKey] ??
+    model.pricing.providerCreditRates?.wavespeed ??
+    model.pricing.providerCreditRates?.kie;
+  const baseCredits =
+    model.pricing.baseRateCredits ??
+    (model.pricing.baseRateUsd ?? model.pricing.baseUsd ?? 0) *
+      STUDIO_CREDITS_PER_USD;
+  const mult =
+    res && model.pricing.resolutionMultipliers?.[res]
+      ? model.pricing.resolutionMultipliers[res]
+      : 1;
+
+  if (model.pricing.unit === 'PER_IMAGE') {
+    const exactRate =
+      creditTable?.perImage?.[res] ??
+      creditTable?.perImage?.[res.toUpperCase()] ??
+      baseCredits * mult;
+    return Math.round(exactRate * count * 100) / 100;
+  }
+
+  const outputSec = Math.max(
+    model.capabilities.minDurationSec ?? 4,
+    Math.min(
+      model.capabilities.maxDurationSec ?? 30,
+      Math.round(opts.durationSec ?? 8),
+    ),
+  );
+  const rawRefSec =
+    typeof opts.referenceVideoDurationSec === 'number' &&
+    Number.isFinite(opts.referenceVideoDurationSec) &&
+    opts.referenceVideoDurationSec > 0
+      ? opts.referenceVideoDurationSec
+      : 0;
+  const hasRefVideo = rawRefSec > 0;
+
+  let totalBilledSec = outputSec;
+  if (hasRefVideo && model.pricing.billsInputVideoDuration) {
+    const maxIn = model.capabilities.maxInputVideoSec ?? 30;
+    const normalizedRef = Math.ceil(Math.max(2, Math.min(maxIn, rawRefSec)));
+    const minFloor = model.pricing.minRefVideoRatioOfOutput
+      ? Math.ceil(outputSec * model.pricing.minRefVideoRatioOfOutput)
+      : 0;
+    totalBilledSec = outputSec + Math.max(normalizedRef, minFloor);
+  }
+
+  const rateMap = hasRefVideo
+    ? (creditTable?.perSecWithRefVideo ?? creditTable?.perSecWithoutRefVideo)
+    : (creditTable?.perSecWithoutRefVideo ?? creditTable?.perSecWithRefVideo);
+
+  const perSecCredits =
+    rateMap?.[res] ?? rateMap?.[res.toLowerCase()] ?? baseCredits * mult;
+
+  return Math.round(perSecCredits * totalBilledSec * count * 100) / 100;
+};
+
+export const formatCredits = (credits: number | null | undefined): string => {
+  const num = Number(credits ?? 0);
+  if (!Number.isFinite(num)) return '0 cr';
+  const rounded = Math.round(num * 10) / 10;
+  if (Math.abs(rounded - Math.round(rounded)) < 0.01) {
+    return `${Math.round(rounded).toLocaleString()} cr`;
+  }
+  return `${rounded.toLocaleString(undefined, { minimumFractionDigits: 1, maximumFractionDigits: 1 })} cr`;
 };
 
 export const formatUsdEstimate = (usd: number): string => {

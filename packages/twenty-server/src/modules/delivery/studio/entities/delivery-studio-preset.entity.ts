@@ -13,7 +13,8 @@ export type StudioPresetKind =
   | 'VIDEO_GENERATION'
   | 'TEXT_HOOK'
   | 'CASTING_PERSONA'
-  | 'ENVIRONMENT';
+  | 'ENVIRONMENT'
+  | 'END_SCREEN';
 
 export type StudioPresetConfig = {
   // Character Sheet dynamic options

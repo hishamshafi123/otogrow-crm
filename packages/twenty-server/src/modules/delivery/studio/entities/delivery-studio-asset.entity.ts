@@ -10,7 +10,13 @@ import { WorkspaceRelatedEntity } from 'src/engine/workspace-manager/types/works
 import { type DeliverableMediaMeta } from 'src/modules/delivery/deliverables/entities/delivery-deliverable.entity';
 import { type StagedProviderUrlMap } from 'src/modules/delivery/studio/entities/delivery-studio-reference-video.entity';
 
-export type StudioAssetKind = 'CHARACTER_SHEET' | 'GENERATED_VIDEO';
+export type StudioAssetKind =
+  | 'CHARACTER_SHEET'
+  | 'GENERATED_VIDEO'
+  | 'END_SCREEN_IMAGE'
+  | 'END_SCREEN_VIDEO'
+  | 'AVATAR_IMAGE'
+  | 'ENVIRONMENT_IMAGE';
 
 @Entity({ name: 'deliveryStudioAsset', schema: 'core' })
 @Index(['workspaceId', 'id'], { unique: true })

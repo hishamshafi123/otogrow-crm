@@ -155,3 +155,18 @@ export const DELETE_DELIVERY_CONTENT_METRIC_SNAPSHOT = gql`
     deleteDeliveryContentMetricSnapshot(id: $id)
   }
 `;
+
+export const GET_DELIVERY_PORTAL_DRIVE_REVIEWS = gql`
+  query DeliveryPortalDriveReviews($companyId: String!) {
+    deliveryPortalDriveReviews(companyId: $companyId)
+  }
+`;
+
+export const RESOLVE_DELIVERY_PORTAL_DRIVE_REVIEW = gql`
+  mutation ResolveDeliveryPortalDriveReview(
+    $reviewId: String!
+    $resolved: Boolean!
+  ) {
+    resolveDeliveryPortalDriveReview(reviewId: $reviewId, resolved: $resolved)
+  }
+`;

@@ -24,6 +24,9 @@ import {
   type StudioPresetDTO,
   studioMediaUrl,
 } from '@/delivery/studio/delivery-studio.types';
+import { type HookStyleConfig } from '@/delivery/deliverables/delivery-deliverables.types';
+import { renderHookOverlayToPngBlob } from '@/delivery/deliverables/renderHookOverlayCanvas';
+import { DeliveryStudioFontPicker } from '@/delivery/studio/DeliveryStudioFontPicker';
 import { DeliveryStudioVideoEditorModal } from '@/delivery/studio/DeliveryStudioVideoEditorModal';
 import { uploadStudioMultipart } from '@/delivery/studio/studio-upload';
 
@@ -82,8 +85,15 @@ const StyledUploadLabel = styled.label<{ disabled?: boolean }>`
 const StyledStageGrid = styled.div`
   align-items: start;
   display: grid;
-  gap: 24px;
-  grid-template-columns: minmax(280px, 340px) minmax(0, 1fr);
+  gap: 20px;
+  grid-template-columns: minmax(270px, 340px) minmax(0, 1fr);
+
+  @media (min-width: 961px) {
+    align-items: stretch;
+    height: calc(100vh - 205px);
+    min-height: 540px;
+    overflow: hidden;
+  }
 
   @media (max-width: 960px) {
     grid-template-columns: 1fr;
@@ -96,6 +106,13 @@ const StyledPreviewColumn = styled.div`
   gap: 10px;
   position: sticky;
   top: 12px;
+
+  @media (min-width: 961px) {
+    height: 100%;
+    justify-content: flex-start;
+    overflow: hidden;
+    position: static;
+  }
 `;
 
 const StyledVideoFrame = styled.div`
@@ -103,10 +120,18 @@ const StyledVideoFrame = styled.div`
   background: #0b0c10;
   border: 1px solid ${themeCssVariables.border.color.medium};
   border-radius: 14px;
+  margin: 0 auto;
+  max-height: calc(100vh - 265px);
+  max-width: 100%;
   overflow: hidden;
   position: relative;
   user-select: none;
   width: 100%;
+
+  @media (min-width: 961px) {
+    height: min(100%, calc(100vh - 265px));
+    width: auto;
+  }
 
   video {
     display: block;
@@ -137,7 +162,15 @@ const StyledPreviewCaption = styled.div`
 const StyledRightColumn = styled.div`
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: 14px;
+  min-width: 0;
+
+  @media (min-width: 961px) {
+    height: 100%;
+    overflow-y: auto;
+    padding-bottom: 16px;
+    padding-right: 6px;
+  }
 `;
 
 const StyledPanel = styled.div`
@@ -426,6 +459,10 @@ type OverlayVisualStyle = {
   presetKey: 'TIKTOK_PILL' | 'IG_SHADOW' | 'AD_BOX' | 'EDITORIAL' | 'BRAND_KIT';
   fontFamily: string;
   fontSizePct: number;
+  fontWeight: number;
+  lineHeight: number;
+  textAlign: 'left' | 'center' | 'right';
+  uppercase: boolean;
   textColor: string;
   backgroundColor: string;
   backgroundOpacity: number;
@@ -433,8 +470,11 @@ type OverlayVisualStyle = {
   yPct: number;
   maxWidthPct: number;
   backgroundRadiusPx: number;
+  paddingXPx: number;
+  paddingYPx: number;
   strokeWidthPx: number;
   strokeColor: string;
+  shadowEnabled: boolean;
 };
 
 const STYLE_PRESET_MAP: Record<
@@ -449,6 +489,9 @@ const STYLE_PRESET_MAP: Record<
       backgroundOpacity: 0.96,
       backgroundRadiusPx: 14,
       strokeWidthPx: 0,
+      shadowEnabled: false,
+      uppercase: false,
+      fontWeight: 700,
     },
   },
   IG_SHADOW: {
@@ -459,6 +502,9 @@ const STYLE_PRESET_MAP: Record<
       backgroundOpacity: 0,
       backgroundRadiusPx: 0,
       strokeWidthPx: 0,
+      shadowEnabled: true,
+      uppercase: false,
+      fontWeight: 700,
     },
   },
   AD_BOX: {
@@ -469,6 +515,9 @@ const STYLE_PRESET_MAP: Record<
       backgroundOpacity: 0.72,
       backgroundRadiusPx: 12,
       strokeWidthPx: 0,
+      shadowEnabled: false,
+      uppercase: false,
+      fontWeight: 800,
     },
   },
   EDITORIAL: {
@@ -480,6 +529,9 @@ const STYLE_PRESET_MAP: Record<
       backgroundRadiusPx: 0,
       strokeWidthPx: 3,
       strokeColor: '#000000',
+      shadowEnabled: true,
+      uppercase: true,
+      fontWeight: 800,
     },
   },
   BRAND_KIT: {
@@ -490,6 +542,9 @@ const STYLE_PRESET_MAP: Record<
       backgroundOpacity: 0.94,
       backgroundRadiusPx: 14,
       strokeWidthPx: 0,
+      shadowEnabled: false,
+      uppercase: false,
+      fontWeight: 800,
     },
   },
 };
@@ -498,6 +553,10 @@ const DEFAULT_VISUAL_STYLE: OverlayVisualStyle = {
   presetKey: 'TIKTOK_PILL',
   fontFamily: 'Inter, -apple-system, BlinkMacSystemFont, sans-serif',
   fontSizePct: 4.4,
+  fontWeight: 700,
+  lineHeight: 1.24,
+  textAlign: 'center',
+  uppercase: false,
   textColor: '#111111',
   backgroundColor: '#FFFFFF',
   backgroundOpacity: 0.96,
@@ -505,9 +564,26 @@ const DEFAULT_VISUAL_STYLE: OverlayVisualStyle = {
   yPct: 24,
   maxWidthPct: 82,
   backgroundRadiusPx: 14,
+  paddingXPx: 24,
+  paddingYPx: 14,
   strokeWidthPx: 0,
   strokeColor: '#000000',
+  shadowEnabled: false,
 };
+
+const blobToDataUrl = (blob: Blob): Promise<string> =>
+  new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onloadend = () => {
+      if (typeof reader.result === 'string') {
+        resolve(reader.result);
+      } else {
+        reject(new Error('Could not encode overlay PNG.'));
+      }
+    };
+    reader.onerror = () => reject(new Error('Failed to read overlay PNG blob.'));
+    reader.readAsDataURL(blob);
+  });
 
 const hexToRgba = (hex: string, alpha: number): string => {
   const clean = hex.replace('#', '');
@@ -655,63 +731,170 @@ const StyledDriveSearchInput = styled.input`
   width: 100%;
 `;
 
-const StyledDriveFolderList = styled.div`
+const StyledSavingPathLine = styled.div`
+  background: ${themeCssVariables.background.primary};
+  border: 1px dashed ${themeCssVariables.border.color.medium};
+  border-radius: 8px;
+  color: ${themeCssVariables.font.color.secondary};
+  font-size: 11px;
+  line-height: 1.45;
+  padding: 7px 10px;
+
+  strong {
+    color: ${themeCssVariables.font.color.primary};
+  }
+`;
+
+const StyledDriveSectionLabel = styled.div`
+  align-items: center;
+  color: ${themeCssVariables.font.color.tertiary};
+  display: flex;
+  font-size: 10px;
+  font-weight: 700;
+  justify-content: space-between;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+`;
+
+const StyledDrivePillWrap = styled.div`
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  max-height: 120px;
+  overflow-y: auto;
+  padding: 2px 0;
+`;
+
+const StyledDriveEntryPill = styled.button<{
+  $active?: boolean;
+  $kind?: 'folder' | 'file' | 'new';
+}>`
+  align-items: center;
+  background: ${({ $active, $kind }) =>
+    $active
+      ? themeCssVariables.background.transparent.blue
+      : $kind === 'new'
+        ? themeCssVariables.color.transparent.green3
+        : themeCssVariables.background.primary};
+  border: 1px solid
+    ${({ $active, $kind }) =>
+      $active
+        ? themeCssVariables.color.blue
+        : $kind === 'new'
+          ? themeCssVariables.color.green8
+          : themeCssVariables.border.color.medium};
+  border-radius: 999px;
+  color: ${({ $active, $kind }) =>
+    $active
+      ? themeCssVariables.color.blue
+      : $kind === 'new'
+        ? themeCssVariables.color.green11
+        : themeCssVariables.font.color.primary};
+  cursor: ${({ $kind }) => ($kind === 'file' ? 'default' : 'pointer')};
+  display: inline-flex;
+  font-size: 11px;
+  font-weight: ${({ $active, $kind }) =>
+    $active || $kind === 'new' ? 600 : 500};
+  gap: 4px;
+  max-width: 180px;
+  overflow: hidden;
+  padding: 3px 9px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+
+  &:hover {
+    border-color: ${({ $kind }) =>
+      $kind === 'file'
+        ? themeCssVariables.border.color.medium
+        : themeCssVariables.color.blue};
+  }
+`;
+
+const StyledSmartNameRow = styled.div`
+  align-items: center;
+  display: flex;
+  gap: 8px;
+
+  label {
+    color: ${themeCssVariables.font.color.secondary};
+    font-size: 11px;
+    font-weight: 600;
+    white-space: nowrap;
+  }
+
+  input {
+    background: ${themeCssVariables.background.primary};
+    border: 1px solid ${themeCssVariables.border.color.medium};
+    border-radius: 7px;
+    color: ${themeCssVariables.font.color.primary};
+    flex: 1;
+    font-size: 12px;
+    font-weight: 600;
+    padding: 6px 9px;
+  }
+`;
+
+const StyledIncludeOriginalToggle = styled.label`
+  align-items: center;
   background: ${themeCssVariables.background.primary};
   border: 1px solid ${themeCssVariables.border.color.light};
   border-radius: 8px;
-  display: flex;
-  flex-direction: column;
-  max-height: 170px;
-  overflow-y: auto;
-`;
-
-const StyledDriveFolderOption = styled.button<{ $active?: boolean }>`
-  align-items: center;
-  background: ${({ $active }) =>
-    $active
-      ? themeCssVariables.background.transparent.blue
-      : 'transparent'};
-  border: none;
-  border-bottom: 1px solid ${themeCssVariables.border.color.light};
-  color: ${({ $active }) =>
-    $active
-      ? themeCssVariables.color.blue
-      : themeCssVariables.font.color.primary};
+  color: ${themeCssVariables.font.color.primary};
   cursor: pointer;
   display: flex;
   font-size: 12px;
-  font-weight: ${({ $active }) => ($active ? 600 : 500)};
-  gap: 6px;
-  justify-content: space-between;
-  padding: 7px 9px;
-  text-align: left;
-  width: 100%;
+  font-weight: 500;
+  gap: 8px;
+  padding: 8px 10px;
+  user-select: none;
 
-  &:last-child {
-    border-bottom: none;
-  }
-
-  &:hover {
-    background: ${({ $active }) =>
-      $active
-        ? themeCssVariables.background.transparent.blue
-        : themeCssVariables.background.secondary};
+  input[type='checkbox'] {
+    accent-color: ${themeCssVariables.color.blue};
+    cursor: pointer;
+    height: 15px;
+    margin: 0;
+    width: 15px;
   }
 
   small {
     color: ${themeCssVariables.font.color.tertiary};
-    flex-shrink: 0;
+    display: block;
     font-size: 10px;
-    font-weight: 500;
+    font-weight: 400;
   }
 `;
 
-const StyledSavingPathLine = styled.div`
-  color: ${themeCssVariables.font.color.secondary};
+const StyledHookMiniBtn = styled.button<{ $danger?: boolean }>`
+  align-items: center;
+  background: transparent;
+  border: 1px solid ${themeCssVariables.border.color.light};
+  border-radius: 5px;
+  color: ${({ $danger }) =>
+    $danger
+      ? themeCssVariables.color.red11
+      : themeCssVariables.font.color.tertiary};
+  cursor: pointer;
+  display: inline-flex;
+  flex-shrink: 0;
   font-size: 11px;
+  height: 22px;
+  justify-content: center;
+  padding: 0 5px;
 
-  strong {
-    color: ${themeCssVariables.font.color.primary};
+  &:hover:not(:disabled) {
+    background: ${({ $danger }) =>
+      $danger
+        ? themeCssVariables.color.transparent.red3
+        : themeCssVariables.background.tertiary};
+    color: ${({ $danger }) =>
+      $danger
+        ? themeCssVariables.color.red11
+        : themeCssVariables.font.color.primary};
+  }
+
+  &:disabled {
+    cursor: not-allowed;
+    opacity: 0.35;
   }
 `;
 
@@ -827,14 +1010,19 @@ export const DeliveryStudioHooksStage = ({
   const [currentVideoTime, setCurrentVideoTime] = useState(0);
   const [isPlaying, setIsPlaying] = useState(false);
 
-  // Drive folder selection + live search
+  // Drive folder selection + smart auto-numbering + live search
   const [selectedRootFolderId, setSelectedRootFolderId] = useState('');
+  const [selectedMonthFolderId, setSelectedMonthFolderId] = useState('');
   const [driveMode, setDriveMode] = useState<'AUTO' | 'EXISTING' | 'CUSTOM'>(
     'AUTO',
   );
   const [selectedDriveFolderId, setSelectedDriveFolderId] = useState('');
   const [selectedDriveFolderName, setSelectedDriveFolderName] = useState('');
   const [customSubfolderName, setCustomSubfolderName] = useState('');
+  const [smartNameInput, setSmartNameInput] = useState('');
+  const [smartNameTouched, setSmartNameTouched] = useState(false);
+  const [includeOriginalInVariationFolder, setIncludeOriginalInVariationFolder] =
+    useState(false);
   const [driveSearchInput, setDriveSearchInput] = useState('');
   const [debouncedDriveSearch, setDebouncedDriveSearch] = useState('');
 
@@ -847,10 +1035,13 @@ export const DeliveryStudioHooksStage = ({
 
   useEffect(() => {
     setSelectedRootFolderId('');
+    setSelectedMonthFolderId('');
     setDriveMode('AUTO');
     setSelectedDriveFolderId('');
     setSelectedDriveFolderName('');
     setCustomSubfolderName('');
+    setSmartNameInput('');
+    setSmartNameTouched(false);
     setDriveSearchInput('');
     setDebouncedDriveSearch('');
   }, [companyId]);
@@ -876,6 +1067,10 @@ export const DeliveryStudioHooksStage = ({
     const cfg = hookDefault.styleConfig ?? {};
     setVisualStyle((prev) => ({
       ...prev,
+      fontFamily:
+        typeof cfg.fontFamily === 'string' && cfg.fontFamily.trim()
+          ? cfg.fontFamily
+          : prev.fontFamily,
       fontSizePct:
         typeof cfg.fontSizePct === 'number' ? cfg.fontSizePct : prev.fontSizePct,
       textColor:
@@ -902,6 +1097,30 @@ export const DeliveryStudioHooksStage = ({
         typeof cfg.strokeWidthPx === 'number'
           ? cfg.strokeWidthPx
           : prev.strokeWidthPx,
+      strokeColor:
+        typeof cfg.strokeColor === 'string'
+          ? cfg.strokeColor
+          : prev.strokeColor,
+      fontWeight:
+        typeof cfg.fontWeight === 'number' ? cfg.fontWeight : prev.fontWeight,
+      lineHeight:
+        typeof cfg.lineHeight === 'number' ? cfg.lineHeight : prev.lineHeight,
+      textAlign:
+        cfg.textAlign === 'left' ||
+        cfg.textAlign === 'center' ||
+        cfg.textAlign === 'right'
+          ? cfg.textAlign
+          : prev.textAlign,
+      uppercase:
+        typeof cfg.uppercase === 'boolean' ? cfg.uppercase : prev.uppercase,
+      paddingXPx:
+        typeof cfg.paddingXPx === 'number' ? cfg.paddingXPx : prev.paddingXPx,
+      paddingYPx:
+        typeof cfg.paddingYPx === 'number' ? cfg.paddingYPx : prev.paddingYPx,
+      shadowEnabled:
+        typeof cfg.shadowEnabled === 'boolean'
+          ? cfg.shadowEnabled
+          : prev.shadowEnabled,
     }));
     if (typeof hookDefault.startSec === 'number') {
       setStartSec(hookDefault.startSec);
@@ -926,6 +1145,7 @@ export const DeliveryStudioHooksStage = ({
       companyId: companyId ?? '',
       search: debouncedDriveSearch || null,
       rootFolderId: selectedRootFolderId || null,
+      folderId: selectedMonthFolderId || null,
     },
     skip: !companyId,
     fetchPolicy: 'cache-and-network',
@@ -957,7 +1177,21 @@ export const DeliveryStudioHooksStage = ({
   const hookProject = hookProjectQuery.data?.deliveryStudioHookProject ?? null;
   const driveInfo = driveFoldersQuery.data?.deliveryStudioClientDriveFolders;
   const driveRootSubfolders = driveInfo?.subfolders ?? driveInfo?.folders ?? [];
-  const driveMonthSubfolders = driveInfo?.monthSubfolders ?? [];
+  const driveMonthItems = driveInfo?.monthItems ?? [];
+  const nextDriveSequence = driveInfo?.nextSequenceNumber ?? 1;
+  const activeMonthFolder =
+    driveInfo?.selectedFolder ?? driveInfo?.matchedMonthFolder ?? null;
+
+  useEffect(() => {
+    if (!smartNameTouched && driveInfo?.nextSequenceNumber) {
+      setSmartNameInput(String(driveInfo.nextSequenceNumber));
+    }
+  }, [
+    driveInfo?.nextSequenceNumber,
+    driveInfo?.selectedRootFolderId,
+    activeMonthFolder?.id,
+    smartNameTouched,
+  ]);
 
   // Reset hook list when switching to a different generated video
   useEffect(() => {
@@ -1346,10 +1580,19 @@ export const DeliveryStudioHooksStage = ({
         hookText: s.hookText,
         angleTag: s.angleTag ?? '',
         rationale: s.rationale ?? '',
-        selected: idx < 3,
+        selected: hooks.length === 0 ? idx < 3 : false,
       }));
-      setHooks(mapped);
-      setPreviewHookId(mapped[0]?.id ?? null);
+      setHooks((prev) => {
+        if (prev.length === 0) return mapped;
+        const seen = new Set(
+          prev.map((h) => h.hookText.trim().toLowerCase()),
+        );
+        const fresh = mapped.filter(
+          (m) => !seen.has(m.hookText.trim().toLowerCase()),
+        );
+        return [...prev, ...fresh];
+      });
+      setPreviewHookId((prev) => prev ?? mapped[0]?.id ?? null);
       void hookProjectQuery.refetch();
     } catch (err) {
       setError(
@@ -1358,6 +1601,29 @@ export const DeliveryStudioHooksStage = ({
     } finally {
       setBusySuggest(false);
     }
+  };
+
+  const handleMoveHook = (id: string, delta: -1 | 1) => {
+    setHooks((prev) => {
+      const idx = prev.findIndex((h) => h.id === id);
+      if (idx < 0) return prev;
+      const nextIdx = idx + delta;
+      if (nextIdx < 0 || nextIdx >= prev.length) return prev;
+      const copy = [...prev];
+      const [item] = copy.splice(idx, 1);
+      copy.splice(nextIdx, 0, item);
+      return copy;
+    });
+  };
+
+  const handleDeleteHook = (id: string) => {
+    setHooks((prev) => {
+      const next = prev.filter((h) => h.id !== id);
+      if (previewHookId === id) {
+        setPreviewHookId(next[0]?.id ?? null);
+      }
+      return next;
+    });
   };
 
   const handleAddCustomHook = (e: React.FormEvent) => {
@@ -1385,9 +1651,14 @@ export const DeliveryStudioHooksStage = ({
     }));
   };
 
-  const buildStylePayload = () => ({
+  const buildStylePayload = (): HookStyleConfig => ({
+    preset: visualStyle.presetKey,
     fontFamily: visualStyle.fontFamily,
     fontSizePct: visualStyle.fontSizePct,
+    fontWeight: visualStyle.fontWeight,
+    lineHeight: visualStyle.lineHeight,
+    textAlign: visualStyle.textAlign,
+    uppercase: visualStyle.uppercase,
     textColor: visualStyle.textColor,
     backgroundColor: visualStyle.backgroundColor,
     backgroundOpacity: visualStyle.backgroundOpacity,
@@ -1395,8 +1666,13 @@ export const DeliveryStudioHooksStage = ({
     yPct: visualStyle.yPct,
     maxWidthPct: visualStyle.maxWidthPct,
     backgroundRadiusPx: visualStyle.backgroundRadiusPx,
+    paddingXPx: visualStyle.paddingXPx,
+    paddingYPx: visualStyle.paddingYPx,
     strokeWidthPx: visualStyle.strokeWidthPx,
     strokeColor: visualStyle.strokeColor,
+    shadowEnabled: visualStyle.shadowEnabled,
+    fadeInSec: 0.15,
+    fadeOutSec: 0.15,
   });
 
   const handleSaveClientDefault = async () => {
@@ -1425,30 +1701,67 @@ export const DeliveryStudioHooksStage = ({
     }
   };
 
-  const resolveDriveRoutingInput = () => {
+  const effectiveSmartName =
+    smartNameInput.trim() || String(nextDriveSequence || 1);
+
+  const parsedSmartSeqNum = /^\d+$/.test(effectiveSmartName)
+    ? Number.parseInt(effectiveSmartName, 10)
+    : nextDriveSequence;
+
+  const resolveDriveRoutingInput = (withVariations: boolean) => {
     const activeRootFolderId =
       driveInfo?.selectedRootFolderId ||
       selectedRootFolderId ||
       driveInfo?.rootFolderId ||
       null;
+    const containerFolderId =
+      selectedMonthFolderId || activeMonthFolder?.id || null;
+
     if (driveMode === 'EXISTING' && selectedDriveFolderId) {
       return {
         driveRootFolderId: activeRootFolderId,
         driveTargetFolderId: selectedDriveFolderId,
         driveSubfolderName: null,
+        driveSequenceNumber: parsedSmartSeqNum,
+        ...(withVariations
+          ? {
+              driveItemFolderName: effectiveSmartName,
+              includeOriginalInVariationFolder,
+            }
+          : { driveFileBaseName: effectiveSmartName }),
       };
     }
+
     if (driveMode === 'CUSTOM' && customSubfolderName.trim()) {
+      const customName = customSubfolderName.trim();
       return {
         driveRootFolderId: activeRootFolderId,
-        driveTargetFolderId: null,
-        driveSubfolderName: customSubfolderName.trim(),
+        driveTargetFolderId: containerFolderId,
+        driveSubfolderName: withVariations ? null : customName,
+        driveSequenceNumber: parsedSmartSeqNum,
+        ...(withVariations
+          ? {
+              driveItemFolderName: customName,
+              includeOriginalInVariationFolder,
+            }
+          : { driveFileBaseName: effectiveSmartName }),
       };
     }
+
+    // Smart Auto mode:
+    // - 0 hooks -> directly inside selected month folder as "<nextSeq>.mp4" (e.g. November / 21.mp4)
+    // - 1+ hooks -> creates folder "<nextSeq>/" inside month folder with v1.mp4, v2.mp4, v3.mp4 (+ optional original.mp4)
     return {
       driveRootFolderId: activeRootFolderId,
-      driveTargetFolderId: null,
-      driveSubfolderName: productNameFromMeta || null,
+      driveTargetFolderId: containerFolderId,
+      driveSubfolderName: null,
+      driveSequenceNumber: parsedSmartSeqNum,
+      ...(withVariations
+        ? {
+            driveItemFolderName: effectiveSmartName,
+            includeOriginalInVariationFolder,
+          }
+        : { driveFileBaseName: effectiveSmartName }),
     };
   };
 
@@ -1456,10 +1769,11 @@ export const DeliveryStudioHooksStage = ({
     setError(null);
     setFeedback(null);
     setBusySave(true);
-    const driveRouting = resolveDriveRoutingInput();
+    const hasVariations = selectedHooks.length > 0;
+    const driveRouting = resolveDriveRoutingInput(hasVariations);
 
     try {
-      if (selectedHooks.length === 0) {
+      if (!hasVariations) {
         // 0 hooks selected -> save clean approved raw video straight to Drive
         const res = await saveVideoToDriveMutation({
           variables: {
@@ -1472,12 +1786,43 @@ export const DeliveryStudioHooksStage = ({
         const synced = res.data?.saveDeliveryStudioVideoToDrive?.queuedDriveSync;
         setFeedback(
           synced
-            ? 'Approved video queued for Google Drive sync.'
+            ? `Queued "${effectiveSmartName}.mp4" for Google Drive sync.`
             : 'Video saved to Deliverables (connect Google Drive to auto-sync).',
         );
+        void driveFoldersQuery.refetch();
         await onRefreshWorkspace();
         return;
       }
+
+      // Render native-resolution WYSIWYG Canvas PNG overlays for every selected hook
+      // so Google Fonts & custom uploaded TTF/OTF fonts match preview 100% in final MP4s!
+      const fullStyle = buildStylePayload();
+      const targetWidth = selectedVideo.mediaMeta?.width || 1080;
+      const targetHeight = selectedVideo.mediaMeta?.height || 1920;
+      const preparedHooks = await Promise.all(
+        selectedHooks.map(async (h) => {
+          let overlayPngDataUrl: string | undefined;
+          try {
+            const blob = await renderHookOverlayToPngBlob({
+              width: targetWidth,
+              height: targetHeight,
+              hookText: h.hookText.trim(),
+              style: fullStyle,
+            });
+            overlayPngDataUrl = await blobToDataUrl(blob);
+          } catch {
+            // Fall back to server-side renderer if browser canvas fails
+          }
+          return {
+            hookText: h.hookText.trim(),
+            angleTag: h.angleTag,
+            rationale: h.rationale,
+            startSec,
+            endSec: Number((startSec + durationSec).toFixed(2)),
+            ...(overlayPngDataUrl ? { overlayPngDataUrl } : {}),
+          };
+        }),
+      );
 
       // N hooks selected -> render N variations via FFmpeg & sync all to Drive
       await renderHooksMutation({
@@ -1485,23 +1830,18 @@ export const DeliveryStudioHooksStage = ({
           input: {
             assetId: selectedVideo.id,
             stylePreset: visualStyle.presetKey,
-            styleConfig: buildStylePayload(),
+            styleConfig: fullStyle,
             syncToDrive: true,
             ...driveRouting,
-            hooks: selectedHooks.map((h) => ({
-              hookText: h.hookText.trim(),
-              angleTag: h.angleTag,
-              rationale: h.rationale,
-              startSec,
-              endSec: Number((startSec + durationSec).toFixed(2)),
-            })),
+            hooks: preparedHooks,
           },
         },
       });
       setFeedback(
-        `Rendering ${selectedHooks.length} variation${selectedHooks.length === 1 ? '' : 's'} & syncing to Google Drive…`,
+        `Rendering ${selectedHooks.length} variation${selectedHooks.length === 1 ? '' : 's'}${includeOriginalInVariationFolder ? ' + original.mp4' : ''} into folder "${effectiveSmartName}" & syncing to Google Drive…`,
       );
       await hookProjectQuery.refetch();
+      void driveFoldersQuery.refetch();
       await onRefreshWorkspace();
     } catch (err) {
       setError(
@@ -1595,23 +1935,32 @@ export const DeliveryStudioHooksStage = ({
                   color: visualStyle.textColor,
                   fontFamily: visualStyle.fontFamily,
                   fontSize: `${previewFontPx}px`,
-                  fontWeight: 700,
-                  lineHeight: 1.24,
+                  fontWeight: visualStyle.fontWeight,
+                  lineHeight: visualStyle.lineHeight,
                   padding:
                     visualStyle.backgroundOpacity > 0.01
                       ? '7px 12px'
                       : '2px 4px',
-                  textAlign: 'center',
-                  textShadow:
+                  textAlign: visualStyle.textAlign,
+                  textTransform: visualStyle.uppercase ? 'uppercase' : 'none',
+                  WebkitTextStroke:
                     visualStyle.strokeWidthPx > 0
-                      ? `0 0 2px ${visualStyle.strokeColor}, 0 2px 6px rgba(0,0,0,0.75)`
-                      : visualStyle.backgroundOpacity <= 0.01
-                        ? '0 2px 8px rgba(0,0,0,0.75)'
-                        : 'none',
+                      ? `${Math.min(3, visualStyle.strokeWidthPx * 0.6)}px ${visualStyle.strokeColor}`
+                      : undefined,
+                  textShadow:
+                    visualStyle.shadowEnabled ||
+                    visualStyle.strokeWidthPx > 0 ||
+                    visualStyle.backgroundOpacity <= 0.01
+                      ? visualStyle.strokeWidthPx > 0
+                        ? `0 0 2px ${visualStyle.strokeColor}, 0 2px 6px rgba(0,0,0,0.75)`
+                        : '0 2px 8px rgba(0,0,0,0.75)'
+                      : 'none',
                   wordBreak: 'break-word',
                 }}
               >
-                {activePreviewHook.hookText}
+                {visualStyle.uppercase
+                  ? activePreviewHook.hookText.toUpperCase()
+                  : activePreviewHook.hookText}
               </div>
             </StyledOverlayAnchor>
           )}
@@ -1767,7 +2116,7 @@ export const DeliveryStudioHooksStage = ({
 
           {hooks.length > 0 && (
             <StyledHookList>
-              {hooks.map((item) => (
+              {hooks.map((item, index) => (
                 <StyledHookRow
                   key={item.id}
                   data-selected={item.selected}
@@ -1807,6 +2156,39 @@ export const DeliveryStudioHooksStage = ({
                   {item.angleTag && (
                     <StyledAnglePill>{item.angleTag}</StyledAnglePill>
                   )}
+                  <StyledHookMiniBtn
+                    type="button"
+                    disabled={index === 0}
+                    title="Move hook up"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      handleMoveHook(item.id, -1);
+                    }}
+                  >
+                    ↑
+                  </StyledHookMiniBtn>
+                  <StyledHookMiniBtn
+                    type="button"
+                    disabled={index === hooks.length - 1}
+                    title="Move hook down"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      handleMoveHook(item.id, 1);
+                    }}
+                  >
+                    ↓
+                  </StyledHookMiniBtn>
+                  <StyledHookMiniBtn
+                    type="button"
+                    $danger
+                    title="Delete hook"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      handleDeleteHook(item.id);
+                    }}
+                  >
+                    ×
+                  </StyledHookMiniBtn>
                 </StyledHookRow>
               ))}
             </StyledHookList>
@@ -1859,6 +2241,19 @@ export const DeliveryStudioHooksStage = ({
                 ))}
               </StyledPresetRow>
 
+              <StyledMiniField>
+                Font family (Google Fonts &amp; Custom TTF/OTF)
+                <DeliveryStudioFontPicker
+                  value={visualStyle.fontFamily}
+                  onChange={(fontStack) =>
+                    setVisualStyle((prev) => ({
+                      ...prev,
+                      fontFamily: fontStack,
+                    }))
+                  }
+                />
+              </StyledMiniField>
+
               <StyledStyleGrid>
                 <StyledMiniField>
                   Font size ({visualStyle.fontSizePct.toFixed(1)}%)
@@ -1877,6 +2272,22 @@ export const DeliveryStudioHooksStage = ({
                   />
                 </StyledMiniField>
                 <StyledMiniField>
+                  Font weight ({visualStyle.fontWeight})
+                  <input
+                    type="range"
+                    min={400}
+                    max={900}
+                    step={100}
+                    value={visualStyle.fontWeight}
+                    onChange={(e) =>
+                      setVisualStyle((prev) => ({
+                        ...prev,
+                        fontWeight: Number(e.target.value),
+                      }))
+                    }
+                  />
+                </StyledMiniField>
+                <StyledMiniField>
                   Vertical position ({visualStyle.yPct}%)
                   <input
                     type="range"
@@ -1888,6 +2299,115 @@ export const DeliveryStudioHooksStage = ({
                       setVisualStyle((prev) => ({
                         ...prev,
                         yPct: Number(e.target.value),
+                      }))
+                    }
+                  />
+                </StyledMiniField>
+                <StyledMiniField>
+                  Horizontal position ({visualStyle.xPct}%)
+                  <input
+                    type="range"
+                    min={15}
+                    max={85}
+                    step={1}
+                    value={visualStyle.xPct}
+                    onChange={(e) =>
+                      setVisualStyle((prev) => ({
+                        ...prev,
+                        xPct: Number(e.target.value),
+                      }))
+                    }
+                  />
+                </StyledMiniField>
+                <StyledMiniField>
+                  Box width ({visualStyle.maxWidthPct}%)
+                  <input
+                    type="range"
+                    min={45}
+                    max={95}
+                    step={1}
+                    value={visualStyle.maxWidthPct}
+                    onChange={(e) =>
+                      setVisualStyle((prev) => ({
+                        ...prev,
+                        maxWidthPct: Number(e.target.value),
+                      }))
+                    }
+                  />
+                </StyledMiniField>
+                <StyledMiniField>
+                  Line height ({visualStyle.lineHeight.toFixed(2)})
+                  <input
+                    type="range"
+                    min={1.0}
+                    max={1.6}
+                    step={0.04}
+                    value={visualStyle.lineHeight}
+                    onChange={(e) =>
+                      setVisualStyle((prev) => ({
+                        ...prev,
+                        lineHeight: Number(e.target.value),
+                      }))
+                    }
+                  />
+                </StyledMiniField>
+                <StyledMiniField>
+                  Bg opacity ({Math.round(visualStyle.backgroundOpacity * 100)}%)
+                  <input
+                    type="range"
+                    min={0}
+                    max={1}
+                    step={0.04}
+                    value={visualStyle.backgroundOpacity}
+                    onChange={(e) =>
+                      setVisualStyle((prev) => ({
+                        ...prev,
+                        backgroundOpacity: Number(e.target.value),
+                      }))
+                    }
+                  />
+                </StyledMiniField>
+                <StyledMiniField>
+                  Corner radius ({visualStyle.backgroundRadiusPx}px)
+                  <input
+                    type="range"
+                    min={0}
+                    max={32}
+                    step={2}
+                    value={visualStyle.backgroundRadiusPx}
+                    onChange={(e) =>
+                      setVisualStyle((prev) => ({
+                        ...prev,
+                        backgroundRadiusPx: Number(e.target.value),
+                      }))
+                    }
+                  />
+                </StyledMiniField>
+                <StyledMiniField>
+                  Outline width ({visualStyle.strokeWidthPx}px)
+                  <input
+                    type="range"
+                    min={0}
+                    max={8}
+                    step={1}
+                    value={visualStyle.strokeWidthPx}
+                    onChange={(e) =>
+                      setVisualStyle((prev) => ({
+                        ...prev,
+                        strokeWidthPx: Number(e.target.value),
+                      }))
+                    }
+                  />
+                </StyledMiniField>
+                <StyledMiniField>
+                  Outline color
+                  <input
+                    type="color"
+                    value={visualStyle.strokeColor}
+                    onChange={(e) =>
+                      setVisualStyle((prev) => ({
+                        ...prev,
+                        strokeColor: e.target.value,
                       }))
                     }
                   />
@@ -1948,6 +2468,45 @@ export const DeliveryStudioHooksStage = ({
                 </StyledMiniField>
               </StyledStyleGrid>
 
+              <StyledPresetRow>
+                {(['left', 'center', 'right'] as const).map((align) => (
+                  <StyledPresetChip
+                    key={align}
+                    type="button"
+                    data-active={visualStyle.textAlign === align}
+                    onClick={() =>
+                      setVisualStyle((prev) => ({ ...prev, textAlign: align }))
+                    }
+                  >
+                    Align {align}
+                  </StyledPresetChip>
+                ))}
+                <StyledPresetChip
+                  type="button"
+                  data-active={visualStyle.uppercase}
+                  onClick={() =>
+                    setVisualStyle((prev) => ({
+                      ...prev,
+                      uppercase: !prev.uppercase,
+                    }))
+                  }
+                >
+                  ALL CAPS
+                </StyledPresetChip>
+                <StyledPresetChip
+                  type="button"
+                  data-active={visualStyle.shadowEnabled}
+                  onClick={() =>
+                    setVisualStyle((prev) => ({
+                      ...prev,
+                      shadowEnabled: !prev.shadowEnabled,
+                    }))
+                  }
+                >
+                  Drop Shadow
+                </StyledPresetChip>
+              </StyledPresetRow>
+
               <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
                 <StyledSubtleButton
                   type="button"
@@ -1964,7 +2523,7 @@ export const DeliveryStudioHooksStage = ({
         <StyledPanel>
           <StyledPanelHeader>
             <div>
-              <h4>Google Drive Folder</h4>
+              <h4>Google Drive Save</h4>
               <span>
                 {driveInfo?.connected
                   ? driveInfo.clientMapped && driveInfo.rootFolderName
@@ -2012,9 +2571,11 @@ export const DeliveryStudioHooksStage = ({
                       }
                       onClick={() => {
                         setSelectedRootFolderId(rf.id);
+                        setSelectedMonthFolderId('');
                         setDriveMode('AUTO');
                         setSelectedDriveFolderId('');
                         setSelectedDriveFolderName('');
+                        setSmartNameTouched(false);
                       }}
                     >
                       <span>{rf.isDefault ? '★' : '📁'}</span>
@@ -2057,17 +2618,17 @@ export const DeliveryStudioHooksStage = ({
 
               {driveInfo.clientMapped && (
                 <div>
-                  Active month folder:{' '}
-                  {driveInfo.matchedMonthFolder ? (
+                  Target month folder:{' '}
+                  {activeMonthFolder ? (
                     <a
                       href={
-                        driveInfo.matchedMonthFolder.webViewLink ||
-                        `https://drive.google.com/drive/folders/${driveInfo.matchedMonthFolder.id}`
+                        activeMonthFolder.webViewLink ||
+                        `https://drive.google.com/drive/folders/${activeMonthFolder.id}`
                       }
                       rel="noreferrer"
                       target="_blank"
                     >
-                      ✓ 📁 {driveInfo.matchedMonthFolder.name} ↗
+                      ✓ 📁 {activeMonthFolder.name} ↗
                     </a>
                   ) : (
                     <strong>
@@ -2083,99 +2644,180 @@ export const DeliveryStudioHooksStage = ({
             <>
               <StyledDriveSearchInput
                 type="text"
-                placeholder="Search folders inside this client’s Drive…"
+                placeholder="Filter folders or items inside Drive…"
                 value={driveSearchInput}
                 onChange={(e) => setDriveSearchInput(e.target.value)}
               />
 
-              <StyledDriveFolderList>
-                <StyledDriveFolderOption
+              {driveRootSubfolders.length > 0 && (
+                <>
+                  <StyledDriveSectionLabel>
+                    <span>Month / Top Folders</span>
+                    <span>{driveRootSubfolders.length} folders</span>
+                  </StyledDriveSectionLabel>
+                  <StyledDrivePillWrap>
+                    {driveRootSubfolders.map((folder) => {
+                      const isActive =
+                        activeMonthFolder?.id === folder.id ||
+                        selectedMonthFolderId === folder.id;
+                      const isCurrentCycle =
+                        driveInfo.matchedMonthFolder?.id === folder.id;
+                      return (
+                        <StyledDriveEntryPill
+                          key={`month-tab:${folder.id}`}
+                          type="button"
+                          $kind="folder"
+                          $active={isActive}
+                          title={
+                            isCurrentCycle
+                              ? `${folder.name} (Current cycle)`
+                              : folder.name
+                          }
+                          onClick={() => {
+                            setSelectedMonthFolderId(folder.id);
+                            setDriveMode('AUTO');
+                            setSelectedDriveFolderId('');
+                            setSelectedDriveFolderName('');
+                            setSmartNameTouched(false);
+                          }}
+                        >
+                          <span>📁</span>
+                          <span>
+                            {folder.name}
+                            {isCurrentCycle ? ' ★' : ''}
+                          </span>
+                        </StyledDriveEntryPill>
+                      );
+                    })}
+                  </StyledDrivePillWrap>
+                </>
+              )}
+
+              <StyledDriveSectionLabel>
+                <span>
+                  Inside{' '}
+                  {activeMonthFolder?.name ||
+                    driveInfo.expectedMonthFolderName ||
+                    'Month Folder'}
+                </span>
+                <span>
+                  {driveFoldersQuery.loading
+                    ? 'Loading…'
+                    : `${driveInfo.monthFolderCount ?? 0} folders · ${driveInfo.monthVideoCount ?? 0} videos`}
+                </span>
+              </StyledDriveSectionLabel>
+
+              <StyledDrivePillWrap>
+                {driveMonthItems.map((entry) => {
+                  const isFolder = entry.kind === 'folder';
+                  const isSelectedExisting =
+                    isFolder &&
+                    driveMode === 'EXISTING' &&
+                    selectedDriveFolderId === entry.id;
+                  return (
+                    <StyledDriveEntryPill
+                      key={`entry:${entry.id}`}
+                      type="button"
+                      $kind={isFolder ? 'folder' : 'file'}
+                      $active={isSelectedExisting}
+                      title={
+                        isFolder
+                          ? `Folder "${entry.name}" — click to save directly inside this existing folder`
+                          : `Existing file: ${entry.name}`
+                      }
+                      onClick={() => {
+                        if (!isFolder) return;
+                        if (isSelectedExisting) {
+                          setDriveMode('AUTO');
+                          setSelectedDriveFolderId('');
+                          setSelectedDriveFolderName('');
+                          return;
+                        }
+                        setDriveMode('EXISTING');
+                        setSelectedDriveFolderId(entry.id);
+                        setSelectedDriveFolderName(
+                          `${activeMonthFolder?.name ?? 'Month'} / ${entry.name}`,
+                        );
+                      }}
+                    >
+                      <span>{isFolder ? '📁' : '🎬'}</span>
+                      <span>{entry.name}</span>
+                    </StyledDriveEntryPill>
+                  );
+                })}
+
+                <StyledDriveEntryPill
                   type="button"
+                  $kind="new"
                   $active={driveMode === 'AUTO'}
+                  title="Auto-save with next available number"
                   onClick={() => {
                     setDriveMode('AUTO');
                     setSelectedDriveFolderId('');
                     setSelectedDriveFolderName('');
+                    setSmartNameInput(String(nextDriveSequence));
+                    setSmartNameTouched(false);
                   }}
                 >
+                  <span>✦</span>
                   <span>
-                    ✦ Auto ({driveInfo.matchedMonthFolder?.name || driveInfo.expectedMonthFolderName || 'Active Month'}
-                    {productNameFromMeta ? ` / ${productNameFromMeta}` : ''})
+                    {selectedHooks.length > 0
+                      ? `+ New folder ${effectiveSmartName}/`
+                      : `+ New ${effectiveSmartName}.mp4`}
                   </span>
-                  <small>Recommended</small>
-                </StyledDriveFolderOption>
+                </StyledDriveEntryPill>
+              </StyledDrivePillWrap>
 
-                {driveMonthSubfolders.map((folder) => {
-                  const isActive =
-                    driveMode === 'EXISTING' &&
-                    selectedDriveFolderId === folder.id;
-                  return (
-                    <StyledDriveFolderOption
-                      key={`month:${folder.id}`}
-                      type="button"
-                      $active={isActive}
-                      onClick={() => {
-                        setDriveMode('EXISTING');
-                        setSelectedDriveFolderId(folder.id);
-                        setSelectedDriveFolderName(
-                          `${driveInfo.matchedMonthFolder?.name ?? 'Month'} / ${folder.name}`,
-                        );
-                      }}
-                    >
-                      <span>📁 {folder.name}</span>
-                      <small>
-                        In {driveInfo.matchedMonthFolder?.name ?? 'Month'}
-                      </small>
-                    </StyledDriveFolderOption>
-                  );
-                })}
-
-                {driveRootSubfolders.map((folder) => {
-                  const isActive =
-                    driveMode === 'EXISTING' &&
-                    selectedDriveFolderId === folder.id;
-                  const isMatchedMonth =
-                    driveInfo.matchedMonthFolder?.id === folder.id;
-                  return (
-                    <StyledDriveFolderOption
-                      key={`root:${folder.id}`}
-                      type="button"
-                      $active={isActive}
-                      onClick={() => {
-                        setDriveMode('EXISTING');
-                        setSelectedDriveFolderId(folder.id);
-                        setSelectedDriveFolderName(folder.name);
-                      }}
-                    >
-                      <span>📁 {folder.name}</span>
-                      <small>
-                        {isMatchedMonth ? 'Active month' : 'Client root'}
-                      </small>
-                    </StyledDriveFolderOption>
-                  );
-                })}
-
-                <StyledDriveFolderOption
-                  type="button"
-                  $active={driveMode === 'CUSTOM'}
-                  onClick={() => {
-                    setDriveMode('CUSTOM');
-                    setSelectedDriveFolderId('');
-                    setSelectedDriveFolderName('');
-                  }}
-                >
-                  <span>+ New subfolder inside active month…</span>
-                  <small>Create</small>
-                </StyledDriveFolderOption>
-              </StyledDriveFolderList>
-
-              {driveMode === 'CUSTOM' && (
-                <StyledDriveSearchInput
+              <StyledSmartNameRow>
+                <label htmlFor="studio-smart-drive-name">
+                  {selectedHooks.length > 0 ? 'Folder #' : 'Video #'}
+                </label>
+                <input
+                  id="studio-smart-drive-name"
                   type="text"
-                  placeholder="Subfolder name (e.g. Winter Drop)"
-                  value={customSubfolderName}
-                  onChange={(e) => setCustomSubfolderName(e.target.value)}
+                  value={smartNameInput}
+                  placeholder={String(nextDriveSequence)}
+                  onChange={(e) => {
+                    setSmartNameInput(e.target.value);
+                    setSmartNameTouched(true);
+                    if (driveMode === 'CUSTOM') {
+                      setDriveMode('AUTO');
+                    }
+                  }}
                 />
+                {smartNameTouched &&
+                  smartNameInput.trim() !== String(nextDriveSequence) && (
+                    <StyledSubtleButton
+                      type="button"
+                      onClick={() => {
+                        setSmartNameInput(String(nextDriveSequence));
+                        setSmartNameTouched(false);
+                      }}
+                      title={`Reset to auto-detected next number #${nextDriveSequence}`}
+                    >
+                      #{nextDriveSequence}
+                    </StyledSubtleButton>
+                  )}
+              </StyledSmartNameRow>
+
+              {selectedHooks.length > 0 && (
+                <StyledIncludeOriginalToggle>
+                  <input
+                    type="checkbox"
+                    checked={includeOriginalInVariationFolder}
+                    onChange={(e) =>
+                      setIncludeOriginalInVariationFolder(e.target.checked)
+                    }
+                  />
+                  <div>
+                    Also save clean video without hooks as{' '}
+                    <strong>original.mp4</strong>
+                    <small>
+                      Uploaded alongside v1.mp4…v{selectedHooks.length}.mp4
+                      inside folder {effectiveSmartName}/
+                    </small>
+                  </div>
+                </StyledIncludeOriginalToggle>
               )}
 
               <StyledSavingPathLine>
@@ -2184,15 +2826,20 @@ export const DeliveryStudioHooksStage = ({
                   {driveInfo.rootFolderName || 'Client Drive'}
                   {' / '}
                   {driveMode === 'EXISTING' && selectedDriveFolderName
-                    ? selectedDriveFolderName
-                    : `${driveInfo.matchedMonthFolder?.name || driveInfo.expectedMonthFolderName || 'Active Month'}${
-                        driveMode === 'CUSTOM' && customSubfolderName.trim()
-                          ? ` / ${customSubfolderName.trim()}`
-                          : productNameFromMeta
-                            ? ` / ${productNameFromMeta}`
-                            : ''
+                    ? selectedHooks.length > 0
+                      ? `${selectedDriveFolderName} / ${effectiveSmartName} / v1.mp4${selectedHooks.length > 1 ? `…v${selectedHooks.length}.mp4` : ''}${includeOriginalInVariationFolder ? ' + original.mp4' : ''}`
+                      : `${selectedDriveFolderName} / ${effectiveSmartName}.mp4`
+                    : `${activeMonthFolder?.name || driveInfo.expectedMonthFolderName || 'Active Month'} / ${
+                        selectedHooks.length > 0
+                          ? `${effectiveSmartName} / v1.mp4${selectedHooks.length > 1 ? `…v${selectedHooks.length}.mp4` : ''}${includeOriginalInVariationFolder ? ' + original.mp4' : ''}`
+                          : `${effectiveSmartName}.mp4`
                       }`}
                 </strong>
+                {productNameFromMeta ? (
+                  <span style={{ display: 'block', marginTop: 2, opacity: 0.8 }}>
+                    Product: {productNameFromMeta}
+                  </span>
+                ) : null}
               </StyledSavingPathLine>
             </>
           )}
@@ -2201,7 +2848,7 @@ export const DeliveryStudioHooksStage = ({
             <StyledDriveRow>
               <input
                 type="text"
-                placeholder="Optional subfolder name (e.g. Winter Drop)"
+                placeholder="Optional folder or video name (e.g. 21)"
                 value={customSubfolderName}
                 onChange={(e) => {
                   setCustomSubfolderName(e.target.value);
@@ -2219,8 +2866,8 @@ export const DeliveryStudioHooksStage = ({
             {busySave
               ? 'Processing…'
               : selectedHooks.length === 0
-                ? 'Save Video to Drive'
-                : `Render ${selectedHooks.length} Variation${selectedHooks.length === 1 ? '' : 's'} & Save to Drive`}
+                ? `Save ${effectiveSmartName}.mp4 to Drive`
+                : `Render ${selectedHooks.length} Variation${selectedHooks.length === 1 ? '' : 's'}${includeOriginalInVariationFolder ? ' + Original' : ''} → Folder ${effectiveSmartName}/`}
           </StyledPrimaryButton>
 
           {error && <StyledErrorText>{error}</StyledErrorText>}
@@ -2228,35 +2875,90 @@ export const DeliveryStudioHooksStage = ({
 
           {hookProject && hookProject.variations.length > 0 && (
             <StyledStatusBanner>
-              {hookProject.variations.map((v) => (
-                <div
-                  key={v.id}
-                  style={{
-                    alignItems: 'center',
-                    display: 'flex',
-                    fontSize: 12,
-                    gap: 8,
-                    justifyContent: 'space-between',
-                  }}
-                >
-                  <span>
-                    #{v.variationNumber} · {v.hookText.slice(0, 44)}
-                  </span>
-                  <span>
-                    {v.driveWebUrl ? (
-                      <a
-                        href={v.driveWebUrl}
-                        target="_blank"
-                        rel="noreferrer"
+              {hookProject.variations.map((v) => {
+                const isFailed = v.renderStatus === 'FAILED';
+                const isDone = v.renderStatus === 'COMPLETED';
+                const isBusy =
+                  v.renderStatus === 'QUEUED' ||
+                  v.renderStatus === 'RENDERING';
+                return (
+                  <div
+                    key={v.id}
+                    style={{
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: 2,
+                      paddingBottom: 4,
+                      borderBottom: `1px solid ${themeCssVariables.border.color.light}`,
+                    }}
+                  >
+                    <div
+                      style={{
+                        alignItems: 'center',
+                        display: 'flex',
+                        fontSize: 12,
+                        gap: 8,
+                        justifyContent: 'space-between',
+                      }}
+                    >
+                      <span>
+                        <strong>v{v.variationNumber}</strong> ·{' '}
+                        {v.hookText.slice(0, 44)}
+                      </span>
+                      <span
+                        style={{
+                          alignItems: 'center',
+                          display: 'inline-flex',
+                          gap: 8,
+                        }}
                       >
-                        Open in Drive ↗
-                      </a>
-                    ) : (
-                      v.renderStatus
+                        {isDone && v.streamPath && (
+                          <a
+                            href={studioMediaUrl(v.streamPath)}
+                            target="_blank"
+                            rel="noreferrer"
+                            download={`v${v.variationNumber}.mp4`}
+                          >
+                            Download
+                          </a>
+                        )}
+                        {v.driveWebUrl ? (
+                          <a
+                            href={v.driveWebUrl}
+                            target="_blank"
+                            rel="noreferrer"
+                          >
+                            Drive ↗
+                          </a>
+                        ) : (
+                          <span
+                            style={{
+                              color: isFailed
+                                ? themeCssVariables.color.red11
+                                : themeCssVariables.font.color.tertiary,
+                              fontWeight: 600,
+                            }}
+                          >
+                            {isBusy
+                              ? `${v.renderStatus}${v.renderProgress > 0 ? ` ${v.renderProgress}%` : '…'}`
+                              : v.renderStatus}
+                          </span>
+                        )}
+                      </span>
+                    </div>
+                    {isFailed && v.renderError && (
+                      <span
+                        style={{
+                          color: themeCssVariables.color.red11,
+                          fontSize: 11,
+                        }}
+                      >
+                        {v.renderError}
+                      </span>
                     )}
-                  </span>
-                </div>
-              ))}
+                  </div>
+                );
+              })}
             </StyledStatusBanner>
           )}
         </StyledPanel>

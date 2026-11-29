@@ -6,6 +6,8 @@ import { getWorkspaceAuthContext } from 'src/engine/core-modules/auth/storage/wo
 import { CustomPermissionGuard } from 'src/engine/guards/custom-permission.guard';
 import { RequireAccessTokenGuard } from 'src/engine/guards/require-access-token.guard';
 import { WorkspaceAuthGuard } from 'src/engine/guards/workspace-auth.guard';
+import { DeliveryStudioCreditsService } from 'src/modules/delivery/studio/delivery-studio-credits.service';
+import { DeliveryStudioFontsService } from 'src/modules/delivery/studio/delivery-studio-fonts.service';
 import { DeliveryStudioService } from 'src/modules/delivery/studio/delivery-studio.service';
 import { type StudioRoutingMode } from 'src/modules/delivery/studio/entities/delivery-studio-provider-config.entity';
 import { type StudioProviderId } from 'src/modules/delivery/studio/delivery-studio-provider-router.service';
@@ -13,7 +15,28 @@ import { type StudioProviderId } from 'src/modules/delivery/studio/delivery-stud
 @UseGuards(WorkspaceAuthGuard, RequireAccessTokenGuard, CustomPermissionGuard)
 @MetadataResolver()
 export class DeliveryStudioResolver {
-  constructor(private readonly studio: DeliveryStudioService) {}
+  constructor(
+    private readonly studio: DeliveryStudioService,
+    private readonly credits: DeliveryStudioCreditsService,
+    private readonly fonts: DeliveryStudioFontsService,
+  ) {}
+
+  @Query(() => GraphQLJSON)
+  deliveryStudioMyCredits() {
+    return this.credits.getMyCredits(getWorkspaceAuthContext());
+  }
+
+  @Query(() => GraphQLJSON)
+  deliveryStudioAdminCreditsOverview() {
+    return this.credits.getAdminCreditsOverview(getWorkspaceAuthContext());
+  }
+
+  @Mutation(() => GraphQLJSON)
+  adminAdjustDeliveryStudioCredits(
+    @Args('input', { type: () => GraphQLJSON }) input: unknown,
+  ) {
+    return this.credits.adminAdjustCredits(getWorkspaceAuthContext(), input);
+  }
 
   @Query(() => GraphQLJSON)
   deliveryStudioWorkspace(
@@ -84,10 +107,27 @@ export class DeliveryStudioResolver {
   }
 
   @Mutation(() => GraphQLJSON)
+  clearDeliveryStudioPresetImage(
+    @Args('presetId', { type: () => String }) presetId: string,
+  ) {
+    return this.studio.clearPresetReferenceImage(
+      getWorkspaceAuthContext(),
+      presetId,
+    );
+  }
+
+  @Mutation(() => GraphQLJSON)
   archiveDeliveryStudioReferenceVideo(
     @Args('id', { type: () => String }) id: string,
   ) {
     return this.studio.archiveReferenceVideo(getWorkspaceAuthContext(), id);
+  }
+
+  @Mutation(() => GraphQLJSON)
+  updateDeliveryStudioReferenceVideo(
+    @Args('input', { type: () => GraphQLJSON }) input: unknown,
+  ) {
+    return this.studio.updateReferenceVideo(getWorkspaceAuthContext(), input);
   }
 
   @Mutation(() => GraphQLJSON)
@@ -191,6 +231,13 @@ export class DeliveryStudioResolver {
   }
 
   @Mutation(() => GraphQLJSON)
+  deleteDeliveryStudioJob(
+    @Args('jobId', { type: () => String }) jobId: string,
+  ) {
+    return this.studio.deleteJob(getWorkspaceAuthContext(), jobId);
+  }
+
+  @Mutation(() => GraphQLJSON)
   setDeliveryStudioAssetApproved(
     @Args('assetId', { type: () => String }) assetId: string,
     @Args('approved', { type: () => Boolean }) approved: boolean,
@@ -200,6 +247,13 @@ export class DeliveryStudioResolver {
       assetId,
       approved,
     );
+  }
+
+  @Mutation(() => GraphQLJSON)
+  updateDeliveryStudioAsset(
+    @Args('input', { type: () => GraphQLJSON }) input: unknown,
+  ) {
+    return this.studio.updateAsset(getWorkspaceAuthContext(), input);
   }
 
   @Mutation(() => GraphQLJSON)
@@ -216,12 +270,15 @@ export class DeliveryStudioResolver {
     search?: string | null,
     @Args('rootFolderId', { type: () => String, nullable: true })
     rootFolderId?: string | null,
+    @Args('folderId', { type: () => String, nullable: true })
+    folderId?: string | null,
   ) {
     return this.studio.getClientDriveFolders(
       getWorkspaceAuthContext(),
       companyId,
       search,
       rootFolderId,
+      folderId,
     );
   }
 
@@ -230,6 +287,13 @@ export class DeliveryStudioResolver {
     @Args('input', { type: () => GraphQLJSON }) input: unknown,
   ) {
     return this.studio.importProductFromUrl(getWorkspaceAuthContext(), input);
+  }
+
+  @Mutation(() => GraphQLJSON)
+  importDeliveryStudioProductsFromUrls(
+    @Args('input', { type: () => GraphQLJSON }) input: unknown,
+  ) {
+    return this.studio.importProductsFromUrls(getWorkspaceAuthContext(), input);
   }
 
   @Mutation(() => GraphQLJSON)
@@ -269,4 +333,81 @@ export class DeliveryStudioResolver {
   ) {
     return this.studio.saveHookDefault(getWorkspaceAuthContext(), input);
   }
+
+  @Query(() => GraphQLJSON)
+  deliveryStudioFonts(
+    @Args('search', { type: () => String, nullable: true })
+    search?: string | null,
+  ) {
+    return this.fonts.listFonts(getWorkspaceAuthContext(), search);
+  }
+
+  @Mutation(() => GraphQLJSON)
+  installDeliveryStudioGoogleFont(
+    @Args('input', { type: () => GraphQLJSON }) input: unknown,
+  ) {
+    return this.fonts.installGoogleFont(getWorkspaceAuthContext(), input);
+  }
+
+  @Mutation(() => GraphQLJSON)
+  setDefaultDeliveryStudioFont(
+    @Args('fontId', { type: () => String }) fontId: string,
+  ) {
+    return this.fonts.setDefaultFont(getWorkspaceAuthContext(), fontId);
+  }
+
+  @Mutation(() => GraphQLJSON)
+  archiveDeliveryStudioFont(
+    @Args('fontId', { type: () => String }) fontId: string,
+  ) {
+    return this.fonts.archiveFont(getWorkspaceAuthContext(), fontId);
+  }
+
+  @Mutation(() => GraphQLJSON)
+  generateDeliveryStudioEndScreenImage(
+    @Args('input', { type: () => GraphQLJSON }) input: unknown,
+  ) {
+    return this.studio.queueEndScreenImageGeneration(
+      getWorkspaceAuthContext(),
+      input,
+    );
+  }
+
+  @Mutation(() => GraphQLJSON)
+  animateDeliveryStudioEndScreen(
+    @Args('input', { type: () => GraphQLJSON }) input: unknown,
+  ) {
+    return this.studio.queueEndScreenVideoAnimation(
+      getWorkspaceAuthContext(),
+      input,
+    );
+  }
+
+  @Mutation(() => GraphQLJSON)
+  appendDeliveryStudioEndScreenToVideo(
+    @Args('input', { type: () => GraphQLJSON }) input: unknown,
+  ) {
+    return this.studio.appendEndScreenToVideo(
+      getWorkspaceAuthContext(),
+      input,
+    );
+  }
+
+  @Mutation(() => GraphQLJSON)
+  createDeliveryStudioAutomatedAvatar(
+    @Args('input', { type: () => GraphQLJSON }) input: unknown,
+  ) {
+    return this.studio.createAutomatedAvatar(getWorkspaceAuthContext(), input);
+  }
+
+  @Mutation(() => GraphQLJSON)
+  createDeliveryStudioAutomatedEnvironment(
+    @Args('input', { type: () => GraphQLJSON }) input: unknown,
+  ) {
+    return this.studio.createAutomatedEnvironment(
+      getWorkspaceAuthContext(),
+      input,
+    );
+  }
 }
+

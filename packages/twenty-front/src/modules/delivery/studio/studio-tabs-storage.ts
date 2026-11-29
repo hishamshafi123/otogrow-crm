@@ -21,12 +21,19 @@ export type StudioTabDraft = {
   stage: StudioStageKey;
   // Shared selections
   selectedProductKitId: string | null;
+  selectedProductKitIds: string[];
   selectedProductAssetIds: string[];
   selectedAvatarPresetId: string | null;
+  selectedAvatarPresetIds: string[];
   selectedEnvironmentPresetId: string | null;
+  selectedEnvironmentPresetIds: string[];
   selectedReferenceVideoId: string | null;
   selectedCharacterAssetId: string | null;
+  selectedCharacterAssetIds: string[];
   selectedVideoAssetId: string | null;
+  multiProductMode: boolean;
+  multiCharacterMode: boolean;
+  multiEnvironmentMode: boolean;
   layoutModeOverride: 'AUTO' | 'CLOTHING' | 'GENERAL';
   // Character Sheet settings
   characterPresetId: string | null;
@@ -88,12 +95,19 @@ export const createEmptyStudioTab = (
   label: 'New Studio Tab',
   stage: 'CHARACTER_SHEET',
   selectedProductKitId: null,
+  selectedProductKitIds: [],
   selectedProductAssetIds: [],
   selectedAvatarPresetId: null,
+  selectedAvatarPresetIds: [],
   selectedEnvironmentPresetId: null,
+  selectedEnvironmentPresetIds: [],
   selectedReferenceVideoId: null,
   selectedCharacterAssetId: null,
+  selectedCharacterAssetIds: [],
   selectedVideoAssetId: null,
+  multiProductMode: false,
+  multiCharacterMode: false,
+  multiEnvironmentMode: false,
   layoutModeOverride: 'AUTO',
   characterPresetId: null,
   characterMasterPrompt: '',

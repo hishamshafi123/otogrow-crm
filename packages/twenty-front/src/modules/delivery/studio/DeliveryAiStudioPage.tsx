@@ -8,6 +8,7 @@ import { DeliveryOperationalPage } from '@/delivery/operations-pages/DeliveryOpe
 import {
   ANALYZE_DELIVERY_STUDIO_VIDEO_PROMPT,
   ARCHIVE_DELIVERY_STUDIO_ASSET,
+  ARCHIVE_DELIVERY_STUDIO_PRODUCT_KIT,
   ARCHIVE_DELIVERY_STUDIO_REFERENCE_VIDEO,
   BATCH_GENERATE_DELIVERY_STUDIO_VIDEOS,
   GENERATE_DELIVERY_STUDIO_CHARACTER_SHEET,
@@ -15,16 +16,18 @@ import {
   GET_DELIVERY_STUDIO_CLIENT_DRIVE_FOLDERS,
   GET_DELIVERY_STUDIO_WORKSPACE,
   IMPORT_DELIVERY_STUDIO_PRODUCT_FROM_URL,
+  IMPORT_DELIVERY_STUDIO_PRODUCTS_FROM_URLS,
   REFINE_DELIVERY_STUDIO_VIDEO_PROMPT,
   REMOVE_DELIVERY_STUDIO_PRODUCT_KIT_ASSET,
+  RETRY_DELIVERY_STUDIO_JOB,
   SAVE_DELIVERY_STUDIO_PROVIDER_CONFIG,
   SET_DELIVERY_STUDIO_ASSET_APPROVED,
   UPDATE_DELIVERY_STUDIO_PRODUCT_ASSETS,
   UPSERT_DELIVERY_STUDIO_PRODUCT_KIT,
 } from '@/delivery/studio/delivery-studio.graphql';
 import {
-  estimateModelCostUsd,
-  formatUsdEstimate,
+  estimateModelCredits,
+  formatCredits,
   type StudioApiInputImageRefDTO,
   type StudioApiInputVideoRefDTO,
   type StudioApiRequestSnapshotDTO,
@@ -38,6 +41,8 @@ import {
   studioMediaUrl,
 } from '@/delivery/studio/delivery-studio.types';
 import { DeliveryStudioApiInputInspector } from '@/delivery/studio/DeliveryStudioApiInputInspector';
+import { DeliveryStudioCreditsAdminModal } from '@/delivery/studio/DeliveryStudioCreditsAdminModal';
+import { DeliveryStudioEndScreensStage } from '@/delivery/studio/DeliveryStudioEndScreensStage';
 import { DeliveryStudioHooksStage } from '@/delivery/studio/DeliveryStudioHooksStage';
 import {
   DeliveryStudioLibraryModal,
@@ -69,7 +74,7 @@ const StyledShell = styled.div`
   display: flex;
   flex-direction: column;
   min-height: calc(100vh - 148px);
-  overflow: hidden;
+  overflow: clip;
 `;
 
 const StyledTopBar = styled.div`
@@ -993,6 +998,111 @@ const StyledDismissBtn = styled.button`
   }
 `;
 
+const StyledMultiModeBar = styled.div`
+  align-items: center;
+  background: ${themeCssVariables.background.secondary};
+  border: 1px solid ${themeCssVariables.border.color.light};
+  border-radius: 10px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  justify-content: space-between;
+  padding: 8px 10px;
+`;
+
+const StyledMultiModeLabel = styled.span`
+  color: ${themeCssVariables.font.color.tertiary};
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+`;
+
+const StyledMultiModeGroup = styled.div`
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+`;
+
+const StyledMultiModePill = styled.button`
+  align-items: center;
+  background: ${themeCssVariables.background.primary};
+  border: 1px solid ${themeCssVariables.border.color.medium};
+  border-radius: 999px;
+  color: ${themeCssVariables.font.color.secondary};
+  cursor: pointer;
+  display: inline-flex;
+  font-size: 11px;
+  font-weight: 600;
+  gap: 5px;
+  padding: 4px 9px;
+  transition: all 0.12s ease;
+
+  &[data-on='true'] {
+    background: ${themeCssVariables.color.blue10};
+    border-color: ${themeCssVariables.color.blue};
+    color: ${themeCssVariables.color.blue};
+  }
+`;
+
+const StyledMultiChipRow = styled.div`
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+`;
+
+const StyledMultiChip = styled.div`
+  align-items: center;
+  background: ${themeCssVariables.background.secondary};
+  border: 1px solid ${themeCssVariables.border.color.medium};
+  border-radius: 8px;
+  color: ${themeCssVariables.font.color.primary};
+  display: inline-flex;
+  font-size: 11px;
+  font-weight: 600;
+  gap: 6px;
+  padding: 4px 8px;
+
+  &[data-active='true'] {
+    background: ${themeCssVariables.color.blue10};
+    border-color: ${themeCssVariables.color.blue};
+    color: ${themeCssVariables.color.blue};
+  }
+
+  button {
+    background: transparent;
+    border: none;
+    color: inherit;
+    cursor: pointer;
+    font-size: 12px;
+    line-height: 1;
+    opacity: 0.7;
+    padding: 0;
+  }
+
+  button:hover {
+    opacity: 1;
+  }
+`;
+
+const StyledMultiUrlBox = styled.div`
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+
+  textarea {
+    background: ${themeCssVariables.background.secondary};
+    border: 1px solid ${themeCssVariables.border.color.medium};
+    border-radius: 8px;
+    color: ${themeCssVariables.font.color.primary};
+    font-family: inherit;
+    font-size: 12px;
+    min-height: 68px;
+    padding: 8px 10px;
+    resize: vertical;
+  }
+`;
+
 const isClothingTagLabel = (tag: string): boolean => {
   const normalized = tag.trim().toLowerCase();
   return (
@@ -1040,12 +1150,14 @@ export const DeliveryAiStudioPage = () => {
   >(null);
   const [deletingAssetId, setDeletingAssetId] = useState<string | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [creditsAdminOpen, setCreditsAdminOpen] = useState(false);
   const [providerModalOpen, setProviderModalOpen] = useState(false);
   const [presetModalOpen, setPresetModalOpen] = useState(false);
   const [queueOpen, setQueueOpen] = useState(false);
 
   // Product URL import & manual upload state
   const [productUrlInput, setProductUrlInput] = useState('');
+  const [multiUrlInput, setMultiUrlInput] = useState('');
   const [importingUrl, setImportingUrl] = useState(false);
   const [uploadingPhoto, setUploadingPhoto] = useState(false);
 
@@ -1231,6 +1343,19 @@ export const DeliveryAiStudioPage = () => {
     };
   }>(IMPORT_DELIVERY_STUDIO_PRODUCT_FROM_URL);
 
+  const [importFromUrlsMutation] = useMutation<{
+    importDeliveryStudioProductsFromUrls: {
+      totalUrls: number;
+      successCount: number;
+      imported: Array<{
+        productKit: StudioProductKitDTO;
+        importedCount: number;
+        sourceUrl: string;
+      }>;
+      errors: Array<{ url: string; message: string }>;
+    };
+  }>(IMPORT_DELIVERY_STUDIO_PRODUCTS_FROM_URLS);
+
   const [upsertProductMutation] = useMutation<{
     upsertDeliveryStudioProductKit: StudioProductKitDTO;
   }>(UPSERT_DELIVERY_STUDIO_PRODUCT_KIT);
@@ -1255,6 +1380,25 @@ export const DeliveryAiStudioPage = () => {
     ARCHIVE_DELIVERY_STUDIO_REFERENCE_VIDEO,
   );
   const [archiveAssetMutation] = useMutation(ARCHIVE_DELIVERY_STUDIO_ASSET);
+  const [archiveProductKitMutation] = useMutation(
+    ARCHIVE_DELIVERY_STUDIO_PRODUCT_KIT,
+  );
+  const [retryJobMutation] = useMutation(RETRY_DELIVERY_STUDIO_JOB);
+  const [renamingKitId, setRenamingKitId] = useState<string | null>(null);
+  const [kitNameDraft, setKitNameDraft] = useState('');
+  const [savingKitName, setSavingKitName] = useState(false);
+  const [confirmDeleteKitId, setConfirmDeleteKitId] = useState<string | null>(
+    null,
+  );
+  const [deletingKitId, setDeletingKitId] = useState<string | null>(null);
+  const [confirmDeleteSheetId, setConfirmDeleteSheetId] = useState<
+    string | null
+  >(null);
+  const [deletingSheetId, setDeletingSheetId] = useState<string | null>(null);
+  const [lightboxSheet, setLightboxSheet] = useState<StudioAssetDTO | null>(
+    null,
+  );
+  const [retryingJobId, setRetryingJobId] = useState<string | null>(null);
   const [analyzeVideoPromptMutation] = useMutation<{
     analyzeDeliveryStudioVideoPrompt: {
       prompt: string;
@@ -1423,6 +1567,103 @@ export const DeliveryAiStudioPage = () => {
       ) ?? null,
     [environmentPresets, activeTab.selectedEnvironmentPresetId],
   );
+
+  // Multi-Product / Multi-Character / Multi-Environment resolved lists
+  const activeMultiProductKitIds = useMemo(() => {
+    if (!activeTab.multiProductMode) {
+      return selectedGarment ? [selectedGarment.id] : [];
+    }
+    const valid = new Set(garments.map((g) => g.id));
+    const list = (activeTab.selectedProductKitIds ?? []).filter((id) =>
+      valid.has(id),
+    );
+    if (list.length > 0) return list;
+    return selectedGarment ? [selectedGarment.id] : [];
+  }, [
+    activeTab.multiProductMode,
+    activeTab.selectedProductKitIds,
+    garments,
+    selectedGarment,
+  ]);
+
+  const activeMultiAvatarIds = useMemo(() => {
+    if (!activeTab.multiCharacterMode) {
+      return selectedAvatar ? [selectedAvatar.id] : [];
+    }
+    const valid = new Set(avatarPresets.map((p) => p.id));
+    const list = (activeTab.selectedAvatarPresetIds ?? []).filter((id) =>
+      valid.has(id),
+    );
+    if (list.length > 0) return list;
+    return selectedAvatar ? [selectedAvatar.id] : [];
+  }, [
+    activeTab.multiCharacterMode,
+    activeTab.selectedAvatarPresetIds,
+    avatarPresets,
+    selectedAvatar,
+  ]);
+
+  const activeMultiEnvironmentIds = useMemo(() => {
+    if (!activeTab.multiEnvironmentMode) {
+      return selectedEnvironment ? [selectedEnvironment.id] : [];
+    }
+    const valid = new Set(environmentPresets.map((p) => p.id));
+    const list = (activeTab.selectedEnvironmentPresetIds ?? []).filter((id) =>
+      valid.has(id),
+    );
+    if (list.length > 0) return list;
+    return selectedEnvironment ? [selectedEnvironment.id] : [];
+  }, [
+    activeTab.multiEnvironmentMode,
+    activeTab.selectedEnvironmentPresetIds,
+    environmentPresets,
+    selectedEnvironment,
+  ]);
+
+  const toggleMultiProductKit = (kitId: string) => {
+    const current = activeMultiProductKitIds;
+    const exists = current.includes(kitId);
+    const next = exists
+      ? current.filter((id) => id !== kitId)
+      : [...current, kitId];
+    patchActiveTab({
+      selectedProductKitIds: next,
+      selectedProductKitId: next[0] ?? null,
+    });
+  };
+
+  const toggleMultiCharSheet = (sheetId: string) => {
+    const current =
+      activeTab.selectedCharacterAssetIds.length > 0
+        ? activeTab.selectedCharacterAssetIds
+        : activeTab.selectedCharacterAssetId
+          ? [activeTab.selectedCharacterAssetId]
+          : [];
+    const exists = current.includes(sheetId);
+    const next = exists
+      ? current.filter((id) => id !== sheetId)
+      : [...current, sheetId];
+    patchActiveTab({
+      selectedCharacterAssetIds: next,
+      selectedCharacterAssetId: next[0] ?? null,
+    });
+  };
+
+  const removeMultiAvatar = (presetId: string) => {
+    const next = activeMultiAvatarIds.filter((id) => id !== presetId);
+    patchActiveTab({
+      selectedAvatarPresetIds: next,
+      selectedAvatarPresetId: next[0] ?? null,
+    });
+  };
+
+  const removeMultiEnvironment = (presetId: string) => {
+    const next = activeMultiEnvironmentIds.filter((id) => id !== presetId);
+    patchActiveTab({
+      selectedEnvironmentPresetIds: next,
+      selectedEnvironmentPresetId: next[0] ?? null,
+    });
+  };
 
   const referenceVideos = useMemo(
     () => workspace?.referenceVideos ?? [],
@@ -1633,6 +1874,69 @@ export const DeliveryAiStudioPage = () => {
     }
   };
 
+  const handleBatchFetchProductUrls = async () => {
+    if (!activeTab.companyId || !multiUrlInput.trim()) return;
+    const urls = multiUrlInput
+      .split(/[\n,\s]+/)
+      .map((u) => u.trim())
+      .filter((u) => /^https?:\/\//i.test(u));
+    if (urls.length === 0) {
+      setBanner({
+        tone: 'error',
+        text: 'Paste one or more valid https:// product links (one per line).',
+      });
+      return;
+    }
+    setBanner(null);
+    setImportingUrl(true);
+    try {
+      const res = await importFromUrlsMutation({
+        variables: {
+          input: {
+            companyId: activeTab.companyId,
+            projectId: activeTab.projectId,
+            urls: urls.slice(0, 10),
+            maxImagesPerProduct: 6,
+          },
+        },
+      });
+      const result = res.data?.importDeliveryStudioProductsFromUrls;
+      if (result) {
+        const newKitIds = result.imported.map((item) => item.productKit.id);
+        const mergedKitIds = Array.from(
+          new Set([...activeMultiProductKitIds, ...newKitIds]),
+        );
+        if (newKitIds.length > 0) {
+          patchActiveTab({
+            multiProductMode: true,
+            selectedProductKitId: mergedKitIds[0] ?? null,
+            selectedProductKitIds: mergedKitIds,
+          });
+        }
+        setMultiUrlInput('');
+        const errNote =
+          result.errors.length > 0
+            ? ` (${result.errors.length} link${result.errors.length === 1 ? '' : 's'} skipped)`
+            : '';
+        setBanner({
+          tone: result.successCount > 0 ? 'info' : 'error',
+          text: `Extracted ${result.successCount} of ${result.totalUrls} product link${result.totalUrls === 1 ? '' : 's'}${errNote}.`,
+        });
+        await workspaceQuery.refetch();
+      }
+    } catch (err) {
+      setBanner({
+        tone: 'error',
+        text:
+          err instanceof Error
+            ? err.message
+            : 'Could not extract products from links.',
+      });
+    } finally {
+      setImportingUrl(false);
+    }
+  };
+
   const handleManualPhotoUpload = async (
     files: File[],
     opts?: { createNew?: boolean },
@@ -1745,10 +2049,23 @@ export const DeliveryAiStudioPage = () => {
             companyId: activeTab.companyId,
             projectId: activeTab.projectId,
             productKitId: selectedGarment?.id ?? null,
-            productAssetIds: selectedIds.length > 0 ? selectedIds : undefined,
+            ...(activeTab.multiProductMode && activeMultiProductKitIds.length > 0
+              ? { productKitIds: activeMultiProductKitIds }
+              : {}),
+            productAssetIds:
+              !activeTab.multiProductMode && selectedIds.length > 0
+                ? selectedIds
+                : undefined,
             presetId: activeTab.characterPresetId ?? undefined,
             castingPresetId: selectedAvatar?.id ?? undefined,
+            ...(activeTab.multiCharacterMode && activeMultiAvatarIds.length > 0
+              ? { castingPresetIds: activeMultiAvatarIds }
+              : {}),
             environmentPresetId: selectedEnvironment?.id ?? undefined,
+            ...(activeTab.multiEnvironmentMode &&
+            activeMultiEnvironmentIds.length > 0
+              ? { environmentPresetIds: activeMultiEnvironmentIds }
+              : {}),
             modelKey: activeTab.imageModelKey,
             routingMode: activeTab.routingMode,
             angles: activeTab.characterAngles,
@@ -1883,20 +2200,46 @@ export const DeliveryAiStudioPage = () => {
         const videoProductAssetIds = selectedVideoProductAssets.map(
           (a) => a.id,
         );
+        const multiCharSheetIds =
+          activeTab.multiCharacterMode && activeTab.useCharacterSheet
+            ? Array.from(
+                new Set([
+                  ...(effectiveCharSheet ? [effectiveCharSheet.id] : []),
+                  ...(activeTab.selectedCharacterAssetIds ?? []),
+                ]),
+              )
+            : [];
         const res = await analyzeVideoPromptMutation({
           variables: {
             input: {
               companyId: activeTab.companyId,
               referenceVideoId: selectedRefVideo.id,
               characterAssetId: effectiveCharSheet?.id ?? null,
+              ...(multiCharSheetIds.length > 0
+                ? { characterAssetIds: multiCharSheetIds }
+                : {}),
               productKitId: selectedVideoGarment?.id ?? null,
+              ...(activeTab.multiProductMode &&
+              activeMultiProductKitIds.length > 0
+                ? { productKitIds: activeMultiProductKitIds }
+                : {}),
               productAssetIds:
-                videoProductAssetIds.length > 0
+                !activeTab.multiProductMode && videoProductAssetIds.length > 0
                   ? videoProductAssetIds
                   : undefined,
-              environmentPresetId: !effectiveCharSheet
-                ? activeTab.selectedEnvironmentPresetId ?? null
-                : undefined,
+              ...(activeTab.multiCharacterMode &&
+              !activeTab.useCharacterSheet &&
+              activeMultiAvatarIds.length > 0
+                ? { castingPresetIds: activeMultiAvatarIds }
+                : {}),
+              environmentPresetId:
+                !effectiveCharSheet || activeTab.multiEnvironmentMode
+                  ? activeTab.selectedEnvironmentPresetId ?? null
+                  : undefined,
+              ...(activeTab.multiEnvironmentMode &&
+              activeMultiEnvironmentIds.length > 0
+                ? { environmentPresetIds: activeMultiEnvironmentIds }
+                : {}),
               modelKey: activeTab.videoModelKey,
               environmentOverride:
                 activeTab.videoEnvironmentOverride.trim() || undefined,
@@ -2161,6 +2504,111 @@ export const DeliveryAiStudioPage = () => {
     }
   };
 
+  const handleRenameProductKit = async (kit: StudioProductKitDTO) => {
+    const cleanName = kitNameDraft.trim();
+    if (!cleanName || !activeTab.companyId) return;
+    setBanner(null);
+    setSavingKitName(true);
+    try {
+      await upsertProductMutation({
+        variables: {
+          input: {
+            id: kit.id,
+            companyId: activeTab.companyId,
+            projectId: activeTab.projectId ?? null,
+            name: cleanName,
+          },
+        },
+      });
+      setRenamingKitId(null);
+      await workspaceQuery.refetch();
+      setBanner({ tone: 'info', text: `Renamed product to "${cleanName}".` });
+    } catch (err) {
+      setBanner({
+        tone: 'error',
+        text: err instanceof Error ? err.message : 'Could not rename product.',
+      });
+    } finally {
+      setSavingKitName(false);
+    }
+  };
+
+  const handleDeleteProductKit = async (kitId: string) => {
+    setBanner(null);
+    setDeletingKitId(kitId);
+    try {
+      await archiveProductKitMutation({ variables: { id: kitId } });
+      setConfirmDeleteKitId(null);
+      if (activeTab.selectedProductKitId === kitId) {
+        const nextKit = garments.find((g) => g.id !== kitId) ?? null;
+        patchActiveTab({
+          selectedProductKitId: nextKit?.id ?? null,
+          selectedProductAssetIds: nextKit?.assets.map((a) => a.id) ?? [],
+        });
+      }
+      await workspaceQuery.refetch();
+      setBanner({ tone: 'info', text: 'Product kit archived.' });
+    } catch (err) {
+      setBanner({
+        tone: 'error',
+        text: err instanceof Error ? err.message : 'Could not archive product.',
+      });
+    } finally {
+      setDeletingKitId(null);
+    }
+  };
+
+  const handleDeleteCharacterSheet = async (assetId: string) => {
+    setBanner(null);
+    setDeletingSheetId(assetId);
+    try {
+      await archiveAssetMutation({ variables: { assetId } });
+      setConfirmDeleteSheetId(null);
+      if (lightboxSheet?.id === assetId) {
+        setLightboxSheet(null);
+      }
+      if (activeTab.selectedCharacterAssetId === assetId) {
+        const nextSheet =
+          characterSheets.find((c) => c.id !== assetId) ?? null;
+        patchActiveTab({ selectedCharacterAssetId: nextSheet?.id ?? null });
+      }
+      await workspaceQuery.refetch();
+      setBanner({ tone: 'info', text: 'Character sheet deleted.' });
+    } catch (err) {
+      setBanner({
+        tone: 'error',
+        text:
+          err instanceof Error
+            ? err.message
+            : 'Could not delete character sheet.',
+      });
+    } finally {
+      setDeletingSheetId(null);
+    }
+  };
+
+  const handleRetryFailedJob = async (jobId: string) => {
+    setBanner(null);
+    setRetryingJobId(jobId);
+    try {
+      await retryJobMutation({ variables: { jobId } });
+      setDismissedFailedJobIds((prev) => {
+        const next = new Set(prev);
+        next.delete(jobId);
+        return next;
+      });
+      await workspaceQuery.refetch();
+      setBanner({ tone: 'info', text: 'Job re-queued.' });
+    } catch (err) {
+      setBanner({
+        tone: 'error',
+        text: err instanceof Error ? err.message : 'Could not retry job.',
+      });
+    } finally {
+      setRetryingJobId(null);
+    }
+  };
+
   const handleGenerateVideo = async () => {
     if (!activeTab.companyId || !selectedRefVideo) return;
     setBanner(null);
@@ -2171,6 +2619,15 @@ export const DeliveryAiStudioPage = () => {
           ? [activeTab.videoModelKey, activeTab.compareModelKey]
           : [activeTab.videoModelKey];
       const videoProductAssetIds = selectedVideoProductAssets.map((a) => a.id);
+      const multiCharSheetIds =
+        activeTab.multiCharacterMode && activeTab.useCharacterSheet
+          ? Array.from(
+              new Set([
+                ...(effectiveCharSheet ? [effectiveCharSheet.id] : []),
+                ...(activeTab.selectedCharacterAssetIds ?? []),
+              ]),
+            )
+          : [];
       await generateVideoMutation({
         variables: {
           input: {
@@ -2178,12 +2635,30 @@ export const DeliveryAiStudioPage = () => {
             projectId: activeTab.projectId,
             referenceVideoId: selectedRefVideo.id,
             characterAssetId: effectiveCharSheet?.id ?? null,
+            ...(multiCharSheetIds.length > 0
+              ? { characterAssetIds: multiCharSheetIds }
+              : {}),
             productKitId: selectedVideoGarment?.id ?? null,
+            ...(activeTab.multiProductMode && activeMultiProductKitIds.length > 0
+              ? { productKitIds: activeMultiProductKitIds }
+              : {}),
             productAssetIds:
-              videoProductAssetIds.length > 0 ? videoProductAssetIds : undefined,
-            environmentPresetId: !effectiveCharSheet
-              ? activeTab.selectedEnvironmentPresetId ?? null
-              : undefined,
+              !activeTab.multiProductMode && videoProductAssetIds.length > 0
+                ? videoProductAssetIds
+                : undefined,
+            ...(activeTab.multiCharacterMode &&
+            !activeTab.useCharacterSheet &&
+            activeMultiAvatarIds.length > 0
+              ? { castingPresetIds: activeMultiAvatarIds }
+              : {}),
+            environmentPresetId:
+              !effectiveCharSheet || activeTab.multiEnvironmentMode
+                ? activeTab.selectedEnvironmentPresetId ?? null
+                : undefined,
+            ...(activeTab.multiEnvironmentMode &&
+            activeMultiEnvironmentIds.length > 0
+              ? { environmentPresetIds: activeMultiEnvironmentIds }
+              : {}),
             presetId: activeTab.videoPresetId ?? undefined,
             modelKeys,
             routingMode: activeTab.routingMode,
@@ -2302,31 +2777,31 @@ export const DeliveryAiStudioPage = () => {
     return 'wavespeed';
   }, [activeTab.routingMode, workspace?.providerConfig]);
 
-  const sheetCost = formatUsdEstimate(
-    estimateModelCostUsd(currentImageModel, {
+  const sheetCost = formatCredits(
+    estimateModelCredits(currentImageModel, {
       resolution: activeTab.imageResolution,
       count: activeTab.imageCandidateCount,
       provider: effectiveProvider,
     }),
   );
 
-  const estimatedVideoCostUsd = useMemo(() => {
+  const estimatedVideoCredits = useMemo(() => {
     const refDur = effectiveRefDurationSec ?? activeTab.videoDurationSec;
-    const primary = estimateModelCostUsd(currentVideoModel, {
+    const primary = estimateModelCredits(currentVideoModel, {
       resolution: activeTab.videoResolution,
       durationSec: activeTab.videoDurationSec,
       referenceVideoDurationSec: selectedRefVideo ? refDur : null,
       provider: effectiveProvider,
     });
     const compare = compareVideoModel
-      ? estimateModelCostUsd(compareVideoModel, {
+      ? estimateModelCredits(compareVideoModel, {
           resolution: activeTab.videoResolution,
           durationSec: activeTab.videoDurationSec,
           referenceVideoDurationSec: selectedRefVideo ? refDur : null,
           provider: effectiveProvider,
         })
       : 0;
-    return Number((primary + compare).toFixed(4));
+    return Math.round((primary + compare) * 100) / 100;
   }, [
     currentVideoModel,
     compareVideoModel,
@@ -2336,11 +2811,12 @@ export const DeliveryAiStudioPage = () => {
     selectedRefVideo,
     effectiveProvider,
   ]);
-  const videoCost = formatUsdEstimate(estimatedVideoCostUsd);
+  const videoCost = formatCredits(estimatedVideoCredits);
 
   const videoCostCaption = useMemo(() => {
-    const providerLabel =
-      effectiveProvider === 'kie' ? 'Kie.ai' : 'WaveSpeedAI';
+    const providerPrefix = workspace?.isAdmin
+      ? `${effectiveProvider === 'kie' ? 'Kie.ai' : 'WaveSpeedAI'} · `
+      : '';
     const modelLabel = currentVideoModel?.label ?? activeTab.videoModelKey;
     const outSec = activeTab.videoDurationSec;
     if (
@@ -2355,10 +2831,11 @@ export const DeliveryAiStudioPage = () => {
         minRatio ? Math.ceil(outSec * minRatio) : 0,
       );
       const totalBilled = outSec + billedIn;
-      return `${providerLabel} · ${modelLabel} · ${activeTab.videoResolution} · ${billedIn}s ref + ${outSec}s out (${totalBilled}s billed)${compareVideoModel ? ` + ${compareVideoModel.label}` : ''}`;
+      return `${providerPrefix}${modelLabel} · ${activeTab.videoResolution} · ${billedIn}s ref + ${outSec}s out (${totalBilled}s billed)${compareVideoModel ? ` + ${compareVideoModel.label}` : ''}`;
     }
-    return `${providerLabel} · ${modelLabel} · ${activeTab.videoResolution} · ${outSec}s output${compareVideoModel ? ` + ${compareVideoModel.label}` : ''}`;
+    return `${providerPrefix}${modelLabel} · ${activeTab.videoResolution} · ${outSec}s output${compareVideoModel ? ` + ${compareVideoModel.label}` : ''}`;
   }, [
+    workspace?.isAdmin,
     effectiveProvider,
     currentVideoModel,
     compareVideoModel,
@@ -2665,13 +3142,15 @@ export const DeliveryAiStudioPage = () => {
       ? [
           { key: 'CHARACTER_SHEET', num: '1', label: 'Character Sheet' },
           { key: 'VIDEO_GENERATION', num: '2', label: 'AI Video' },
-          { key: 'BATCH_MATRIX', num: '3', label: 'Batch' },
-          { key: 'TEXT_HOOKS', num: '4', label: 'Text Hooks & Drive' },
+          { key: 'END_SCREENS', num: '3', label: 'End Screens' },
+          { key: 'BATCH_MATRIX', num: '4', label: 'Batch' },
+          { key: 'TEXT_HOOKS', num: '5', label: 'Text Hooks & Drive' },
         ]
       : [
           { key: 'CHARACTER_SHEET', num: '1', label: 'Character Sheet' },
           { key: 'VIDEO_GENERATION', num: '2', label: 'AI Video' },
-          { key: 'TEXT_HOOKS', num: '3', label: 'Text Hooks & Drive' },
+          { key: 'END_SCREENS', num: '3', label: 'End Screens' },
+          { key: 'TEXT_HOOKS', num: '4', label: 'Text Hooks & Drive' },
         ];
 
   return (
@@ -2787,6 +3266,37 @@ export const DeliveryAiStudioPage = () => {
                 </StyledDriveBadgeLink>
               );
             })()}
+
+            {workspace?.myCredits && (
+              <StyledIconButton
+                type="button"
+                title={
+                  workspace.isAdmin
+                    ? 'Open Admin Credits & Actual Cost Ledger'
+                    : workspace.myCredits.isNegative
+                      ? 'Soft credit tracking active — you can keep generating; balance is tracked for admin review.'
+                      : `AI Studio balance: ${formatCredits(workspace.myCredits.balanceCredits)} (${formatCredits(workspace.myCredits.usedCredits)} used)`
+                }
+                style={{
+                  borderColor: workspace.myCredits.isNegative
+                    ? themeCssVariables.color.red7
+                    : undefined,
+                  color: workspace.myCredits.isNegative
+                    ? themeCssVariables.color.red11
+                    : undefined,
+                  fontVariantNumeric: 'tabular-nums',
+                  fontWeight: 700,
+                }}
+                onClick={() => {
+                  if (workspace.isAdmin) {
+                    setCreditsAdminOpen(true);
+                  }
+                }}
+              >
+                ⚡ {formatCredits(workspace.myCredits.balanceCredits)}
+                {workspace.isAdmin ? ' · Admin' : ''}
+              </StyledIconButton>
+            )}
 
             <StyledIconButton
               type="button"
@@ -2923,32 +3433,166 @@ export const DeliveryAiStudioPage = () => {
             /* ================= STEP 1: CHARACTER SHEET ================= */
             <StyledTwoCol>
               <StyledBuilderStack>
-                {/* Slot 1: Cloth */}
+                <StyledMultiModeBar>
+                  <StyledMultiModeLabel>Scene Modes</StyledMultiModeLabel>
+                  <StyledMultiModeGroup>
+                    <StyledMultiModePill
+                      type="button"
+                      data-on={activeTab.multiProductMode ? 'true' : 'false'}
+                      onClick={() =>
+                        patchActiveTab({
+                          multiProductMode: !activeTab.multiProductMode,
+                          selectedProductKitIds:
+                            !activeTab.multiProductMode && selectedGarment
+                              ? Array.from(
+                                  new Set([
+                                    selectedGarment.id,
+                                    ...(activeTab.selectedProductKitIds ?? []),
+                                  ]),
+                                )
+                              : activeTab.selectedProductKitIds,
+                        })
+                      }
+                    >
+                      {activeTab.multiProductMode ? '✓ ' : ''}Multi-Product
+                    </StyledMultiModePill>
+                    <StyledMultiModePill
+                      type="button"
+                      data-on={activeTab.multiCharacterMode ? 'true' : 'false'}
+                      onClick={() =>
+                        patchActiveTab({
+                          multiCharacterMode: !activeTab.multiCharacterMode,
+                          selectedAvatarPresetIds:
+                            !activeTab.multiCharacterMode && selectedAvatar
+                              ? Array.from(
+                                  new Set([
+                                    selectedAvatar.id,
+                                    ...(activeTab.selectedAvatarPresetIds ?? []),
+                                  ]),
+                                )
+                              : activeTab.selectedAvatarPresetIds,
+                        })
+                      }
+                    >
+                      {activeTab.multiCharacterMode ? '✓ ' : ''}Multi-Character
+                    </StyledMultiModePill>
+                    <StyledMultiModePill
+                      type="button"
+                      data-on={
+                        activeTab.multiEnvironmentMode ? 'true' : 'false'
+                      }
+                      onClick={() =>
+                        patchActiveTab({
+                          multiEnvironmentMode: !activeTab.multiEnvironmentMode,
+                          selectedEnvironmentPresetIds:
+                            !activeTab.multiEnvironmentMode &&
+                            selectedEnvironment
+                              ? Array.from(
+                                  new Set([
+                                    selectedEnvironment.id,
+                                    ...(activeTab.selectedEnvironmentPresetIds ??
+                                      []),
+                                  ]),
+                                )
+                              : activeTab.selectedEnvironmentPresetIds,
+                        })
+                      }
+                    >
+                      {activeTab.multiEnvironmentMode ? '✓ ' : ''}
+                      Multi-Environment
+                    </StyledMultiModePill>
+                  </StyledMultiModeGroup>
+                </StyledMultiModeBar>
+
+                {/* Slot 1: Cloth / Products */}
                 <StyledSlotCard>
                   <StyledSlotHeader>
-                    <h4>1 · Cloth</h4>
+                    <h4>
+                      1 · {activeTab.multiProductMode ? 'Products' : 'Cloth'}
+                    </h4>
                     <span>
-                      {selectedGarment
-                        ? `${includedAssetIdSet.size} of ${selectedGarment.assets.length} images active`
-                        : 'Paste link or upload'}
+                      {activeTab.multiProductMode
+                        ? `${activeMultiProductKitIds.length} product${activeMultiProductKitIds.length === 1 ? '' : 's'} selected`
+                        : selectedGarment
+                          ? `${includedAssetIdSet.size} of ${selectedGarment.assets.length} images active`
+                          : 'Paste link or upload'}
                     </span>
                   </StyledSlotHeader>
 
-                  <StyledUrlForm onSubmit={(e) => void handleFetchProductUrl(e)}>
-                    <input
-                      type="url"
-                      placeholder="Paste product URL to auto-extract images…"
-                      value={productUrlInput}
-                      onChange={(e) => setProductUrlInput(e.target.value)}
-                      disabled={importingUrl}
-                    />
-                    <button
-                      type="submit"
-                      disabled={importingUrl || !productUrlInput.trim()}
+                  {activeTab.multiProductMode ? (
+                    <>
+                      <StyledMultiUrlBox>
+                        <textarea
+                          placeholder="Paste multiple product URLs (one per line) to auto-extract each product…"
+                          value={multiUrlInput}
+                          onChange={(e) => setMultiUrlInput(e.target.value)}
+                          disabled={importingUrl}
+                        />
+                        <div
+                          style={{
+                            alignItems: 'center',
+                            display: 'flex',
+                            justifyContent: 'space-between',
+                            gap: 8,
+                          }}
+                        >
+                          <span style={{ fontSize: 11, opacity: 0.7 }}>
+                            Each link extracts its own Product Kit &amp; joins
+                            the scene
+                          </span>
+                          <StyledSubtleBtn
+                            type="button"
+                            disabled={importingUrl || !multiUrlInput.trim()}
+                            onClick={() => void handleBatchFetchProductUrls()}
+                          >
+                            {importingUrl
+                              ? 'Extracting Links…'
+                              : 'Extract All Links'}
+                          </StyledSubtleBtn>
+                        </div>
+                      </StyledMultiUrlBox>
+                      {garments.length > 0 && (
+                        <StyledMultiChipRow>
+                          {garments.map((g) => {
+                            const isSelected = activeMultiProductKitIds.includes(
+                              g.id,
+                            );
+                            return (
+                              <StyledMultiChip
+                                key={g.id}
+                                data-active={isSelected ? 'true' : 'false'}
+                                style={{ cursor: 'pointer' }}
+                                onClick={() => toggleMultiProductKit(g.id)}
+                              >
+                                <span>
+                                  {isSelected ? '✓ ' : '+ '}
+                                  {g.name} ({g.assets.length})
+                                </span>
+                              </StyledMultiChip>
+                            );
+                          })}
+                        </StyledMultiChipRow>
+                      )}
+                    </>
+                  ) : (
+                    <StyledUrlForm
+                      onSubmit={(e) => void handleFetchProductUrl(e)}
                     >
-                      {importingUrl ? 'Fetching…' : 'Fetch'}
-                    </button>
-                  </StyledUrlForm>
+                      <input
+                        type="url"
+                        placeholder="Paste product URL to auto-extract images…"
+                        value={productUrlInput}
+                        onChange={(e) => setProductUrlInput(e.target.value)}
+                        disabled={importingUrl}
+                      />
+                      <button
+                        type="submit"
+                        disabled={importingUrl || !productUrlInput.trim()}
+                      >
+                        {importingUrl ? 'Fetching…' : 'Fetch'}
+                      </button>
+                    </StyledUrlForm>
+                  )}
 
                   <StyledClothControls>
                     {garments.length > 0 ? (
@@ -2958,6 +3602,8 @@ export const DeliveryAiStudioPage = () => {
                           const g = garments.find(
                             (item) => item.id === e.target.value,
                           );
+                          setRenamingKitId(null);
+                          setConfirmDeleteKitId(null);
                           patchActiveTab({
                             selectedProductKitId: e.target.value || null,
                             selectedProductAssetIds:
@@ -3022,7 +3668,94 @@ export const DeliveryAiStudioPage = () => {
                         />
                       </StyledUploadLabel>
                     )}
+
+                    {selectedGarment && (
+                      <>
+                        <StyledSubtleBtn
+                          type="button"
+                          title="Rename this product kit"
+                          onClick={() => {
+                            setConfirmDeleteKitId(null);
+                            if (renamingKitId === selectedGarment.id) {
+                              setRenamingKitId(null);
+                            } else {
+                              setRenamingKitId(selectedGarment.id);
+                              setKitNameDraft(selectedGarment.name);
+                            }
+                          }}
+                        >
+                          Rename
+                        </StyledSubtleBtn>
+                        {confirmDeleteKitId === selectedGarment.id ? (
+                          <>
+                            <StyledSubtleBtn
+                              type="button"
+                              disabled={deletingKitId === selectedGarment.id}
+                              style={{
+                                borderColor: themeCssVariables.color.red,
+                                color: themeCssVariables.color.red,
+                              }}
+                              onClick={() =>
+                                void handleDeleteProductKit(selectedGarment.id)
+                              }
+                            >
+                              {deletingKitId === selectedGarment.id
+                                ? '…'
+                                : 'Confirm'}
+                            </StyledSubtleBtn>
+                            <StyledSubtleBtn
+                              type="button"
+                              disabled={deletingKitId === selectedGarment.id}
+                              onClick={() => setConfirmDeleteKitId(null)}
+                            >
+                              ×
+                            </StyledSubtleBtn>
+                          </>
+                        ) : (
+                          <StyledSubtleBtn
+                            type="button"
+                            style={{ color: themeCssVariables.color.red }}
+                            title="Delete this product kit"
+                            onClick={() => {
+                              setRenamingKitId(null);
+                              setConfirmDeleteKitId(selectedGarment.id);
+                            }}
+                          >
+                            Delete
+                          </StyledSubtleBtn>
+                        )}
+                      </>
+                    )}
                   </StyledClothControls>
+
+                  {selectedGarment && renamingKitId === selectedGarment.id && (
+                    <StyledUrlForm
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        void handleRenameProductKit(selectedGarment);
+                      }}
+                    >
+                      <input
+                        type="text"
+                        value={kitNameDraft}
+                        onChange={(e) => setKitNameDraft(e.target.value)}
+                        placeholder="Product kit name"
+                        disabled={savingKitName}
+                      />
+                      <button
+                        type="submit"
+                        disabled={savingKitName || !kitNameDraft.trim()}
+                      >
+                        {savingKitName ? 'Saving…' : 'Save'}
+                      </button>
+                      <StyledSubtleBtn
+                        type="button"
+                        onClick={() => setRenamingKitId(null)}
+                      >
+                        Cancel
+                      </StyledSubtleBtn>
+                    </StyledUrlForm>
+                  )}
 
                   {selectedGarment && selectedGarment.assets.length > 0 && (
                     <StyledNumberedGrid>
@@ -3085,9 +3818,52 @@ export const DeliveryAiStudioPage = () => {
                 {/* Slot 2: Avatar */}
                 <StyledSlotCard>
                   <StyledSlotHeader>
-                    <h4>2 · Avatar</h4>
-                    <span>Shared agency library</span>
+                    <h4>
+                      2 · {activeTab.multiCharacterMode ? 'Avatars' : 'Avatar'}
+                    </h4>
+                    <div style={{ alignItems: 'center', display: 'flex', gap: 6 }}>
+                      <span>
+                        {activeTab.multiCharacterMode
+                          ? `${activeMultiAvatarIds.length} cast selected`
+                          : 'Shared agency library'}
+                      </span>
+                      {(selectedAvatar || activeMultiAvatarIds.length > 0) && (
+                        <StyledSubtleBtn
+                          type="button"
+                          title="Clear selected avatar"
+                          onClick={() =>
+                            patchActiveTab({
+                              selectedAvatarPresetId: null,
+                              selectedAvatarPresetIds: [],
+                            })
+                          }
+                        >
+                          Clear
+                        </StyledSubtleBtn>
+                      )}
+                    </div>
                   </StyledSlotHeader>
+                  {activeTab.multiCharacterMode &&
+                    activeMultiAvatarIds.length > 0 && (
+                      <StyledMultiChipRow>
+                        {activeMultiAvatarIds.map((aid) => {
+                          const p = avatarPresets.find((item) => item.id === aid);
+                          if (!p) return null;
+                          return (
+                            <StyledMultiChip key={aid} data-active="true">
+                              <span>{p.name}</span>
+                              <button
+                                type="button"
+                                title="Remove avatar"
+                                onClick={() => removeMultiAvatar(aid)}
+                              >
+                                ×
+                              </button>
+                            </StyledMultiChip>
+                          );
+                        })}
+                      </StyledMultiChipRow>
+                    )}
                   <StyledPickerTrigger
                     type="button"
                     onClick={() => setLibraryModal('AVATAR')}
@@ -3106,23 +3882,78 @@ export const DeliveryAiStudioPage = () => {
                     </StyledPickerThumb>
                     <StyledPickerMeta>
                       <strong>
-                        {selectedAvatar?.name ?? 'Choose an Avatar'}
+                        {activeTab.multiCharacterMode
+                          ? '+ Add Avatar to Cast'
+                          : selectedAvatar?.name ?? 'Choose an Avatar'}
                       </strong>
                       <span>
-                        {selectedAvatar?.description ||
-                          'Pick from saved models or add a new avatar'}
+                        {activeTab.multiCharacterMode
+                          ? 'Click to add multiple characters from your agency library'
+                          : selectedAvatar?.description ||
+                            'Pick from saved models or add a new avatar'}
                       </span>
                     </StyledPickerMeta>
-                    <StyledChangeLabel>Browse →</StyledChangeLabel>
+                    <StyledChangeLabel>
+                      {activeTab.multiCharacterMode ? 'Add →' : 'Browse →'}
+                    </StyledChangeLabel>
                   </StyledPickerTrigger>
                 </StyledSlotCard>
 
                 {/* Slot 3: Environment */}
                 <StyledSlotCard>
                   <StyledSlotHeader>
-                    <h4>3 · Environment</h4>
-                    <span>Carried into AI Video</span>
+                    <h4>
+                      3 ·{' '}
+                      {activeTab.multiEnvironmentMode
+                        ? 'Environments'
+                        : 'Environment'}
+                    </h4>
+                    <div style={{ alignItems: 'center', display: 'flex', gap: 6 }}>
+                      <span>
+                        {activeTab.multiEnvironmentMode
+                          ? `${activeMultiEnvironmentIds.length} scenes selected`
+                          : 'Carried into AI Video'}
+                      </span>
+                      {(selectedEnvironment ||
+                        activeMultiEnvironmentIds.length > 0) && (
+                        <StyledSubtleBtn
+                          type="button"
+                          title="Clear selected environment"
+                          onClick={() =>
+                            patchActiveTab({
+                              selectedEnvironmentPresetId: null,
+                              selectedEnvironmentPresetIds: [],
+                            })
+                          }
+                        >
+                          Clear
+                        </StyledSubtleBtn>
+                      )}
+                    </div>
                   </StyledSlotHeader>
+                  {activeTab.multiEnvironmentMode &&
+                    activeMultiEnvironmentIds.length > 0 && (
+                      <StyledMultiChipRow>
+                        {activeMultiEnvironmentIds.map((eid) => {
+                          const p = environmentPresets.find(
+                            (item) => item.id === eid,
+                          );
+                          if (!p) return null;
+                          return (
+                            <StyledMultiChip key={eid} data-active="true">
+                              <span>{p.name}</span>
+                              <button
+                                type="button"
+                                title="Remove environment"
+                                onClick={() => removeMultiEnvironment(eid)}
+                              >
+                                ×
+                              </button>
+                            </StyledMultiChip>
+                          );
+                        })}
+                      </StyledMultiChipRow>
+                    )}
                   <StyledPickerTrigger
                     type="button"
                     onClick={() => setLibraryModal('ENVIRONMENT')}
@@ -3143,14 +3974,20 @@ export const DeliveryAiStudioPage = () => {
                     </StyledPickerThumb>
                     <StyledPickerMeta>
                       <strong>
-                        {selectedEnvironment?.name ?? 'Choose an Environment'}
+                        {activeTab.multiEnvironmentMode
+                          ? '+ Add Environment Scene'
+                          : selectedEnvironment?.name ?? 'Choose an Environment'}
                       </strong>
                       <span>
-                        {selectedEnvironment?.description ||
-                          'Pick a scene — locked into Step 2 automatically'}
+                        {activeTab.multiEnvironmentMode
+                          ? 'Click to add multiple locations for multi-scene shoots'
+                          : selectedEnvironment?.description ||
+                            'Pick a scene — locked into Step 2 automatically'}
                       </span>
                     </StyledPickerMeta>
-                    <StyledChangeLabel>Browse →</StyledChangeLabel>
+                    <StyledChangeLabel>
+                      {activeTab.multiEnvironmentMode ? 'Add →' : 'Browse →'}
+                    </StyledChangeLabel>
                   </StyledPickerTrigger>
                 </StyledSlotCard>
 
@@ -3215,7 +4052,11 @@ export const DeliveryAiStudioPage = () => {
                           key={sheet.id}
                           data-selected={sheet.id === selectedCharSheet?.id}
                         >
-                          <StyledAssetMedia>
+                          <StyledAssetMedia
+                            style={{ cursor: 'zoom-in' }}
+                            title="Click to zoom full-size"
+                            onClick={() => setLightboxSheet(sheet)}
+                          >
                             <img
                               src={studioMediaUrl(sheet.mediaPath)}
                               alt={sheet.title}
@@ -3233,6 +4074,84 @@ export const DeliveryAiStudioPage = () => {
                                 )}
                               </StyledMetaChips>
                             )}
+                            <div
+                              style={{
+                                display: 'flex',
+                                gap: 6,
+                                width: '100%',
+                              }}
+                            >
+                              <StyledSubtleBtn
+                                type="button"
+                                style={{ flex: 1, padding: '6px 8px' }}
+                                onClick={() => setLightboxSheet(sheet)}
+                              >
+                                Zoom
+                              </StyledSubtleBtn>
+                              <a
+                                href={studioMediaUrl(sheet.mediaPath)}
+                                download={`${sheet.title.replace(/[^a-z0-9-_]+/gi, '_')}.png`}
+                                target="_blank"
+                                rel="noreferrer"
+                                style={{
+                                  alignItems: 'center',
+                                  border: `1px solid ${themeCssVariables.border.color.medium}`,
+                                  borderRadius: 7,
+                                  color: themeCssVariables.font.color.secondary,
+                                  display: 'inline-flex',
+                                  fontSize: 11,
+                                  fontWeight: 600,
+                                  padding: '6px 8px',
+                                  textDecoration: 'none',
+                                }}
+                              >
+                                ↓
+                              </a>
+                              {confirmDeleteSheetId === sheet.id ? (
+                                <>
+                                  <StyledSubtleBtn
+                                    type="button"
+                                    disabled={deletingSheetId === sheet.id}
+                                    style={{
+                                      borderColor: themeCssVariables.color.red,
+                                      color: themeCssVariables.color.red,
+                                      padding: '6px 8px',
+                                    }}
+                                    onClick={() =>
+                                      void handleDeleteCharacterSheet(sheet.id)
+                                    }
+                                  >
+                                    {deletingSheetId === sheet.id
+                                      ? '…'
+                                      : 'Confirm'}
+                                  </StyledSubtleBtn>
+                                  <StyledSubtleBtn
+                                    type="button"
+                                    disabled={deletingSheetId === sheet.id}
+                                    style={{ padding: '6px 7px' }}
+                                    onClick={() =>
+                                      setConfirmDeleteSheetId(null)
+                                    }
+                                  >
+                                    ×
+                                  </StyledSubtleBtn>
+                                </>
+                              ) : (
+                                <StyledSubtleBtn
+                                  type="button"
+                                  style={{
+                                    color: themeCssVariables.color.red,
+                                    padding: '6px 8px',
+                                  }}
+                                  title="Delete this character sheet"
+                                  onClick={() =>
+                                    setConfirmDeleteSheetId(sheet.id)
+                                  }
+                                >
+                                  Delete
+                                </StyledSubtleBtn>
+                              )}
+                            </div>
                             <StyledPrimaryCta
                               type="button"
                               style={{ padding: '8px 12px', fontSize: 12 }}
@@ -3254,9 +4173,85 @@ export const DeliveryAiStudioPage = () => {
             /* ================= STEP 2: AI VIDEO ================= */
             <StyledTwoCol>
               <StyledBuilderStack>
+                <StyledMultiModeBar>
+                  <StyledMultiModeLabel>Scene Modes</StyledMultiModeLabel>
+                  <StyledMultiModeGroup>
+                    <StyledMultiModePill
+                      type="button"
+                      data-on={activeTab.multiProductMode ? 'true' : 'false'}
+                      onClick={() =>
+                        patchActiveTab({
+                          multiProductMode: !activeTab.multiProductMode,
+                          selectedProductKitIds:
+                            !activeTab.multiProductMode && selectedGarment
+                              ? Array.from(
+                                  new Set([
+                                    selectedGarment.id,
+                                    ...(activeTab.selectedProductKitIds ?? []),
+                                  ]),
+                                )
+                              : activeTab.selectedProductKitIds,
+                        })
+                      }
+                    >
+                      {activeTab.multiProductMode ? '✓ ' : ''}Multi-Product
+                    </StyledMultiModePill>
+                    <StyledMultiModePill
+                      type="button"
+                      data-on={activeTab.multiCharacterMode ? 'true' : 'false'}
+                      onClick={() =>
+                        patchActiveTab({
+                          multiCharacterMode: !activeTab.multiCharacterMode,
+                          selectedCharacterAssetIds:
+                            !activeTab.multiCharacterMode && effectiveCharSheet
+                              ? Array.from(
+                                  new Set([
+                                    effectiveCharSheet.id,
+                                    ...(activeTab.selectedCharacterAssetIds ??
+                                      []),
+                                  ]),
+                                )
+                              : activeTab.selectedCharacterAssetIds,
+                        })
+                      }
+                    >
+                      {activeTab.multiCharacterMode ? '✓ ' : ''}Multi-Character
+                    </StyledMultiModePill>
+                    <StyledMultiModePill
+                      type="button"
+                      data-on={
+                        activeTab.multiEnvironmentMode ? 'true' : 'false'
+                      }
+                      onClick={() =>
+                        patchActiveTab({
+                          multiEnvironmentMode: !activeTab.multiEnvironmentMode,
+                          selectedEnvironmentPresetIds:
+                            !activeTab.multiEnvironmentMode &&
+                            selectedEnvironment
+                              ? Array.from(
+                                  new Set([
+                                    selectedEnvironment.id,
+                                    ...(activeTab.selectedEnvironmentPresetIds ??
+                                      []),
+                                  ]),
+                                )
+                              : activeTab.selectedEnvironmentPresetIds,
+                        })
+                      }
+                    >
+                      {activeTab.multiEnvironmentMode ? '✓ ' : ''}
+                      Multi-Environment
+                    </StyledMultiModePill>
+                  </StyledMultiModeGroup>
+                </StyledMultiModeBar>
+
                 <StyledSlotCard>
                   <StyledSlotHeader>
-                    <h4>Character Sheet (Optional)</h4>
+                    <h4>
+                      {activeTab.multiCharacterMode
+                        ? 'Characters / Sheets'
+                        : 'Character Sheet (Optional)'}
+                    </h4>
                     <div style={{ alignItems: 'center', display: 'flex', gap: 6 }}>
                       <StyledTogglePill
                         type="button"
@@ -3314,10 +4309,83 @@ export const DeliveryAiStudioPage = () => {
                           </StyledPickerMeta>
                         </div>
 
-                        <StyledLockedEnvPill>
-                          <span>🔒 {lockedEnvironmentName}</span>
-                          <small>Same environment</small>
-                        </StyledLockedEnvPill>
+                        {activeTab.multiCharacterMode &&
+                          characterSheets.length > 1 && (
+                            <StyledMultiChipRow>
+                              {characterSheets.map((sheet) => {
+                                const activeIds =
+                                  activeTab.selectedCharacterAssetIds.length > 0
+                                    ? activeTab.selectedCharacterAssetIds
+                                    : [effectiveCharSheet.id];
+                                const selected = activeIds.includes(sheet.id);
+                                return (
+                                  <StyledMultiChip
+                                    key={sheet.id}
+                                    data-active={selected ? 'true' : 'false'}
+                                    style={{ cursor: 'pointer' }}
+                                    onClick={() =>
+                                      toggleMultiCharSheet(sheet.id)
+                                    }
+                                  >
+                                    <span>
+                                      {selected ? '✓ ' : '+ '}
+                                      {sheet.title}
+                                    </span>
+                                  </StyledMultiChip>
+                                );
+                              })}
+                            </StyledMultiChipRow>
+                          )}
+
+                        {!activeTab.multiEnvironmentMode ? (
+                          <StyledLockedEnvPill>
+                            <span>🔒 {lockedEnvironmentName}</span>
+                            <small>Same environment</small>
+                          </StyledLockedEnvPill>
+                        ) : (
+                          <>
+                            {activeMultiEnvironmentIds.length > 0 && (
+                              <StyledMultiChipRow>
+                                {activeMultiEnvironmentIds.map((eid) => {
+                                  const p = environmentPresets.find(
+                                    (item) => item.id === eid,
+                                  );
+                                  if (!p) return null;
+                                  return (
+                                    <StyledMultiChip
+                                      key={eid}
+                                      data-active="true"
+                                    >
+                                      <span>{p.name}</span>
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          removeMultiEnvironment(eid)
+                                        }
+                                      >
+                                        ×
+                                      </button>
+                                    </StyledMultiChip>
+                                  );
+                                })}
+                              </StyledMultiChipRow>
+                            )}
+                            <StyledPickerTrigger
+                              type="button"
+                              onClick={() => setLibraryModal('ENVIRONMENT')}
+                            >
+                              <StyledPickerThumb>🌄</StyledPickerThumb>
+                              <StyledPickerMeta>
+                                <strong>+ Add Environment Scene</strong>
+                                <span>
+                                  Unlocked — select multiple locations for this
+                                  video
+                                </span>
+                              </StyledPickerMeta>
+                              <StyledChangeLabel>Add →</StyledChangeLabel>
+                            </StyledPickerTrigger>
+                          </>
+                        )}
                       </>
                     ) : (
                       <div
@@ -3351,6 +4419,66 @@ export const DeliveryAiStudioPage = () => {
                         (keeps the person &amp; motion from your Reference
                         Video).
                       </StyledPromptHint>
+                      {activeTab.multiCharacterMode && (
+                        <>
+                          {activeMultiAvatarIds.length > 0 && (
+                            <StyledMultiChipRow>
+                              {activeMultiAvatarIds.map((aid) => {
+                                const p = avatarPresets.find(
+                                  (item) => item.id === aid,
+                                );
+                                if (!p) return null;
+                                return (
+                                  <StyledMultiChip key={aid} data-active="true">
+                                    <span>{p.name}</span>
+                                    <button
+                                      type="button"
+                                      onClick={() => removeMultiAvatar(aid)}
+                                    >
+                                      ×
+                                    </button>
+                                  </StyledMultiChip>
+                                );
+                              })}
+                            </StyledMultiChipRow>
+                          )}
+                          <StyledPickerTrigger
+                            type="button"
+                            onClick={() => setLibraryModal('AVATAR')}
+                          >
+                            <StyledPickerThumb>👥</StyledPickerThumb>
+                            <StyledPickerMeta>
+                              <strong>+ Add Avatar to Video Cast</strong>
+                              <span>
+                                Select multiple people from your agency library
+                              </span>
+                            </StyledPickerMeta>
+                            <StyledChangeLabel>Add →</StyledChangeLabel>
+                          </StyledPickerTrigger>
+                        </>
+                      )}
+                      {activeTab.multiEnvironmentMode &&
+                        activeMultiEnvironmentIds.length > 0 && (
+                          <StyledMultiChipRow>
+                            {activeMultiEnvironmentIds.map((eid) => {
+                              const p = environmentPresets.find(
+                                (item) => item.id === eid,
+                              );
+                              if (!p) return null;
+                              return (
+                                <StyledMultiChip key={eid} data-active="true">
+                                  <span>{p.name}</span>
+                                  <button
+                                    type="button"
+                                    onClick={() => removeMultiEnvironment(eid)}
+                                  >
+                                    ×
+                                  </button>
+                                </StyledMultiChip>
+                              );
+                            })}
+                          </StyledMultiChipRow>
+                        )}
                       <StyledPickerTrigger
                         type="button"
                         onClick={() => setLibraryModal('ENVIRONMENT')}
@@ -3369,26 +4497,36 @@ export const DeliveryAiStudioPage = () => {
                         </StyledPickerThumb>
                         <StyledPickerMeta>
                           <strong>
-                            {selectedEnvironment
-                              ? `Environment: ${selectedEnvironment.name}`
-                              : "Keep Reference Video's environment"}
+                            {activeTab.multiEnvironmentMode
+                              ? '+ Add Environment Scene'
+                              : selectedEnvironment
+                                ? `Environment: ${selectedEnvironment.name}`
+                                : "Keep Reference Video's environment"}
                           </strong>
                           <span>
-                            {selectedEnvironment
-                              ? 'Overriding background setting'
-                              : 'Optional — click to pick a custom environment'}
+                            {activeTab.multiEnvironmentMode
+                              ? `${activeMultiEnvironmentIds.length} environment${activeMultiEnvironmentIds.length === 1 ? '' : 's'} selected`
+                              : selectedEnvironment
+                                ? 'Overriding background setting'
+                                : 'Optional — click to pick a custom environment'}
                           </span>
                         </StyledPickerMeta>
                         <StyledChangeLabel>
-                          {selectedEnvironment ? 'Change →' : 'Optional →'}
+                          {activeTab.multiEnvironmentMode
+                            ? 'Add →'
+                            : selectedEnvironment
+                              ? 'Change →'
+                              : 'Optional →'}
                         </StyledChangeLabel>
                       </StyledPickerTrigger>
-                      {selectedEnvironment && (
+                      {(selectedEnvironment ||
+                        activeMultiEnvironmentIds.length > 0) && (
                         <StyledSubtleBtn
                           type="button"
                           onClick={() =>
                             patchActiveTab({
                               selectedEnvironmentPresetId: null,
+                              selectedEnvironmentPresetIds: [],
                             })
                           }
                         >
@@ -3399,30 +4537,91 @@ export const DeliveryAiStudioPage = () => {
                   )}
                 </StyledSlotCard>
 
-                {!effectiveCharSheet && (
+                {(!effectiveCharSheet || activeTab.multiProductMode) && (
                   <StyledSlotCard>
                     <StyledSlotHeader>
-                      <h4>Product Photos</h4>
+                      <h4>
+                        {activeTab.multiProductMode
+                          ? 'Products (Multi-Product)'
+                          : 'Product Photos'}
+                      </h4>
                       <span>
-                        {selectedVideoProductAssets.length} selected for API
+                        {activeTab.multiProductMode
+                          ? `${activeMultiProductKitIds.length} product${activeMultiProductKitIds.length === 1 ? '' : 's'} selected`
+                          : `${selectedVideoProductAssets.length} selected for API`}
                       </span>
                     </StyledSlotHeader>
 
-                    <StyledUrlForm onSubmit={handleFetchProductUrl}>
-                      <input
-                        type="url"
-                        value={productUrlInput}
-                        onChange={(e) => setProductUrlInput(e.target.value)}
-                        placeholder="Paste product URL to auto-import images…"
-                        disabled={importingUrl}
-                      />
-                      <button
-                        type="submit"
-                        disabled={importingUrl || !productUrlInput.trim()}
-                      >
-                        {importingUrl ? 'Fetching…' : 'Fetch'}
-                      </button>
-                    </StyledUrlForm>
+                    {activeTab.multiProductMode ? (
+                      <>
+                        <StyledMultiUrlBox>
+                          <textarea
+                            placeholder="Paste multiple product URLs (one per line) to extract each product…"
+                            value={multiUrlInput}
+                            onChange={(e) => setMultiUrlInput(e.target.value)}
+                            disabled={importingUrl}
+                          />
+                          <div
+                            style={{
+                              alignItems: 'center',
+                              display: 'flex',
+                              justifyContent: 'space-between',
+                              gap: 8,
+                            }}
+                          >
+                            <span style={{ fontSize: 11, opacity: 0.7 }}>
+                              All selected products are staged into the video
+                            </span>
+                            <StyledSubtleBtn
+                              type="button"
+                              disabled={importingUrl || !multiUrlInput.trim()}
+                              onClick={() => void handleBatchFetchProductUrls()}
+                            >
+                              {importingUrl
+                                ? 'Extracting Links…'
+                                : 'Extract All Links'}
+                            </StyledSubtleBtn>
+                          </div>
+                        </StyledMultiUrlBox>
+                        {garments.length > 0 && (
+                          <StyledMultiChipRow>
+                            {garments.map((g) => {
+                              const isSelected =
+                                activeMultiProductKitIds.includes(g.id);
+                              return (
+                                <StyledMultiChip
+                                  key={g.id}
+                                  data-active={isSelected ? 'true' : 'false'}
+                                  style={{ cursor: 'pointer' }}
+                                  onClick={() => toggleMultiProductKit(g.id)}
+                                >
+                                  <span>
+                                    {isSelected ? '✓ ' : '+ '}
+                                    {g.name} ({g.assets.length})
+                                  </span>
+                                </StyledMultiChip>
+                              );
+                            })}
+                          </StyledMultiChipRow>
+                        )}
+                      </>
+                    ) : (
+                      <StyledUrlForm onSubmit={handleFetchProductUrl}>
+                        <input
+                          type="url"
+                          value={productUrlInput}
+                          onChange={(e) => setProductUrlInput(e.target.value)}
+                          placeholder="Paste product URL to auto-import images…"
+                          disabled={importingUrl}
+                        />
+                        <button
+                          type="submit"
+                          disabled={importingUrl || !productUrlInput.trim()}
+                        >
+                          {importingUrl ? 'Fetching…' : 'Fetch'}
+                        </button>
+                      </StyledUrlForm>
+                    )}
 
                     <StyledClothControls>
                       {garments.length > 0 ? (
@@ -3535,6 +4734,20 @@ export const DeliveryAiStudioPage = () => {
                     <h4>Reference Video</h4>
                     <div style={{ alignItems: 'center', display: 'flex', gap: 8 }}>
                       <span>Motion &amp; camera guide</span>
+                      {selectedRefVideo && (
+                        <StyledSubtleBtn
+                          type="button"
+                          title="Clear selected reference video"
+                          onClick={() =>
+                            patchActiveTab({
+                              selectedReferenceVideoId: null,
+                              geminiPromptMeta: null,
+                            })
+                          }
+                        >
+                          Clear
+                        </StyledSubtleBtn>
+                      )}
                       <StyledSubtleUploadLabel title="Upload a new reference video and trim it before saving">
                         + Upload
                         <input
@@ -3778,6 +4991,14 @@ export const DeliveryAiStudioPage = () => {
                         <span style={{ color: themeCssVariables.font.color.danger }}>
                           FAILED
                         </span>
+                        <StyledSubtleBtn
+                          type="button"
+                          disabled={retryingJobId === job.id}
+                          style={{ padding: '2px 8px', fontSize: 11 }}
+                          onClick={() => void handleRetryFailedJob(job.id)}
+                        >
+                          {retryingJobId === job.id ? 'Retrying…' : 'Retry'}
+                        </StyledSubtleBtn>
                         <StyledDismissBtn
                           type="button"
                           title="Dismiss failure notice"
@@ -3843,6 +5064,19 @@ export const DeliveryAiStudioPage = () => {
                                 onClick={() => setEditingVideoAsset(vid)}
                               >
                                 ✂ Edit / Trim
+                              </StyledSubtleBtn>
+                              <StyledSubtleBtn
+                                type="button"
+                                style={{ padding: '7px 10px' }}
+                                title="Create or append an End Screen to this video"
+                                onClick={() =>
+                                  patchActiveTab({
+                                    selectedVideoAssetId: vid.id,
+                                    stage: 'END_SCREENS',
+                                  })
+                                }
+                              >
+                                + End Screen
                               </StyledSubtleBtn>
                               {confirmDeleteAssetId === vid.id ? (
                                 <>
@@ -4012,8 +5246,33 @@ export const DeliveryAiStudioPage = () => {
                 </StyledPrimaryCta>
               </StyledSlotCard>
             </StyledBuilderStack>
+          ) : activeTab.stage === 'END_SCREENS' ? (
+            /* ================= END SCREENS BUILDER (IMAGE -> ANIMATE -> APPEND) ================= */
+            <DeliveryStudioEndScreensStage
+              companyId={activeTab.companyId}
+              companyName={selectedClient?.name ?? ''}
+              projectId={activeTab.projectId}
+              imageModels={imageModels}
+              videoModels={videoModels}
+              defaultImageModel={activeTab.imageModelKey}
+              defaultVideoModel={activeTab.videoModelKey}
+              routingMode={activeTab.routingMode}
+              presets={workspace?.presets ?? []}
+              endScreenImages={workspace?.endScreenImages ?? []}
+              endScreenVideos={workspace?.endScreenVideos ?? []}
+              generatedVideos={generatedVideos}
+              activeJobs={activeJobs}
+              selectedVideoAssetId={activeTab.selectedVideoAssetId}
+              onRefetch={() => workspaceQuery.refetch()}
+              onCreatedAppendedVideo={(assetId) => {
+                patchActiveTab({
+                  selectedVideoAssetId: assetId,
+                  stage: 'TEXT_HOOKS',
+                });
+              }}
+            />
           ) : (
-            /* ================= STEP 3: TEXT HOOKS & DRIVE ================= */
+            /* ================= STEP 4: TEXT HOOKS & DRIVE ================= */
             <DeliveryStudioHooksStage
               companyId={activeTab.companyId}
               clientName={selectedClient?.name ?? null}
@@ -4063,9 +5322,35 @@ export const DeliveryAiStudioPage = () => {
           referenceVideos={referenceVideos}
           onSelectPreset={(preset) => {
             if (preset.kind === 'CASTING_PERSONA') {
-              patchActiveTab({ selectedAvatarPresetId: preset.id });
+              if (activeTab.multiCharacterMode) {
+                const next = Array.from(
+                  new Set([...activeMultiAvatarIds, preset.id]),
+                );
+                patchActiveTab({
+                  selectedAvatarPresetId: next[0] ?? preset.id,
+                  selectedAvatarPresetIds: next,
+                });
+              } else {
+                patchActiveTab({
+                  selectedAvatarPresetId: preset.id,
+                  selectedAvatarPresetIds: [preset.id],
+                });
+              }
             } else if (preset.kind === 'ENVIRONMENT') {
-              patchActiveTab({ selectedEnvironmentPresetId: preset.id });
+              if (activeTab.multiEnvironmentMode) {
+                const next = Array.from(
+                  new Set([...activeMultiEnvironmentIds, preset.id]),
+                );
+                patchActiveTab({
+                  selectedEnvironmentPresetId: next[0] ?? preset.id,
+                  selectedEnvironmentPresetIds: next,
+                });
+              } else {
+                patchActiveTab({
+                  selectedEnvironmentPresetId: preset.id,
+                  selectedEnvironmentPresetIds: [preset.id],
+                });
+              }
             }
           }}
           onSelectReferenceVideo={(video) => {
@@ -4090,6 +5375,14 @@ export const DeliveryAiStudioPage = () => {
                 : {}),
             });
           }}
+          onDeletedPreset={(deletedId) => {
+            if (activeTab.selectedAvatarPresetId === deletedId) {
+              patchActiveTab({ selectedAvatarPresetId: null });
+            }
+            if (activeTab.selectedEnvironmentPresetId === deletedId) {
+              patchActiveTab({ selectedEnvironmentPresetId: null });
+            }
+          }}
           onDeletedReferenceVideo={(deletedId) => {
             if (activeTab.selectedReferenceVideoId === deletedId) {
               patchActiveTab({
@@ -4103,6 +5396,90 @@ export const DeliveryAiStudioPage = () => {
           }}
           onClose={() => setLibraryModal(null)}
         />
+      )}
+
+      {/* Character Sheet Full-Size Lightbox */}
+      {lightboxSheet && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          onClick={() => setLightboxSheet(null)}
+          style={{
+            alignItems: 'center',
+            backdropFilter: 'blur(6px)',
+            background: 'rgba(0,0,0,0.78)',
+            display: 'flex',
+            inset: 0,
+            justifyContent: 'center',
+            padding: 24,
+            position: 'fixed',
+            zIndex: 1300,
+          }}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              background: themeCssVariables.background.primary,
+              border: `1px solid ${themeCssVariables.border.color.medium}`,
+              borderRadius: 12,
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 10,
+              maxHeight: '92vh',
+              maxWidth: '90vw',
+              overflow: 'hidden',
+              padding: 14,
+            }}
+          >
+            <div
+              style={{
+                alignItems: 'center',
+                display: 'flex',
+                gap: 12,
+                justifyContent: 'space-between',
+              }}
+            >
+              <strong style={{ fontSize: 14 }}>{lightboxSheet.title}</strong>
+              <div style={{ display: 'flex', gap: 8 }}>
+                <a
+                  href={studioMediaUrl(lightboxSheet.mediaPath)}
+                  download={`${lightboxSheet.title.replace(/[^a-z0-9-_]+/gi, '_')}.png`}
+                  target="_blank"
+                  rel="noreferrer"
+                  style={{
+                    alignItems: 'center',
+                    border: `1px solid ${themeCssVariables.border.color.medium}`,
+                    borderRadius: 7,
+                    color: themeCssVariables.font.color.primary,
+                    display: 'inline-flex',
+                    fontSize: 12,
+                    fontWeight: 600,
+                    padding: '5px 10px',
+                    textDecoration: 'none',
+                  }}
+                >
+                  Download
+                </a>
+                <StyledSubtleBtn
+                  type="button"
+                  onClick={() => setLightboxSheet(null)}
+                >
+                  Close ×
+                </StyledSubtleBtn>
+              </div>
+            </div>
+            <img
+              src={studioMediaUrl(lightboxSheet.mediaPath)}
+              alt={lightboxSheet.title}
+              style={{
+                borderRadius: 8,
+                maxHeight: '78vh',
+                maxWidth: '84vw',
+                objectFit: 'contain',
+              }}
+            />
+          </div>
+        </div>
       )}
 
       {/* Seamless Reference Video Trim Pop-Up (direct upload from Step 2) */}
@@ -4184,7 +5561,10 @@ export const DeliveryAiStudioPage = () => {
           companyId={activeTab.companyId}
           projectId={activeTab.projectId}
           initialVideo={editingVideoAsset}
-          availableVideos={generatedVideos}
+          availableVideos={[
+            ...generatedVideos,
+            ...(workspace?.endScreenVideos ?? []),
+          ]}
           primaryCtaLabel="Save & Open Text Hooks →"
           onSaved={async (savedVideo) => {
             await workspaceQuery.refetch();
@@ -4240,6 +5620,14 @@ export const DeliveryAiStudioPage = () => {
         onClose={() => setPresetModalOpen(false)}
         onSaved={() => void workspaceQuery.refetch()}
       />
+
+      {/* Admin Credits & Actual Cost Ledger Modal */}
+      {creditsAdminOpen && workspace?.isAdmin && (
+        <DeliveryStudioCreditsAdminModal
+          onClose={() => setCreditsAdminOpen(false)}
+          onUpdated={() => void workspaceQuery.refetch()}
+        />
+      )}
     </DeliveryOperationalPage>
   );
 };

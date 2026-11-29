@@ -2,6 +2,7 @@ import { useWorkflowAccess } from '@/delivery/workflows/useWorkflowAccess';
 import { useDeliveryNavigation } from '@/delivery/useDeliveryNavigation';
 import { useDeliveryNavigationPreferences } from '@/delivery/navigation/useDeliveryNavigationPreferences';
 import { getDeliveryEntryView } from '@/delivery/navigation/delivery-navigation-preferences';
+import { DeliveryStudioCreditsWidget } from '@/delivery/studio/DeliveryStudioCreditsWidget';
 import { NavigationDrawerAnimatedCollapseWrapper } from '@/ui/navigation/navigation-drawer/components/NavigationDrawerAnimatedCollapseWrapper';
 import { NavigationDrawerItem } from '@/ui/navigation/navigation-drawer/components/NavigationDrawerItem';
 import { NavigationDrawerSection } from '@/ui/navigation/navigation-drawer/components/NavigationDrawerSection';
@@ -221,6 +222,9 @@ export const DeliveryNavigation = () => {
           );
         })}
       </StyledNavigation>
+      <NavigationDrawerAnimatedCollapseWrapper>
+        <DeliveryStudioCreditsWidget />
+      </NavigationDrawerAnimatedCollapseWrapper>
     </>
   );
 };

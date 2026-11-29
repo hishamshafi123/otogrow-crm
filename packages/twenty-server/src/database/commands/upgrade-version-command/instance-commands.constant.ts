@@ -213,6 +213,7 @@ import { AddClientPortalDeliverablesAndHookStudioFastInstanceCommand } from 'src
 import { AddAiStudioAutomationFastInstanceCommand } from 'src/database/commands/upgrade-version-command/2-34/2-34-instance-command-fast-1795508800000-add-ai-studio-automation';
 import { AllowEnvironmentStudioPresetKindFastInstanceCommand } from 'src/database/commands/upgrade-version-command/2-34/2-34-instance-command-fast-1795508900000-allow-environment-studio-preset-kind';
 import { AddFinanceV2InvoiceCompanyIdFastInstanceCommand } from 'src/database/commands/upgrade-version-command/2-34/2-34-instance-command-fast-1795509000000-add-finance-v2-invoice-company-id';
+import { AddAiStudioV2CreditsFontsEndscreensPortalReviewsFastInstanceCommand } from 'src/database/commands/upgrade-version-command/2-34/2-34-instance-command-fast-1795509100000-add-ai-studio-v2-credits-fonts-endscreens-portal-reviews';
 
 export const INSTANCE_COMMANDS = [
   AddViewFieldGroupIdIndexOnViewFieldFastInstanceCommand,
@@ -428,4 +429,5 @@ export const INSTANCE_COMMANDS = [
   AddAiStudioAutomationFastInstanceCommand,
   AllowEnvironmentStudioPresetKindFastInstanceCommand,
   AddFinanceV2InvoiceCompanyIdFastInstanceCommand,
+  AddAiStudioV2CreditsFontsEndscreensPortalReviewsFastInstanceCommand,
 ];

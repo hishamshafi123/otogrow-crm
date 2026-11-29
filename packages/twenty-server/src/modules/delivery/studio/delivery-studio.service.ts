@@ -70,6 +70,10 @@ import {
 } from 'src/modules/delivery/operations/delivery-operations.types';
 import { recordOtogrowActivity } from 'src/modules/otogrow-activity/record-otogrow-activity';
 import {
+  DeliveryStudioCreditsService,
+  usdToStudioCredits,
+} from 'src/modules/delivery/studio/delivery-studio-credits.service';
+import {
   compileStudioPromptTemplate,
   estimateStudioJobCostUsd,
   getStudioModelSpec,
@@ -78,10 +82,16 @@ import {
 } from 'src/modules/delivery/studio/delivery-studio-catalog';
 import {
   analyzeVideoPromptSchema,
+  animateEndScreenSchema,
+  appendEndScreenToVideoSchema,
   batchGenerateVideosSchema,
+  createAutomatedAvatarSchema,
+  createAutomatedEnvironmentSchema,
   generateCharacterSheetSchema,
+  generateEndScreenImageSchema,
   generateVideoSchema,
   importProductFromUrlSchema,
+  importProductsFromUrlsSchema,
   refineVideoPromptSchema,
   renderSelectedHooksForStudioAssetSchema,
   saveProviderConfigSchema,
@@ -91,6 +101,8 @@ import {
   suggestHooksForStudioAssetSchema,
   trimReferenceVideoSchema,
   updateProductAssetsSchema,
+  updateReferenceVideoSchema,
+  updateStudioAssetSchema,
   upsertProductKitSchema,
   upsertStudioPresetSchema,
 } from 'src/modules/delivery/studio/delivery-studio.policy';
@@ -334,6 +346,7 @@ export class DeliveryStudioService {
     private readonly aiQueue: MessageQueueService,
     @Optional() private readonly driveService?: DeliveryDriveService,
     @Optional() private readonly promptAi?: DeliveryStudioPromptAiService,
+    @Optional() private readonly credits?: DeliveryStudioCreditsService,
   ) {}
 
   private resolvePrimaryProviderForPricing(
@@ -710,12 +723,71 @@ export class DeliveryStudioService {
     };
   }
 
-  private mapJob(row: DeliveryStudioJobEntity) {
+  private mapProviderRatesToCredits(
+    rates?: {
+      perImage?: Record<string, number>;
+      perSecWithoutRefVideo?: Record<string, number>;
+      perSecWithRefVideo?: Record<string, number>;
+    },
+  ) {
+    if (!rates) return undefined;
+    const convertMap = (m?: Record<string, number>) => {
+      if (!m) return undefined;
+      const out: Record<string, number> = {};
+      for (const [k, v] of Object.entries(m)) {
+        out[k] = usdToStudioCredits(v);
+      }
+      return out;
+    };
+    return {
+      perImage: convertMap(rates.perImage),
+      perSecWithoutRefVideo: convertMap(rates.perSecWithoutRefVideo),
+      perSecWithRefVideo: convertMap(rates.perSecWithRefVideo),
+    };
+  }
+
+  private sanitizeCatalogForRole(isAdmin: boolean) {
+    return STUDIO_MODEL_CATALOG.map((model) => {
+      const providerCreditRates = model.pricing.providerRates
+        ? {
+            wavespeed: this.mapProviderRatesToCredits(
+              model.pricing.providerRates.wavespeed,
+            ),
+            kie: this.mapProviderRatesToCredits(
+              model.pricing.providerRates.kie,
+            ),
+          }
+        : undefined;
+
+      return {
+        ...model,
+        pricing: {
+          unit: model.pricing.unit,
+          baseRateCredits: usdToStudioCredits(model.pricing.baseRateUsd),
+          resolutionMultipliers: model.pricing.resolutionMultipliers,
+          billsInputVideoDuration: model.pricing.billsInputVideoDuration,
+          minRefVideoRatioOfOutput: model.pricing.minRefVideoRatioOfOutput,
+          providerCreditRates,
+          ...(isAdmin
+            ? {
+                baseRateUsd: model.pricing.baseRateUsd,
+                providerRates: model.pricing.providerRates,
+              }
+            : {}),
+        },
+      };
+    });
+  }
+
+  private mapJob(row: DeliveryStudioJobEntity, includeUsd = false) {
     const payload = (row.inputPayloadJson ?? {}) as Record<string, unknown>;
     const apiRequest = this.hydrateApiRequestSnapshot(
       row.workspaceId,
       payload.apiRequest,
     );
+    const estimatedUsdNum = Number(row.estimatedCostUsd ?? 0);
+    const actualUsdNum =
+      row.actualCostUsd != null ? Number(row.actualCostUsd) : null;
     return {
       id: row.id,
       batchId: row.batchId,
@@ -729,8 +801,11 @@ export class DeliveryStudioService {
       failoverTriggered: row.failoverTriggered,
       status: row.status,
       progress: row.progress,
-      estimatedCostUsd: row.estimatedCostUsd,
-      actualCostUsd: row.actualCostUsd,
+      estimatedCredits: usdToStudioCredits(estimatedUsdNum),
+      actualCredits:
+        actualUsdNum != null ? usdToStudioCredits(actualUsdNum) : null,
+      estimatedCostUsd: includeUsd ? row.estimatedCostUsd : null,
+      actualCostUsd: includeUsd ? row.actualCostUsd : null,
       attempts: row.attemptsJson ?? [],
       outputAssetIds: row.outputAssetIdsJson ?? [],
       externalTaskId: row.externalTaskId,
@@ -1480,9 +1555,15 @@ export class DeliveryStudioService {
     const geminiAvailableModels =
       await this.listGeminiPromptModels(decryptedGeminiKey);
 
+    const myCredits = this.credits
+      ? await this.credits.getMyCredits(auth).catch(() => null)
+      : null;
+
     return {
-      canManageProviders: actor.isAdmin || actor.isManager,
-      catalog: STUDIO_MODEL_CATALOG,
+      isAdmin: actor.isAdmin,
+      canManageProviders: actor.isAdmin,
+      myCredits,
+      catalog: this.sanitizeCatalogForRole(actor.isAdmin),
       hookStylePresets: HOOK_STYLE_PRESETS,
       providerConfig: this.mapProviderConfig(
         providerConfig,
@@ -1506,7 +1587,13 @@ export class DeliveryStudioService {
       generatedVideos: scopedAssets
         .filter((a) => a.kind === 'GENERATED_VIDEO')
         .map((a) => this.mapAsset(a)),
-      jobs: globalJobs.map((j) => this.mapJob(j)),
+      endScreenImages: scopedAssets
+        .filter((a) => a.kind === 'END_SCREEN_IMAGE')
+        .map((a) => this.mapAsset(a)),
+      endScreenVideos: scopedAssets
+        .filter((a) => a.kind === 'END_SCREEN_VIDEO')
+        .map((a) => this.mapAsset(a)),
+      jobs: globalJobs.map((j) => this.mapJob(j, actor.isAdmin)),
       hookDefault: clientHookDefault ?? workspaceHookDefault,
       hasClientHookDefault: Boolean(clientHookDefault),
     };
@@ -1568,7 +1655,29 @@ export class DeliveryStudioService {
       row.tagsJson = input.tagsJson ?? row.tagsJson ?? [];
       row.isDefault = input.isDefault ?? row.isDefault ?? false;
 
-      return repo.save(row);
+      const persisted = await repo.save(row);
+
+      if (persisted.isDefault && typeof repo.find === 'function') {
+        const siblings = await repo.find({
+          where: {
+            workspaceId: id.workspaceId,
+            kind: persisted.kind,
+            archived: false,
+          },
+        });
+        for (const sibling of siblings) {
+          if (
+            sibling.id !== persisted.id &&
+            sibling.isDefault &&
+            (sibling.companyId ?? null) === (persisted.companyId ?? null)
+          ) {
+            sibling.isDefault = false;
+            await repo.save(sibling);
+          }
+        }
+      }
+
+      return persisted;
     });
 
     return this.mapPreset(saved);
@@ -1964,7 +2073,11 @@ export class DeliveryStudioService {
               where: {
                 id: In(requestedAssetIds),
                 workspaceId: id.workspaceId,
-                kind: 'GENERATED_VIDEO',
+                kind: In([
+                  'GENERATED_VIDEO',
+                  'END_SCREEN_VIDEO',
+                  'END_SCREEN_IMAGE',
+                ]),
                 archived: false,
               },
             });
@@ -2002,6 +2115,7 @@ export class DeliveryStudioService {
         const spec = input.clips[i];
         let localPath = '';
         let fileName = '';
+        let isStillImage = false;
 
         if (spec.sourceType === 'ASSET') {
           if (!spec.assetId) {
@@ -2010,12 +2124,15 @@ export class DeliveryStudioService {
           const assetRow = assetById.get(spec.assetId);
           if (!assetRow) {
             throw new NotFoundException(
-              `Clip #${i + 1} video was not found in this workspace.`,
+              `Clip #${i + 1} asset was not found in this workspace.`,
             );
           }
-          if (!primaryAsset) {
+          if (!primaryAsset && assetRow.kind === 'GENERATED_VIDEO') {
             primaryAsset = assetRow;
           }
+          isStillImage =
+            assetRow.kind === 'END_SCREEN_IMAGE' ||
+            assetRow.mimeType.startsWith('image/');
           fileName = assetRow.title;
           const cachedPath = downloadedAssetPaths.get(assetRow.id);
           if (cachedPath) {
@@ -2045,10 +2162,43 @@ export class DeliveryStudioService {
           }
           localPath = uploaded.tempFilePath;
           fileName = uploaded.originalFileName;
+          isStillImage = uploaded.mimeType.startsWith('image/');
         } else {
           throw new BadRequestException(
             `Clip #${i + 1} has an unsupported sourceType.`,
           );
+        }
+
+        if (isStillImage) {
+          const holdDur = Math.max(
+            0.5,
+            Math.min(
+              12,
+              typeof spec.trimEndSec === 'number' &&
+                Number.isFinite(spec.trimEndSec) &&
+                spec.trimEndSec > 0
+                ? spec.trimEndSec
+                : 2.5,
+            ),
+          );
+          composeInputs.push({
+            filePath: localPath,
+            startSec: 0,
+            durationSec: holdDur,
+            hasAudio: false,
+            muted: true,
+            isStillImage: true,
+          });
+          clipSummaries.push({
+            sourceType: spec.sourceType,
+            ...(spec.assetId ? { assetId: spec.assetId } : {}),
+            fileName,
+            trimStartSec: 0,
+            trimEndSec: holdDur,
+            durationSec: holdDur,
+            muted: true,
+          });
+          continue;
         }
 
         const probed = await this.probe.probeMedia(localPath);
@@ -2411,6 +2561,64 @@ export class DeliveryStudioService {
       return repo.save(row);
     });
 
+    if (!saveAsCopy && didTrim) {
+      if (existing.storageKey && existing.storageKey !== newStorageKey) {
+        await this.deleteStorageKeySafely(existing.storageKey);
+      }
+      if (
+        hasThumb &&
+        existing.thumbnailKey &&
+        existing.thumbnailKey !== newThumbKey
+      ) {
+        await this.deleteStorageKeySafely(existing.thumbnailKey);
+      }
+    }
+
+    return this.mapReferenceVideo(saved);
+  }
+
+  private async deleteStorageKeySafely(
+    storageKey?: string | null,
+  ): Promise<void> {
+    const trimmed = storageKey?.trim();
+    if (!trimmed || trimmed.includes('..')) return;
+    const folderPath = path.posix.dirname(trimmed);
+    const filename = path.posix.basename(trimmed);
+    if (!folderPath || folderPath === '.' || !filename) return;
+    try {
+      const driver = this.storage.getCurrentDriver();
+      if (typeof driver.delete === 'function') {
+        await driver.delete({ folderPath, filename });
+      }
+    } catch {
+      // Non-fatal storage cleanup
+    }
+  }
+
+  async updateReferenceVideo(auth: WorkspaceAuthContext, rawInput: unknown) {
+    const parsed = updateReferenceVideoSchema.safeParse(rawInput);
+    if (!parsed.success) {
+      throw new BadRequestException(
+        parsed.error.issues[0]?.message ?? 'Invalid reference video update.',
+      );
+    }
+    const input = parsed.data;
+    const id = this.identity(auth);
+    const saved = await this.dataSource.transaction(async (manager) => {
+      await this.resolveActor(manager, id);
+      const repo = manager.getRepository(DeliveryStudioReferenceVideoEntity);
+      const row = await repo.findOne({
+        where: { id: input.referenceVideoId, workspaceId: id.workspaceId },
+      });
+      if (!row) throw new NotFoundException('Reference video not found.');
+      if (input.title !== undefined) {
+        row.title = input.title;
+      }
+      if (input.notes !== undefined) {
+        row.notes = input.notes;
+      }
+      return repo.save(row);
+    });
     return this.mapReferenceVideo(saved);
   }
 
@@ -2523,6 +2731,7 @@ export class DeliveryStudioService {
       throw new BadRequestException('Invalid product kit or asset ID.');
     }
     const id = this.identity(auth);
+    let removedStorageKey: string | null = null;
     const saved = await this.dataSource.transaction(async (manager) => {
       await this.resolveActor(manager, id);
       const repo = manager.getRepository(DeliveryStudioProductKitEntity);
@@ -2530,9 +2739,14 @@ export class DeliveryStudioService {
         where: { id: productKitId, workspaceId: id.workspaceId },
       });
       if (!kit) throw new NotFoundException('Product kit not found.');
+      const target = (kit.assetsJson ?? []).find((a) => a.id === assetId);
+      removedStorageKey = target?.storageKey ?? null;
       kit.assetsJson = (kit.assetsJson ?? []).filter((a) => a.id !== assetId);
       return repo.save(kit);
     });
+    if (removedStorageKey) {
+      await this.deleteStorageKeySafely(removedStorageKey);
+    }
     return this.mapProductKit(saved);
   }
 
@@ -2580,6 +2794,7 @@ export class DeliveryStudioService {
       mimeType: input.mimeType,
     });
 
+    let previousStorageKey: string | null = null;
     const saved = await this.dataSource.transaction(async (manager) => {
       await this.resolveActor(manager, id);
       const repo = manager.getRepository(DeliveryStudioPresetEntity);
@@ -2587,6 +2802,10 @@ export class DeliveryStudioService {
         where: { id: input.presetId, workspaceId: id.workspaceId },
       });
       if (!preset) throw new NotFoundException('Preset not found.');
+      previousStorageKey =
+        typeof preset.configJson?.referenceImageStorageKey === 'string'
+          ? preset.configJson.referenceImageStorageKey
+          : null;
       preset.configJson = {
         ...(preset.configJson ?? {}),
         referenceImageStorageKey: storageKey,
@@ -2596,6 +2815,43 @@ export class DeliveryStudioService {
       return repo.save(preset);
     });
 
+    if (previousStorageKey && previousStorageKey !== storageKey) {
+      await this.deleteStorageKeySafely(previousStorageKey);
+    }
+
+    return this.mapPreset(saved);
+  }
+
+  async clearPresetReferenceImage(
+    auth: WorkspaceAuthContext,
+    presetId: string,
+  ) {
+    if (!isUuidString(presetId)) {
+      throw new BadRequestException('Invalid preset ID.');
+    }
+    const id = this.identity(auth);
+    let previousStorageKey: string | null = null;
+    const saved = await this.dataSource.transaction(async (manager) => {
+      await this.resolveActor(manager, id);
+      const repo = manager.getRepository(DeliveryStudioPresetEntity);
+      const preset = await repo.findOne({
+        where: { id: presetId, workspaceId: id.workspaceId },
+      });
+      if (!preset) throw new NotFoundException('Preset not found.');
+      previousStorageKey =
+        typeof preset.configJson?.referenceImageStorageKey === 'string'
+          ? preset.configJson.referenceImageStorageKey
+          : null;
+      const nextConfig = { ...(preset.configJson ?? {}) };
+      delete nextConfig.referenceImageStorageKey;
+      delete nextConfig.referenceImageMimeType;
+      delete nextConfig.referenceImageSha256;
+      preset.configJson = nextConfig;
+      return repo.save(preset);
+    });
+    if (previousStorageKey) {
+      await this.deleteStorageKeySafely(previousStorageKey);
+    }
     return this.mapPreset(saved);
   }
 
@@ -2705,6 +2961,70 @@ export class DeliveryStudioService {
     };
   }
 
+  async importProductsFromUrls(auth: WorkspaceAuthContext, rawInput: unknown) {
+    const parsed = importProductsFromUrlsSchema.safeParse(rawInput);
+    if (!parsed.success) {
+      throw new BadRequestException(
+        parsed.error.issues[0]?.message ?? 'Invalid multi-product URL import.',
+      );
+    }
+    const input = parsed.data;
+    const uniqueUrls = Array.from(
+      new Set(input.urls.map((u) => u.trim()).filter(Boolean)),
+    );
+    const imported: Array<{
+      productKit: ReturnType<DeliveryStudioService['mapProductKit']>;
+      importedCount: number;
+      sourceUrl: string;
+    }> = [];
+    const errors: Array<{ url: string; message: string }> = [];
+
+    for (const url of uniqueUrls) {
+      try {
+        const res = await this.importProductFromUrl(auth, {
+          companyId: input.companyId,
+          projectId: input.projectId ?? null,
+          url,
+          maxImages: input.maxImagesPerProduct ?? 6,
+        });
+        imported.push(res);
+      } catch (error) {
+        errors.push({
+          url,
+          message:
+            error instanceof Error
+              ? error.message
+              : 'Could not extract product from URL.',
+        });
+      }
+    }
+
+    return {
+      totalUrls: uniqueUrls.length,
+      successCount: imported.length,
+      imported,
+      errors,
+    };
+  }
+
+  private mergeOrderedIds(
+    ...parts: Array<string | string[] | null | undefined>
+  ): string[] {
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const part of parts) {
+      if (!part) continue;
+      const items = Array.isArray(part) ? part : [part];
+      for (const item of items) {
+        if (typeof item === 'string' && item.trim() && !seen.has(item.trim())) {
+          seen.add(item.trim());
+          out.push(item.trim());
+        }
+      }
+    }
+    return out;
+  }
+
   async updateProductAssets(auth: WorkspaceAuthContext, rawInput: unknown) {
     const parsed = updateProductAssetsSchema.safeParse(rawInput);
     if (!parsed.success) {
@@ -2784,14 +3104,23 @@ export class DeliveryStudioService {
         providerConfig?.defaultRoutingMode ??
         'AUTO_FAILOVER';
 
-      const productKit = input.productKitId
-        ? await manager.getRepository(DeliveryStudioProductKitEntity).findOne({
+      const mergedProductKitIds = this.mergeOrderedIds(
+        input.productKitId,
+        input.productKitIds,
+      );
+      const productKitRows = mergedProductKitIds.length
+        ? await manager.getRepository(DeliveryStudioProductKitEntity).find({
             where: {
-              id: input.productKitId,
+              id: In(mergedProductKitIds),
               workspaceId: id.workspaceId,
             },
           })
-        : null;
+        : [];
+      const productKitById = new Map(productKitRows.map((k) => [k.id, k]));
+      const productKits = mergedProductKitIds
+        .map((kid) => productKitById.get(kid))
+        .filter((k): k is DeliveryStudioProductKitEntity => Boolean(k));
+      const productKit = productKits[0] ?? null;
 
       const preset = input.presetId
         ? await manager.getRepository(DeliveryStudioPresetEntity).findOne({
@@ -2799,20 +3128,41 @@ export class DeliveryStudioService {
           })
         : null;
 
-      const castingPreset = input.castingPresetId
-        ? await manager.getRepository(DeliveryStudioPresetEntity).findOne({
-            where: { id: input.castingPresetId, workspaceId: id.workspaceId },
-          })
-        : null;
-
-      const environmentPreset = input.environmentPresetId
-        ? await manager.getRepository(DeliveryStudioPresetEntity).findOne({
+      const mergedCastingPresetIds = this.mergeOrderedIds(
+        input.castingPresetId,
+        input.castingPresetIds,
+      );
+      const castingRows = mergedCastingPresetIds.length
+        ? await manager.getRepository(DeliveryStudioPresetEntity).find({
             where: {
-              id: input.environmentPresetId,
+              id: In(mergedCastingPresetIds),
               workspaceId: id.workspaceId,
             },
           })
-        : null;
+        : [];
+      const castingById = new Map(castingRows.map((p) => [p.id, p]));
+      const castingPresets = mergedCastingPresetIds
+        .map((pid) => castingById.get(pid))
+        .filter((p): p is DeliveryStudioPresetEntity => Boolean(p));
+      const castingPreset = castingPresets[0] ?? null;
+
+      const mergedEnvPresetIds = this.mergeOrderedIds(
+        input.environmentPresetId,
+        input.environmentPresetIds,
+      );
+      const envRows = mergedEnvPresetIds.length
+        ? await manager.getRepository(DeliveryStudioPresetEntity).find({
+            where: {
+              id: In(mergedEnvPresetIds),
+              workspaceId: id.workspaceId,
+            },
+          })
+        : [];
+      const envById = new Map(envRows.map((p) => [p.id, p]));
+      const environmentPresets = mergedEnvPresetIds
+        .map((pid) => envById.get(pid))
+        .filter((p): p is DeliveryStudioPresetEntity => Boolean(p));
+      const environmentPreset = environmentPresets[0] ?? null;
 
       const brandNotes = await this.readBrandNotesSnippet(
         manager,
@@ -2841,34 +3191,91 @@ export class DeliveryStudioService {
         preset?.masterPrompt ||
         STARTER_STUDIO_PRESETS[0].masterPrompt;
 
+      const combinedEnvPrompts = environmentPresets
+        .map((p, idx) =>
+          environmentPresets.length > 1
+            ? `Location ${idx + 1} (${p.name}): ${p.masterPrompt}`
+            : p.masterPrompt,
+        )
+        .filter(Boolean)
+        .join(' | ');
       const resolvedEnvironmentPrompt =
         input.environmentOverride?.trim() ||
-        environmentPreset?.masterPrompt ||
+        combinedEnvPrompts ||
         'Sunlit minimalist architectural loft apartment with natural window light';
       const resolvedEnvironmentName =
-        environmentPreset?.name ||
-        (input.environmentOverride?.trim() ? 'Custom Environment' : 'Minimalist Studio');
-      const resolvedAvatarName =
-        castingPreset?.name ||
-        (input.talentDescription?.trim() ? 'Custom Avatar' : 'Default Model');
+        environmentPresets.length > 1
+          ? environmentPresets.map((p) => p.name).join(' + ')
+          : environmentPreset?.name ||
+            (input.environmentOverride?.trim()
+              ? 'Custom Environment'
+              : 'Minimalist Studio');
 
-      // Describe clearly numbered product images (Image 1, Image 2...) for the prompt
-      const selectedAssets = productKit
-        ? input.productAssetIds?.length
-          ? (productKit.assetsJson ?? []).filter((a) =>
+      const combinedAvatarPrompt = castingPresets
+        .map((p, idx) =>
+          castingPresets.length > 1
+            ? `Character ${idx + 1} (${p.name}): ${p.masterPrompt}`
+            : p.masterPrompt,
+        )
+        .filter(Boolean)
+        .join(' | ');
+      const resolvedAvatarName =
+        castingPresets.length > 1
+          ? castingPresets.map((p) => p.name).join(' + ')
+          : castingPreset?.name ||
+            (input.talentDescription?.trim() ? 'Custom Avatar' : 'Default Model');
+
+      const combinedProductName =
+        productKits.length > 1
+          ? productKits.map((k) => k.name).join(' + ')
+          : productKit?.name || 'featured garment';
+
+      // Describe clearly numbered product images (Image 1, Image 2...) across all selected product kits
+      const selectedAssets = productKits.flatMap((kit) => {
+        const kitAssets = input.productAssetIds?.length
+          ? (kit.assetsJson ?? []).filter((a) =>
               input.productAssetIds?.includes(a.id),
             )
-          : (productKit.assetsJson ?? [])
-        : [];
+          : (kit.assetsJson ?? []);
+        const effective =
+          kitAssets.length > 0 ? kitAssets : (kit.assetsJson ?? []).slice(0, 3);
+        return effective.map((a) => ({ kitName: kit.name, asset: a }));
+      });
       const numberedImagesNote = selectedAssets.length
-        ? `Garment reference photos provided: ${selectedAssets
-            .map((a, idx) => `Image ${idx + 1} (${a.label || a.role})`)
+        ? `Product reference photos provided: ${selectedAssets
+            .map(
+              (item, idx) =>
+                `Image ${idx + 1} (${productKits.length > 1 ? `${item.kitName} - ` : ''}${item.asset.label || item.asset.role})`,
+            )
             .join(', ')}.`
         : '';
+      const multiModeHints: string[] = [];
+      if (productKits.length > 1) {
+        multiModeHints.push(
+          `MULTI-PRODUCT SCENE: Accurately showcase ALL ${productKits.length} products (${combinedProductName}) with faithful logos, colors, and details.`,
+        );
+      }
+      if (castingPresets.length > 1) {
+        multiModeHints.push(
+          `MULTI-CHARACTER CAST: Include ALL ${castingPresets.length} distinct characters (${resolvedAvatarName}) clearly with consistent identities.`,
+        );
+      }
+      if (environmentPresets.length > 1) {
+        multiModeHints.push(
+          `MULTI-ENVIRONMENT SETTING: Incorporate transitions/elements across ${environmentPresets.length} environments (${resolvedEnvironmentName}).`,
+        );
+      }
 
       const compiledPrompt = compileStudioPromptTemplate(masterTemplate, {
-        product_name: productKit?.name || 'featured garment',
-        product_notes: [productKit?.notes || '', numberedImagesNote]
+        product_name: combinedProductName,
+        product_notes: [
+          ...productKits.map((k) =>
+            productKits.length > 1 && k.notes
+              ? `${k.name}: ${k.notes}`
+              : k.notes || '',
+          ),
+          numberedImagesNote,
+        ]
           .filter(Boolean)
           .join(' '),
         brand_notes: brandNotes,
@@ -2877,10 +3284,12 @@ export class DeliveryStudioService {
         layout_style: angleLayout,
         talent:
           input.talentDescription?.trim() ||
-          castingPreset?.masterPrompt ||
+          combinedAvatarPrompt ||
           'editorial fashion model',
         environment: resolvedEnvironmentPrompt,
-        custom_notes: input.customNotes?.trim() || '',
+        custom_notes: [input.customNotes?.trim() || '', ...multiModeHints]
+          .filter(Boolean)
+          .join('\n'),
       });
 
       const resolution =
@@ -2916,7 +3325,7 @@ export class DeliveryStudioService {
           : compiledPrompt;
         const baseTitle =
           input.title?.trim() ||
-          `${productKit?.name || 'Character'} · ${resolvedAvatarName}`;
+          `${combinedProductName || 'Character'} · ${resolvedAvatarName}`;
         const title =
           effectiveCount > 1
             ? `${baseTitle} (${frameAngle || `Take ${i + 1}`})`
@@ -2937,12 +3346,15 @@ export class DeliveryStudioService {
             estimatedCostUsd: estimatedPerJob,
             inputPayloadJson: {
               productKitId: productKit?.id ?? null,
-              productName: productKit?.name ?? null,
+              productKitIds: productKits.map((k) => k.id),
+              productName: combinedProductName,
               productAssetIds: input.productAssetIds ?? null,
               presetId: preset?.id ?? null,
               avatarPresetId: castingPreset?.id ?? null,
+              avatarPresetIds: castingPresets.map((p) => p.id),
               avatarName: resolvedAvatarName,
               environmentPresetId: environmentPreset?.id ?? null,
+              environmentPresetIds: environmentPresets.map((p) => p.id),
               environmentName: resolvedEnvironmentName,
               environmentPrompt: resolvedEnvironmentPrompt,
               compiledPrompt: jobPrompt,
@@ -3009,19 +3421,49 @@ export class DeliveryStudioService {
         throw new NotFoundException('Selected reference video not found.');
       }
 
-      const characterAsset = input.characterAssetId
-        ? await manager.getRepository(DeliveryStudioAssetEntity).findOne({
-            where: { id: input.characterAssetId, workspaceId: id.workspaceId },
+      const mergedCharAssetIds = this.mergeOrderedIds(
+        input.characterAssetId,
+        input.characterAssetIds,
+      );
+      const charRows = mergedCharAssetIds.length
+        ? await manager.getRepository(DeliveryStudioAssetEntity).find({
+            where: { id: In(mergedCharAssetIds), workspaceId: id.workspaceId },
           })
-        : null;
+        : [];
+      const charById = new Map(charRows.map((a) => [a.id, a]));
+      const characterAssets = mergedCharAssetIds
+        .map((cid) => charById.get(cid))
+        .filter((a): a is DeliveryStudioAssetEntity => Boolean(a));
+      const characterAsset = characterAssets[0] ?? null;
 
-      const resolvedProductKitId =
-        input.productKitId ?? characterAsset?.productKitId ?? null;
-      const productKit = resolvedProductKitId
-        ? await manager.getRepository(DeliveryStudioProductKitEntity).findOne({
-            where: { id: resolvedProductKitId, workspaceId: id.workspaceId },
+      const mergedProductKitIds = this.mergeOrderedIds(
+        input.productKitId,
+        input.productKitIds,
+        ...(input.productKitIds?.length
+          ? []
+          : [characterAsset?.productKitId ?? null]),
+      );
+      const kitRows = mergedProductKitIds.length
+        ? await manager.getRepository(DeliveryStudioProductKitEntity).find({
+            where: { id: In(mergedProductKitIds), workspaceId: id.workspaceId },
           })
-        : null;
+        : [];
+      const kitById = new Map(kitRows.map((k) => [k.id, k]));
+      const productKits = mergedProductKitIds
+        .map((kid) => kitById.get(kid))
+        .filter((k): k is DeliveryStudioProductKitEntity => Boolean(k));
+      const productKit = productKits[0] ?? null;
+
+      const mergedCastingIds = this.mergeOrderedIds(input.castingPresetIds);
+      const castingRows = mergedCastingIds.length
+        ? await manager.getRepository(DeliveryStudioPresetEntity).find({
+            where: { id: In(mergedCastingIds), workspaceId: id.workspaceId },
+          })
+        : [];
+      const castingById = new Map(castingRows.map((p) => [p.id, p]));
+      const castingPresets = mergedCastingIds
+        .map((pid) => castingById.get(pid))
+        .filter((p): p is DeliveryStudioPresetEntity => Boolean(p));
 
       const charMeta = (characterAsset?.metadataJson ?? {}) as Record<
         string,
@@ -3032,17 +3474,37 @@ export class DeliveryStudioService {
         (typeof charMeta.environmentPresetId === 'string'
           ? charMeta.environmentPresetId
           : null);
-      const environmentPreset = inheritedEnvPresetId
-        ? await manager.getRepository(DeliveryStudioPresetEntity).findOne({
-            where: { id: inheritedEnvPresetId, workspaceId: id.workspaceId },
+      const mergedEnvPresetIds = this.mergeOrderedIds(
+        input.environmentPresetId,
+        input.environmentPresetIds,
+        input.environmentPresetIds?.length ? null : inheritedEnvPresetId,
+      );
+      const envRows = mergedEnvPresetIds.length
+        ? await manager.getRepository(DeliveryStudioPresetEntity).find({
+            where: { id: In(mergedEnvPresetIds), workspaceId: id.workspaceId },
           })
-        : null;
+        : [];
+      const envById = new Map(envRows.map((p) => [p.id, p]));
+      const environmentPresets = mergedEnvPresetIds
+        .map((pid) => envById.get(pid))
+        .filter((p): p is DeliveryStudioPresetEntity => Boolean(p));
+      const environmentPreset = environmentPresets[0] ?? null;
+
       const inheritedEnvPrompt =
         typeof charMeta.environmentPrompt === 'string'
           ? charMeta.environmentPrompt
           : '';
+      const combinedEnvPrompts = environmentPresets
+        .map((p, idx) =>
+          environmentPresets.length > 1
+            ? `Location ${idx + 1} (${p.name}): ${p.masterPrompt}`
+            : p.masterPrompt,
+        )
+        .filter(Boolean)
+        .join(' | ');
       const resolvedEnvironmentPrompt =
         input.environmentOverride?.trim() ||
+        combinedEnvPrompts ||
         environmentPreset?.masterPrompt ||
         inheritedEnvPrompt ||
         '';
@@ -3059,13 +3521,20 @@ export class DeliveryStudioService {
               ) as string[])
             : null;
 
-      const selectedKitAssets = productKit
-        ? resolvedProductAssetIds
-          ? (productKit.assetsJson ?? []).filter((a) =>
+      const selectedKitAssets = productKits.flatMap((kit) => {
+        const filtered = resolvedProductAssetIds
+          ? (kit.assetsJson ?? []).filter((a) =>
               resolvedProductAssetIds.includes(a.id),
             )
-          : (productKit.assetsJson ?? [])
-        : [];
+          : (kit.assetsJson ?? []);
+        const effective =
+          filtered.length > 0 ? filtered : (kit.assetsJson ?? []).slice(0, 3);
+        return effective.map((item) => ({
+          ...item,
+          productKitId: kit.id,
+          kitName: kit.name,
+        }));
+      });
 
       const brandNotes = await this.readBrandNotesSnippet(
         manager,
@@ -3087,7 +3556,11 @@ export class DeliveryStudioService {
       return {
         refVideo,
         characterAsset,
+        characterAssets,
         productKit,
+        productKits,
+        castingPresets,
+        environmentPresets,
         selectedKitAssets,
         resolvedEnvironmentPrompt,
         brandNotes,
@@ -3096,29 +3569,42 @@ export class DeliveryStudioService {
       };
     });
 
-    const maxProductImages = Math.max(
+    const maxRefImages = spec.capabilities.maxReferenceImages;
+    const plannedCharAssets = loaded.characterAssets.slice(0, maxRefImages);
+    const remainingSlotsAfterChars = Math.max(
       0,
-      spec.capabilities.maxReferenceImages - (loaded.characterAsset ? 1 : 0),
+      maxRefImages - plannedCharAssets.length,
     );
-    const plannedKitAssets = loaded.selectedKitAssets.slice(0, maxProductImages);
+    const plannedKitAssets = loaded.selectedKitAssets.slice(
+      0,
+      remainingSlotsAfterChars,
+    );
     const productName =
-      loaded.productKit?.name ||
-      loaded.characterAsset?.title ||
-      'featured garment';
+      loaded.productKits.length > 1
+        ? loaded.productKits.map((k) => k.name).join(' + ')
+        : loaded.productKit?.name ||
+          loaded.characterAsset?.title ||
+          'featured garment';
 
     if (!this.promptAi) {
-      const charToken = loaded.characterAsset ? `${imgPrefix}1` : null;
-      const prodStart = loaded.characterAsset ? 2 : 1;
+      const charToken = plannedCharAssets.length > 0 ? `${imgPrefix}1` : null;
+      const prodStart = plannedCharAssets.length + 1;
       const prompt = buildStructuredFallbackVideoPrompt({
         usesAtMentionTokens: usesAtTokens,
         characterToken: charToken,
         productTokens: plannedKitAssets.map((item, idx) => ({
           token: `${imgPrefix}${prodStart + idx}`,
-          label: item.label || item.role || `Product Image ${idx + 1}`,
+          label:
+            loaded.productKits.length > 1
+              ? `${item.kitName} - ${item.label || item.role || `Image ${idx + 1}`}`
+              : item.label || item.role || `Product Image ${idx + 1}`,
         })),
         videoToken: `${vidPrefix}1`,
         productName,
-        productNotes: loaded.productKit?.notes || '',
+        productNotes: loaded.productKits
+          .map((k) => k.notes)
+          .filter(Boolean)
+          .join(' | '),
         environmentPrompt: loaded.resolvedEnvironmentPrompt,
         brandNotes: loaded.brandNotes,
         customNotes: input.customNotes?.trim() || '',
@@ -3128,8 +3614,7 @@ export class DeliveryStudioService {
         source: 'FALLBACK' as const,
         modelId: null,
         summary: 'Prompt AI service is unavailable; used structured recreation template.',
-        analyzedImageCount:
-          (loaded.characterAsset ? 1 : 0) + plannedKitAssets.length,
+        analyzedImageCount: plannedCharAssets.length + plannedKitAssets.length,
         referenceVideoDurationSec: loaded.refVideo.mediaMeta?.durationSec ?? null,
       };
     }
@@ -3142,50 +3627,50 @@ export class DeliveryStudioService {
       | { kind: 'PRODUCT'; productKitId: string; itemId: string; sha256: string }
     >();
 
-    if (loaded.characterAsset) {
-      const charToken = `${imgPrefix}1`;
+    for (const charAsset of plannedCharAssets) {
+      const idx = images.length + 1;
+      const charToken = `${imgPrefix}${idx}`;
       const rawCachedChar = (
-        (loaded.characterAsset.metadataJson ?? {}) as Record<string, unknown>
+        (charAsset.metadataJson ?? {}) as Record<string, unknown>
       ).aiVisualAnalysis as StudioCachedImageAnalysis | undefined | null;
       const validCachedChar =
         !input.forceReanalyzeImages &&
         rawCachedChar &&
         typeof rawCachedChar.description === 'string' &&
         rawCachedChar.description.trim().length > 0 &&
-        (!loaded.characterAsset.sha256 ||
-          rawCachedChar.sha256 === loaded.characterAsset.sha256)
+        (!charAsset.sha256 || rawCachedChar.sha256 === charAsset.sha256)
           ? rawCachedChar
           : null;
 
       imageMetaByToken.set(charToken, {
         kind: 'CHARACTER_SHEET',
-        assetId: loaded.characterAsset.id,
-        sha256: loaded.characterAsset.sha256 ?? '',
+        assetId: charAsset.id,
+        sha256: charAsset.sha256 ?? '',
       });
 
       if (validCachedChar) {
         images.push({
           token: charToken,
           role: 'CHARACTER_SHEET',
-          label: loaded.characterAsset.title || 'Character Sheet',
-          mimeType: loaded.characterAsset.mimeType,
+          label: charAsset.title || `Character Sheet ${idx}`,
+          mimeType: charAsset.mimeType,
           cachedAnalysis: validCachedChar.description,
         });
       } else {
         try {
           const bytes = await readStreamToBuffer(
-            await driver.readFile({ filePath: loaded.characterAsset.storageKey }),
+            await driver.readFile({ filePath: charAsset.storageKey }),
           );
           images.push({
             token: charToken,
             role: 'CHARACTER_SHEET',
-            label: loaded.characterAsset.title || 'Character Sheet',
-            mimeType: loaded.characterAsset.mimeType,
+            label: charAsset.title || `Character Sheet ${idx}`,
+            mimeType: charAsset.mimeType,
             bytes,
           });
         } catch (err) {
           this.logger.warn(
-            `Skipped unreadable character sheet ${loaded.characterAsset.id} during Gemini prompt analysis: ${err instanceof Error ? err.message : String(err)}`,
+            `Skipped unreadable character sheet ${charAsset.id} during Gemini prompt analysis: ${err instanceof Error ? err.message : String(err)}`,
           );
         }
       }
@@ -3204,20 +3689,23 @@ export class DeliveryStudioService {
           ? rawCachedProd
           : null;
 
-      if (loaded.productKit) {
-        imageMetaByToken.set(prodToken, {
-          kind: 'PRODUCT',
-          productKitId: loaded.productKit.id,
-          itemId: item.id,
-          sha256: item.sha256 ?? '',
-        });
-      }
+      imageMetaByToken.set(prodToken, {
+        kind: 'PRODUCT',
+        productKitId: item.productKitId,
+        itemId: item.id,
+        sha256: item.sha256 ?? '',
+      });
+
+      const itemLabel =
+        loaded.productKits.length > 1
+          ? `${item.kitName} - ${item.label || item.role || `Image ${idx}`}`
+          : item.label || item.role || `Product Image ${idx}`;
 
       if (validCachedProd) {
         images.push({
           token: prodToken,
           role: 'PRODUCT',
-          label: item.label || item.role || `Product Image ${idx}`,
+          label: itemLabel,
           mimeType: item.mimeType,
           cachedAnalysis: validCachedProd.description,
         });
@@ -3229,7 +3717,7 @@ export class DeliveryStudioService {
           images.push({
             token: prodToken,
             role: 'PRODUCT',
-            label: item.label || item.role || `Product Image ${idx}`,
+            label: itemLabel,
             mimeType: item.mimeType,
             bytes,
           });
@@ -3238,6 +3726,49 @@ export class DeliveryStudioService {
             `Skipped unreadable product image ${item.id} during Gemini prompt analysis: ${err instanceof Error ? err.message : String(err)}`,
           );
         }
+      }
+    }
+
+    // Also include explicit multi-character avatar or multi-environment reference photos if slots remain
+    const extraPresetRefs: Array<{
+      role: 'AVATAR' | 'ENVIRONMENT';
+      preset: DeliveryStudioPresetEntity;
+    }> = [
+      ...loaded.castingPresets.map((preset) => ({
+        role: 'AVATAR' as const,
+        preset,
+      })),
+      ...(loaded.environmentPresets.length > 1 ||
+      (loaded.environmentPresets.length > 0 &&
+        (input.environmentPresetIds?.length ||
+          input.environmentPresetId ||
+          plannedCharAssets.length === 0))
+        ? loaded.environmentPresets.map((preset) => ({
+            role: 'ENVIRONMENT' as const,
+            preset,
+          }))
+        : []),
+    ];
+
+    for (const ref of extraPresetRefs) {
+      if (images.length >= maxRefImages) break;
+      const refKey = ref.preset.configJson?.referenceImageStorageKey;
+      const refMime = ref.preset.configJson?.referenceImageMimeType;
+      if (!refKey || !refMime) continue;
+      try {
+        const bytes = await readStreamToBuffer(
+          await driver.readFile({ filePath: refKey }),
+        );
+        const idx = images.length + 1;
+        images.push({
+          token: `${imgPrefix}${idx}`,
+          role: ref.role,
+          label: ref.preset.name || ref.role,
+          mimeType: refMime,
+          bytes,
+        });
+      } catch {
+        // Non-fatal
       }
     }
 
@@ -3467,6 +3998,21 @@ export class DeliveryStudioService {
       const newlyAnalyzedImageCount =
         generated.newlyAnalyzedImagesCount ?? images.length - cachedImageCount;
 
+      if (generated.source === 'GEMINI') {
+        await this.credits
+          ?.recordUsage({
+            workspaceId: id.workspaceId,
+            memberId: id.memberId,
+            companyId: input.companyId,
+            actionKind: 'PROMPT_AI',
+            modelKey: generated.modelId ?? 'gemini',
+            providerUsed: 'gemini',
+            usdCost: 0.02,
+            description: `Gemini prompt analysis (${images.length} images + reference video)`,
+          })
+          .catch(() => undefined);
+      }
+
       return {
         prompt: generated.prompt,
         source: generated.source,
@@ -3534,13 +4080,27 @@ export class DeliveryStudioService {
       };
     }
 
-    return this.promptAi.refineVideoPrompt({
+    const refined = await this.promptAi.refineVideoPrompt({
       currentPrompt: input.currentPrompt,
       editInstruction: input.editInstruction,
       usesAtMentionTokens: usesAtTokens,
       overrideApiKey: overrideGeminiApiKey,
       preferredModelId: preferredGeminiModelId,
     });
+    if (refined.source === 'GEMINI') {
+      await this.credits
+        ?.recordUsage({
+          workspaceId: id.workspaceId,
+          memberId: id.memberId,
+          actionKind: 'PROMPT_AI',
+          modelKey: refined.modelId ?? 'gemini',
+          providerUsed: 'gemini',
+          usdCost: 0.01,
+          description: 'Gemini video prompt refinement',
+        })
+        .catch(() => undefined);
+    }
+    return refined;
   }
 
   async queueVideoGeneration(auth: WorkspaceAuthContext, rawInput: unknown) {
@@ -3563,9 +4123,13 @@ export class DeliveryStudioService {
           companyId: input.companyId,
           referenceVideoId: input.referenceVideoId,
           characterAssetId: input.characterAssetId ?? null,
+          characterAssetIds: input.characterAssetIds,
           productKitId: input.productKitId ?? null,
+          productKitIds: input.productKitIds,
           productAssetIds: input.productAssetIds,
+          castingPresetIds: input.castingPresetIds,
           environmentPresetId: input.environmentPresetId ?? null,
+          environmentPresetIds: input.environmentPresetIds,
           modelKey: input.modelKeys[0],
           environmentOverride: input.environmentOverride,
           customNotes: input.customNotes,
@@ -3592,19 +4156,49 @@ export class DeliveryStudioService {
         throw new NotFoundException('Selected reference video not found.');
       }
 
-      const characterAsset = input.characterAssetId
-        ? await manager.getRepository(DeliveryStudioAssetEntity).findOne({
-            where: { id: input.characterAssetId, workspaceId: id.workspaceId },
+      const mergedCharAssetIds = this.mergeOrderedIds(
+        input.characterAssetId,
+        input.characterAssetIds,
+      );
+      const charRows = mergedCharAssetIds.length
+        ? await manager.getRepository(DeliveryStudioAssetEntity).find({
+            where: { id: In(mergedCharAssetIds), workspaceId: id.workspaceId },
           })
-        : null;
+        : [];
+      const charById = new Map(charRows.map((a) => [a.id, a]));
+      const characterAssets = mergedCharAssetIds
+        .map((cid) => charById.get(cid))
+        .filter((a): a is DeliveryStudioAssetEntity => Boolean(a));
+      const characterAsset = characterAssets[0] ?? null;
 
-      const resolvedProductKitId =
-        input.productKitId ?? characterAsset?.productKitId ?? null;
-      const productKit = resolvedProductKitId
-        ? await manager.getRepository(DeliveryStudioProductKitEntity).findOne({
-            where: { id: resolvedProductKitId, workspaceId: id.workspaceId },
+      const mergedProductKitIds = this.mergeOrderedIds(
+        input.productKitId,
+        input.productKitIds,
+        ...(input.productKitIds?.length
+          ? []
+          : [characterAsset?.productKitId ?? null]),
+      );
+      const kitRows = mergedProductKitIds.length
+        ? await manager.getRepository(DeliveryStudioProductKitEntity).find({
+            where: { id: In(mergedProductKitIds), workspaceId: id.workspaceId },
           })
-        : null;
+        : [];
+      const kitById = new Map(kitRows.map((k) => [k.id, k]));
+      const productKits = mergedProductKitIds
+        .map((kid) => kitById.get(kid))
+        .filter((k): k is DeliveryStudioProductKitEntity => Boolean(k));
+      const productKit = productKits[0] ?? null;
+
+      const mergedCastingIds = this.mergeOrderedIds(input.castingPresetIds);
+      const castingRows = mergedCastingIds.length
+        ? await manager.getRepository(DeliveryStudioPresetEntity).find({
+            where: { id: In(mergedCastingIds), workspaceId: id.workspaceId },
+          })
+        : [];
+      const castingById = new Map(castingRows.map((p) => [p.id, p]));
+      const castingPresets = mergedCastingIds
+        .map((pid) => castingById.get(pid))
+        .filter((p): p is DeliveryStudioPresetEntity => Boolean(p));
 
       const preset = input.presetId
         ? await manager.getRepository(DeliveryStudioPresetEntity).findOne({
@@ -3612,7 +4206,7 @@ export class DeliveryStudioService {
           })
         : null;
 
-      // Carry over the EXACT environment from the Character Sheet automatically
+      // Carry over the EXACT environment from the Character Sheet automatically unless overridden
       const charMeta = (characterAsset?.metadataJson ?? {}) as Record<
         string,
         unknown
@@ -3622,14 +4216,21 @@ export class DeliveryStudioService {
         (typeof charMeta.environmentPresetId === 'string'
           ? charMeta.environmentPresetId
           : null);
-      const environmentPreset = inheritedEnvPresetId
-        ? await manager.getRepository(DeliveryStudioPresetEntity).findOne({
-            where: {
-              id: inheritedEnvPresetId,
-              workspaceId: id.workspaceId,
-            },
+      const mergedEnvPresetIds = this.mergeOrderedIds(
+        input.environmentPresetId,
+        input.environmentPresetIds,
+        input.environmentPresetIds?.length ? null : inheritedEnvPresetId,
+      );
+      const envRows = mergedEnvPresetIds.length
+        ? await manager.getRepository(DeliveryStudioPresetEntity).find({
+            where: { id: In(mergedEnvPresetIds), workspaceId: id.workspaceId },
           })
-        : null;
+        : [];
+      const envById = new Map(envRows.map((p) => [p.id, p]));
+      const environmentPresets = mergedEnvPresetIds
+        .map((pid) => envById.get(pid))
+        .filter((p): p is DeliveryStudioPresetEntity => Boolean(p));
+      const environmentPreset = environmentPresets[0] ?? null;
 
       const inheritedEnvPrompt =
         typeof charMeta.environmentPrompt === 'string'
@@ -3640,15 +4241,26 @@ export class DeliveryStudioService {
           ? charMeta.environmentName
           : null;
 
+      const combinedEnvPrompts = environmentPresets
+        .map((p, idx) =>
+          environmentPresets.length > 1
+            ? `Location ${idx + 1} (${p.name}): ${p.masterPrompt}`
+            : p.masterPrompt,
+        )
+        .filter(Boolean)
+        .join(' | ');
       const resolvedEnvironmentPrompt =
         input.environmentOverride?.trim() ||
+        combinedEnvPrompts ||
         environmentPreset?.masterPrompt ||
         inheritedEnvPrompt ||
         '';
       const resolvedEnvironmentName =
-        environmentPreset?.name ||
-        inheritedEnvName ||
-        (input.environmentOverride?.trim() ? 'Custom Environment' : null);
+        environmentPresets.length > 1
+          ? environmentPresets.map((p) => p.name).join(' + ')
+          : environmentPreset?.name ||
+            inheritedEnvName ||
+            (input.environmentOverride?.trim() ? 'Custom Environment' : null);
 
       const providerConfig = await manager
         .getRepository(DeliveryStudioProviderConfigEntity)
@@ -3697,21 +4309,55 @@ export class DeliveryStudioService {
               ) as string[])
             : null;
 
-      const selectedKitAssets = productKit
-        ? resolvedProductAssetIds
-          ? (productKit.assetsJson ?? []).filter((a) =>
+      const selectedKitAssets = productKits.flatMap((kit) => {
+        const filtered = resolvedProductAssetIds
+          ? (kit.assetsJson ?? []).filter((a) =>
               resolvedProductAssetIds.includes(a.id),
             )
-          : (productKit.assetsJson ?? [])
-        : [];
+          : (kit.assetsJson ?? []);
+        const effective =
+          filtered.length > 0 ? filtered : (kit.assetsJson ?? []).slice(0, 3);
+        return effective.map((item) => ({
+          ...item,
+          productKitId: kit.id,
+          kitName: kit.name,
+        }));
+      });
+
+      const combinedProductName =
+        productKits.length > 1
+          ? productKits.map((k) => k.name).join(' + ')
+          : productKit?.name || characterAsset?.title || 'featured garment';
+      const combinedProductNotes = productKits
+        .map((k) =>
+          productKits.length > 1 && k.notes ? `${k.name}: ${k.notes}` : k.notes || '',
+        )
+        .filter(Boolean)
+        .join(' | ');
+
+      const multiVideoHints: string[] = [];
+      if (productKits.length > 1) {
+        multiVideoHints.push(
+          `Multi-product video: showcase ALL ${productKits.length} products (${combinedProductName}) accurately.`,
+        );
+      }
+      if (characterAssets.length > 1 || castingPresets.length > 1) {
+        multiVideoHints.push(
+          `Multi-character cast: preserve the exact appearance of every provided character reference.`,
+        );
+      }
+      if (environmentPresets.length > 1) {
+        multiVideoHints.push(
+          `Multi-environment video: transition cleanly across the ${environmentPresets.length} selected environments (${resolvedEnvironmentName}).`,
+        );
+      }
 
       const baseCompiledPrompt = explicitMasterTemplate || characterAsset
         ? compileStudioPromptTemplate(
             explicitMasterTemplate ?? defaultTemplate,
             {
-              product_name:
-                productKit?.name || characterAsset?.title || 'featured garment',
-              product_notes: productKit?.notes || '',
+              product_name: combinedProductName,
+              product_notes: combinedProductNotes,
               brand_notes: brandNotes,
               environment:
                 resolvedEnvironmentPrompt ||
@@ -3719,7 +4365,9 @@ export class DeliveryStudioService {
                   ? 'the exact environment and lighting shown in the Character Sheet (@image1)'
                   : 'the exact environment and lighting shown in the reference video'),
               reference_notes: refVideo.notes || '',
-              custom_notes: input.customNotes?.trim() || '',
+              custom_notes: [input.customNotes?.trim() || '', ...multiVideoHints]
+                .filter(Boolean)
+                .join('\n'),
             },
           )
         : '';
@@ -3727,6 +4375,10 @@ export class DeliveryStudioService {
       const refDuration = refVideo.mediaMeta?.durationSec;
       const repo = manager.getRepository(DeliveryStudioJobEntity);
       const created: DeliveryStudioJobEntity[] = [];
+
+      const explicitEnvOverrideSelected = Boolean(
+        input.environmentPresetIds?.length || input.environmentPresetId,
+      );
 
       for (const modelKey of input.modelKeys) {
         const spec = getStudioModelSpec(modelKey);
@@ -3759,15 +4411,14 @@ export class DeliveryStudioService {
 
         const baseTitle =
           input.title?.trim() ||
-          `${productKit?.name || characterAsset?.title || 'AI Video'} × ${refVideo.title}`;
+          `${combinedProductName || 'AI Video'} × ${refVideo.title}`;
         const title =
           input.modelKeys.length > 1 ? `${baseTitle} [${spec.label}]` : baseTitle;
 
-        const maxProductImages = Math.max(
-          0,
-          spec.capabilities.maxReferenceImages - (characterAsset ? 1 : 0),
-        );
-        const plannedKitAssets = selectedKitAssets.slice(0, maxProductImages);
+        const maxRefImages = spec.capabilities.maxReferenceImages;
+        const plannedChars = characterAssets.slice(0, maxRefImages);
+        const remainingSlots = Math.max(0, maxRefImages - plannedChars.length);
+        const plannedKitAssets = selectedKitAssets.slice(0, remainingSlots);
         const usesAtTokens = Boolean(spec.capabilities.usesAtMentionTokens);
         const imgPrefix = usesAtTokens ? '@image' : 'Image ';
         const vidPrefix = usesAtTokens ? '@video' : 'Video ';
@@ -3776,25 +4427,29 @@ export class DeliveryStudioService {
           baseCompiledPrompt ||
           buildStructuredFallbackVideoPrompt({
             usesAtMentionTokens: usesAtTokens,
-            characterToken: null,
+            characterToken: plannedChars.length > 0 ? `${imgPrefix}1` : null,
             productTokens: plannedKitAssets.map((item, idx) => ({
-              token: `${imgPrefix}${idx + 1}`,
-              label: item.label || item.role || `Product Image ${idx + 1}`,
+              token: `${imgPrefix}${plannedChars.length + idx + 1}`,
+              label:
+                productKits.length > 1
+                  ? `${item.kitName} - ${item.label || item.role || `Image ${idx + 1}`}`
+                  : item.label || item.role || `Product Image ${idx + 1}`,
             })),
             videoToken: `${vidPrefix}1`,
-            productName: productKit?.name || 'featured garment',
-            productNotes: productKit?.notes || '',
+            productName: combinedProductName,
+            productNotes: combinedProductNotes,
             environmentPrompt: resolvedEnvironmentPrompt,
             brandNotes,
-            customNotes: input.customNotes?.trim() || '',
+            customNotes: [input.customNotes?.trim() || '', ...multiVideoHints]
+              .filter(Boolean)
+              .join('\n'),
           });
 
         const refMappingNote = buildVideoReferenceMappingNote({
           usesAtMentionTokens: usesAtTokens,
-          hasCharacterSheet: Boolean(characterAsset),
+          hasCharacterSheet: plannedChars.length > 0,
           productImageCount: plannedKitAssets.length,
-          productName:
-            productKit?.name || characterAsset?.title || 'featured garment',
+          productName: combinedProductName,
           hasReferenceVideo: true,
           existingPrompt: effectiveBasePrompt,
         });
@@ -3803,17 +4458,18 @@ export class DeliveryStudioService {
           : effectiveBasePrompt;
 
         const plannedImages: StudioApiInputImageRef[] = [];
-        if (characterAsset) {
+        for (const charItem of plannedChars) {
+          const idx = plannedImages.length + 1;
           plannedImages.push({
-            index: 1,
-            token: `${imgPrefix}1`,
+            index: idx,
+            token: `${imgPrefix}${idx}`,
             role: 'CHARACTER_SHEET',
-            label: characterAsset.title || 'Character Sheet',
-            fileName: `character-${characterAsset.id}.${extensionForMime(characterAsset.mimeType)}`,
-            mimeType: characterAsset.mimeType,
+            label: charItem.title || `Character Sheet ${idx}`,
+            fileName: `character-${charItem.id}.${extensionForMime(charItem.mimeType)}`,
+            mimeType: charItem.mimeType,
             mediaPath: null,
             stagedUrl: null,
-            sourceRef: { mediaKind: 'studio-asset', id: characterAsset.id },
+            sourceRef: { mediaKind: 'studio-asset', id: charItem.id },
           });
         }
         for (const item of plannedKitAssets) {
@@ -3822,7 +4478,10 @@ export class DeliveryStudioService {
             index: idx,
             token: `${imgPrefix}${idx}`,
             role: 'PRODUCT',
-            label: item.label || item.role || `Product Image ${idx}`,
+            label:
+              productKits.length > 1
+                ? `${item.kitName} - ${item.label || item.role || `Image ${idx}`}`
+                : item.label || item.role || `Product Image ${idx}`,
             fileName:
               item.originalFileName ||
               `${item.role.toLowerCase()}.${extensionForMime(item.mimeType)}`,
@@ -3831,7 +4490,7 @@ export class DeliveryStudioService {
             stagedUrl: null,
             sourceRef: {
               mediaKind: 'product-asset',
-              id: productKit!.id,
+              id: item.productKitId,
               subId: item.id,
             },
           });
@@ -3890,10 +4549,15 @@ export class DeliveryStudioService {
               referenceVideoId: refVideo.id,
               referenceVideoDurationSec: refDuration ?? durationSec,
               characterAssetId: characterAsset?.id ?? null,
+              characterAssetIds: characterAssets.map((a) => a.id),
               productKitId: productKit?.id ?? null,
+              productKitIds: productKits.map((k) => k.id),
               productAssetIds: resolvedProductAssetIds,
-              productName: productKit?.name ?? null,
+              productName: combinedProductName,
+              avatarPresetIds: castingPresets.map((p) => p.id),
               environmentPresetId: environmentPreset?.id ?? inheritedEnvPresetId,
+              environmentPresetIds: environmentPresets.map((p) => p.id),
+              explicitEnvOverrideSelected,
               environmentName: resolvedEnvironmentName,
               environmentPrompt: resolvedEnvironmentPrompt || null,
               extraReferenceAssetIds: input.extraReferenceAssetIds ?? [],
@@ -3949,7 +4613,7 @@ export class DeliveryStudioService {
     const batchId = v4();
     const id = this.identity(auth);
     const createdJobs: ReturnType<DeliveryStudioService['mapJob']>[] = [];
-    let totalEstimatedUsd = 0;
+    let totalEstimatedCredits = 0;
 
     for (const item of input.items) {
       const res = await this.queueVideoGeneration(auth, {
@@ -3982,7 +4646,7 @@ export class DeliveryStudioService {
           );
         for (const j of res.jobs) {
           j.batchId = batchId;
-          totalEstimatedUsd += Number(j.estimatedCostUsd ?? 0);
+          totalEstimatedCredits += Number(j.estimatedCredits ?? 0);
           createdJobs.push(j);
         }
       }
@@ -3991,7 +4655,7 @@ export class DeliveryStudioService {
     return {
       batchId,
       count: createdJobs.length,
-      totalEstimatedCostUsd: totalEstimatedUsd.toFixed(4),
+      totalEstimatedCredits: Math.round(totalEstimatedCredits * 100) / 100,
       jobs: createdJobs,
     };
   }
@@ -4015,11 +4679,17 @@ export class DeliveryStudioService {
       if (['QUEUED', 'STAGING', 'PROCESSING', 'DOWNLOADING'].includes(job.status)) {
         throw new BadRequestException('This job is still running.');
       }
+      if (job.status === 'COMPLETED') {
+        throw new BadRequestException(
+          'Completed jobs cannot be retried. Start a new generation instead.',
+        );
+      }
       job.status = 'QUEUED';
       job.progress = 0;
       job.errorMessage = null;
       job.externalTaskId = null;
       job.providerUsed = null;
+      job.actualCostUsd = null;
       job.completedAt = null;
       if (overrideRoutingMode) {
         job.routingMode = overrideRoutingMode;
@@ -4057,6 +4727,28 @@ export class DeliveryStudioService {
     return this.mapJob(updated);
   }
 
+  async deleteJob(auth: WorkspaceAuthContext, jobId: string) {
+    if (!isUuidString(jobId)) {
+      throw new BadRequestException('Invalid job ID.');
+    }
+    const id = this.identity(auth);
+    await this.dataSource.transaction(async (manager) => {
+      await this.resolveActor(manager, id);
+      const repo = manager.getRepository(DeliveryStudioJobEntity);
+      const job = await repo.findOne({
+        where: { id: jobId, workspaceId: id.workspaceId },
+      });
+      if (!job) throw new NotFoundException('Studio job not found.');
+      if (['QUEUED', 'STAGING', 'PROCESSING', 'DOWNLOADING'].includes(job.status)) {
+        throw new BadRequestException(
+          'Cancel the running job before deleting it.',
+        );
+      }
+      await repo.remove(job);
+    });
+    return { deleted: true, id: jobId };
+  }
+
   async setAssetApproved(
     auth: WorkspaceAuthContext,
     assetId: string,
@@ -4074,6 +4766,33 @@ export class DeliveryStudioService {
       });
       if (!asset) throw new NotFoundException('Studio asset not found.');
       asset.approved = approved;
+      return repo.save(asset);
+    });
+    return this.mapAsset(saved);
+  }
+
+  async updateAsset(auth: WorkspaceAuthContext, rawInput: unknown) {
+    const parsed = updateStudioAssetSchema.safeParse(rawInput);
+    if (!parsed.success) {
+      throw new BadRequestException(
+        parsed.error.issues[0]?.message ?? 'Invalid asset update.',
+      );
+    }
+    const input = parsed.data;
+    const id = this.identity(auth);
+    const saved = await this.dataSource.transaction(async (manager) => {
+      await this.resolveActor(manager, id);
+      const repo = manager.getRepository(DeliveryStudioAssetEntity);
+      const asset = await repo.findOne({
+        where: { id: input.assetId, workspaceId: id.workspaceId },
+      });
+      if (!asset) throw new NotFoundException('Studio asset not found.');
+      if (input.title !== undefined) {
+        asset.title = input.title;
+      }
+      if (input.tagsJson !== undefined) {
+        asset.tagsJson = input.tagsJson;
+      }
       return repo.save(asset);
     });
     return this.mapAsset(saved);
@@ -4110,6 +4829,10 @@ export class DeliveryStudioService {
       driveRootFolderId?: string | null;
       driveTargetFolderId?: string | null;
       driveSubfolderName?: string | null;
+      driveSequenceNumber?: number | null;
+      driveItemFolderName?: string | null;
+      driveFileBaseName?: string | null;
+      includeOriginalInVariationFolder?: boolean;
     },
   ): Promise<{ asset: DeliveryStudioAssetEntity; deliverableId: string }> {
     const id = this.identity(auth);
@@ -4125,6 +4848,10 @@ export class DeliveryStudioService {
       );
     }
 
+    const hasExplicitDriveNaming =
+      options?.driveSequenceNumber !== undefined ||
+      options?.driveItemFolderName !== undefined ||
+      options?.driveFileBaseName !== undefined;
     const metaProductName =
       typeof asset.metadataJson?.productName === 'string'
         ? asset.metadataJson.productName.trim()
@@ -4132,7 +4859,9 @@ export class DeliveryStudioService {
     const resolvedSubfolderName =
       options?.driveSubfolderName !== undefined
         ? options.driveSubfolderName?.trim() || undefined
-        : metaProductName || undefined;
+        : hasExplicitDriveNaming
+          ? undefined
+          : metaProductName || undefined;
     const resolvedRootFolderId =
       options?.driveRootFolderId !== undefined
         ? options.driveRootFolderId?.trim() || undefined
@@ -4141,12 +4870,30 @@ export class DeliveryStudioService {
       options?.driveTargetFolderId !== undefined
         ? options.driveTargetFolderId?.trim() || undefined
         : undefined;
+    const resolvedSequenceNumber =
+      typeof options?.driveSequenceNumber === 'number' &&
+      Number.isFinite(options.driveSequenceNumber) &&
+      options.driveSequenceNumber > 0
+        ? Math.floor(options.driveSequenceNumber)
+        : undefined;
+    const resolvedItemFolderName =
+      options?.driveItemFolderName !== undefined
+        ? options.driveItemFolderName?.trim() || undefined
+        : undefined;
+    const resolvedFileBaseName =
+      options?.driveFileBaseName !== undefined
+        ? options.driveFileBaseName?.trim() || undefined
+        : undefined;
 
     if (asset.deliverableId) {
       if (
         options?.driveRootFolderId !== undefined ||
         options?.driveTargetFolderId !== undefined ||
-        options?.driveSubfolderName !== undefined
+        options?.driveSubfolderName !== undefined ||
+        options?.driveSequenceNumber !== undefined ||
+        options?.driveItemFolderName !== undefined ||
+        options?.driveFileBaseName !== undefined ||
+        options?.includeOriginalInVariationFolder !== undefined
       ) {
         const delivRepo = this.dataSource.getRepository(
           DeliveryDeliverableEntity,
@@ -4158,13 +4905,28 @@ export class DeliveryStudioService {
           existingDeliv.mediaMeta = {
             ...(existingDeliv.mediaMeta ?? {}),
             ...(options?.driveRootFolderId !== undefined
-              ? { driveRootFolderId: resolvedRootFolderId }
+              ? { driveRootFolderId: resolvedRootFolderId ?? null }
               : {}),
             ...(options?.driveTargetFolderId !== undefined
-              ? { driveTargetFolderId: resolvedTargetFolderId }
+              ? { driveTargetFolderId: resolvedTargetFolderId ?? null }
               : {}),
-            ...(options?.driveSubfolderName !== undefined
-              ? { driveSubfolderName: resolvedSubfolderName }
+            ...(options?.driveSubfolderName !== undefined || hasExplicitDriveNaming
+              ? { driveSubfolderName: resolvedSubfolderName ?? null }
+              : {}),
+            ...(options?.driveSequenceNumber !== undefined
+              ? { driveSequenceNumber: resolvedSequenceNumber ?? null }
+              : {}),
+            ...(options?.driveItemFolderName !== undefined
+              ? { driveItemFolderName: resolvedItemFolderName ?? null }
+              : {}),
+            ...(options?.driveFileBaseName !== undefined
+              ? { driveFileBaseName: resolvedFileBaseName ?? null }
+              : {}),
+            ...(options?.includeOriginalInVariationFolder !== undefined
+              ? {
+                  includeOriginalInVariationFolder:
+                    options.includeOriginalInVariationFolder,
+                }
               : {}),
           };
           await delivRepo.save(existingDeliv);
@@ -4214,6 +4976,21 @@ export class DeliveryStudioService {
           ...(resolvedSubfolderName
             ? { driveSubfolderName: resolvedSubfolderName }
             : {}),
+          ...(resolvedSequenceNumber
+            ? { driveSequenceNumber: resolvedSequenceNumber }
+            : {}),
+          ...(resolvedItemFolderName
+            ? { driveItemFolderName: resolvedItemFolderName }
+            : {}),
+          ...(resolvedFileBaseName
+            ? { driveFileBaseName: resolvedFileBaseName }
+            : {}),
+          ...(options?.includeOriginalInVariationFolder !== undefined
+            ? {
+                includeOriginalInVariationFolder:
+                  options.includeOriginalInVariationFolder,
+              }
+            : {}),
         },
         publishImmediately: false,
       },
@@ -4231,6 +5008,7 @@ export class DeliveryStudioService {
     companyId: string,
     search?: string | null,
     rootFolderId?: string | null,
+    folderId?: string | null,
   ) {
     if (!isUuidString(companyId)) {
       throw new BadRequestException('Invalid client company ID.');
@@ -4257,11 +5035,24 @@ export class DeliveryStudioService {
         activeCycleLabel: '',
         expectedMonthFolderName: monthKey,
         matchedMonthFolder: null,
+        selectedFolder: null,
         monthSubfolders: [] as Array<{
           id: string;
           name: string;
           webViewLink: string | null;
         }>,
+        monthItems: [] as Array<{
+          id: string;
+          name: string;
+          kind: 'folder' | 'file';
+          mimeType: string;
+          webViewLink: string | null;
+          sequenceNumber: number | null;
+        }>,
+        nextSequenceNumber: 1,
+        monthFolderCount: 0,
+        monthVideoCount: 0,
+        suggestedSaveStyle: 'NUMBERED_FOLDER' as const,
         subfolders: [] as Array<{
           id: string;
           name: string;
@@ -4274,6 +5065,7 @@ export class DeliveryStudioService {
       companyId,
       search,
       rootFolderId,
+      folderId,
     );
   }
 
@@ -4351,7 +5143,12 @@ export class DeliveryStudioService {
         monthKey: input.monthKey,
         driveRootFolderId: input.driveRootFolderId ?? null,
         driveTargetFolderId: input.driveTargetFolderId ?? null,
-        driveSubfolderName: input.driveSubfolderName ?? undefined,
+        driveSubfolderName:
+          input.driveSubfolderName !== undefined
+            ? input.driveSubfolderName
+            : null,
+        driveSequenceNumber: input.driveSequenceNumber ?? undefined,
+        driveFileBaseName: input.driveFileBaseName ?? undefined,
       },
     );
 
@@ -4493,6 +5290,19 @@ export class DeliveryStudioService {
       await this.dataSource.getRepository(DeliveryStudioAssetEntity).save(asset);
     }
 
+    await this.credits
+      ?.recordUsage({
+        workspaceId: id.workspaceId,
+        memberId: id.memberId,
+        companyId: asset.companyId,
+        actionKind: 'HOOK_AI',
+        modelKey: 'gemini',
+        providerUsed: 'gemini',
+        usdCost: 0.02,
+        description: `AI text hook suggestions for "${asset.title}"`,
+      })
+      .catch(() => undefined);
+
     return {
       asset: this.mapAsset(asset),
       deliverableId,
@@ -4521,7 +5331,16 @@ export class DeliveryStudioService {
       {
         driveRootFolderId: input.driveRootFolderId ?? undefined,
         driveTargetFolderId: input.driveTargetFolderId ?? undefined,
-        driveSubfolderName: input.driveSubfolderName ?? undefined,
+        driveSubfolderName:
+          input.driveSubfolderName !== undefined
+            ? input.driveSubfolderName
+            : input.driveItemFolderName || input.driveSequenceNumber
+              ? null
+              : undefined,
+        driveSequenceNumber: input.driveSequenceNumber ?? undefined,
+        driveItemFolderName: input.driveItemFolderName ?? undefined,
+        includeOriginalInVariationFolder:
+          input.includeOriginalInVariationFolder,
       },
     );
 
@@ -4596,6 +5415,46 @@ export class DeliveryStudioService {
       defaultStyleConfig,
       variations,
     });
+
+    // Persist any client-rendered Canvas WYSIWYG PNG overlays BEFORE queuing FFmpeg
+    const id = this.identity(auth);
+    const workspace = await this.dataSource
+      .getRepository(WorkspaceEntity)
+      .findOneBy({ id: id.workspaceId });
+    if (workspace) {
+      for (let idx = 0; idx < input.hooks.length; idx++) {
+        const dataUrl = input.hooks[idx]?.overlayPngDataUrl;
+        const targetVar = savedProject.variations[idx];
+        if (!dataUrl || !targetVar) continue;
+        const match = /^data:image\/png;base64,([A-Za-z0-9+/=]+)$/.exec(
+          dataUrl.trim(),
+        );
+        if (!match) continue;
+        const pngBuf = Buffer.from(match[1], 'base64');
+        if (pngBuf.length === 0 || pngBuf.length > 20 * 1024 * 1024) continue;
+        const tmpFile = path.join(
+          os.tmpdir(),
+          `otogrow-studio-overlay-${targetVar.id}-${v4().slice(0, 8)}.png`,
+        );
+        try {
+          await fs.writeFile(tmpFile, pngBuf);
+          await this.videoHooks.saveVariationOverlayPng(
+            workspace,
+            id.memberId,
+            id.userWorkspaceId,
+            targetVar.id,
+            tmpFile,
+            pngBuf.length,
+          );
+        } catch (err) {
+          this.logger.warn(
+            `Could not save Canvas PNG overlay for variation ${targetVar.id}: ${err instanceof Error ? err.message : String(err)}`,
+          );
+        } finally {
+          await fs.rm(tmpFile, { force: true }).catch(() => undefined);
+        }
+      }
+    }
 
     // Queue FFmpeg renders (DeliveryVideoHooksService automatically enqueues Drive Sync for each rendered variation when Drive is connected!)
     const queuedProject = await this.videoHooks.queueRender(auth, {
@@ -4686,12 +5545,28 @@ export class DeliveryStudioService {
         const payload = job.inputPayloadJson ?? {};
         const driver = this.storage.getCurrentDriver();
 
-        const characterAssetId =
+        const characterAssetIds = this.mergeOrderedIds(
           typeof payload.characterAssetId === 'string'
             ? payload.characterAssetId
-            : null;
-        const productKitId =
-          typeof payload.productKitId === 'string' ? payload.productKitId : null;
+            : null,
+          Array.isArray(payload.characterAssetIds)
+            ? (payload.characterAssetIds as string[])
+            : null,
+          Array.isArray(payload.extraReferenceAssetIds)
+            ? (payload.extraReferenceAssetIds as string[])
+            : null,
+          typeof payload.sourceImageAssetId === 'string'
+            ? payload.sourceImageAssetId
+            : null,
+        );
+        const characterAssetId = characterAssetIds[0] ?? null;
+        const productKitIds = this.mergeOrderedIds(
+          typeof payload.productKitId === 'string' ? payload.productKitId : null,
+          Array.isArray(payload.productKitIds)
+            ? (payload.productKitIds as string[])
+            : null,
+        );
+        const productKitId = productKitIds[0] ?? null;
         const requestedAssetIds = Array.isArray(payload.productAssetIds)
           ? (payload.productAssetIds as string[])
           : null;
@@ -4758,16 +5633,33 @@ export class DeliveryStudioService {
           const referenceVideos: StudioStageableMediaFile[] = [];
           const imageRefsMeta: StudioApiInputImageRef[] = [];
           const videoRefsMeta: StudioApiInputVideoRef[] = [];
+          const seenImageShas = new Set<string>();
+          const maxRefImages = Math.max(
+            1,
+            spec.capabilities.maxReferenceImages || 8,
+          );
           const usesAtTokens = Boolean(spec.capabilities.usesAtMentionTokens);
           const imgPrefix = usesAtTokens ? '@image' : 'Image ';
           const vidPrefix = usesAtTokens ? '@video' : 'Video ';
 
-          // 1) Attach approved Character Sheet as @image1 if present
-          if (characterAssetId) {
-            const charAsset = await this.dataSource
-              .getRepository(DeliveryStudioAssetEntity)
-              .findOne({ where: { id: characterAssetId, workspaceId } });
-            if (charAsset) {
+          // 1) Attach Character Sheets / Source Image Assets (supports multi-character & end-screen animation)
+          if (characterAssetIds.length > 0) {
+            const charRepo = this.dataSource.getRepository(
+              DeliveryStudioAssetEntity,
+            );
+            const charRows = await charRepo.find({
+              where: { id: In(characterAssetIds), workspaceId },
+            });
+            const charById = new Map(charRows.map((a) => [a.id, a]));
+            for (const cid of characterAssetIds) {
+              if (referenceImages.length >= maxRefImages) break;
+              const charAsset = charById.get(cid);
+              if (!charAsset) continue;
+              if (charAsset.sha256 && seenImageShas.has(charAsset.sha256)) {
+                continue;
+              }
+              if (charAsset.sha256) seenImageShas.add(charAsset.sha256);
+
               const fileName = `character-${charAsset.id}.${extensionForMime(charAsset.mimeType)}`;
               referenceImages.push({
                 sha256: charAsset.sha256,
@@ -4792,9 +5684,7 @@ export class DeliveryStudioService {
                       expiresAt,
                     },
                   };
-                  await this.dataSource
-                    .getRepository(DeliveryStudioAssetEntity)
-                    .save(charAsset);
+                  await charRepo.save(charAsset);
                 },
               });
               const idx = imageRefsMeta.length + 1;
@@ -4802,7 +5692,7 @@ export class DeliveryStudioService {
                 index: idx,
                 token: `${imgPrefix}${idx}`,
                 role: 'CHARACTER_SHEET',
-                label: charAsset.title || 'Character Sheet',
+                label: charAsset.title || `Character Sheet ${idx}`,
                 fileName,
                 mimeType: charAsset.mimeType,
                 mediaPath: null,
@@ -4812,18 +5702,33 @@ export class DeliveryStudioService {
             }
           }
 
-          // 2) Attach Product Kit images (front, back, detail, etc.)
-          if (productKitId) {
-            const kit = await this.dataSource
-              .getRepository(DeliveryStudioProductKitEntity)
-              .findOne({ where: { id: productKitId, workspaceId } });
-            if (kit) {
-              const kitAssets = requestedAssetIds
+          // 2) Attach Product Kit images across ALL selected product kits (front, back, detail, etc.)
+          if (productKitIds.length > 0 && referenceImages.length < maxRefImages) {
+            const kitRepo = this.dataSource.getRepository(
+              DeliveryStudioProductKitEntity,
+            );
+            const kitRows = await kitRepo.find({
+              where: { id: In(productKitIds), workspaceId },
+            });
+            const kitById = new Map(kitRows.map((k) => [k.id, k]));
+            for (const kid of productKitIds) {
+              if (referenceImages.length >= maxRefImages) break;
+              const kit = kitById.get(kid);
+              if (!kit) continue;
+              const filtered = requestedAssetIds
                 ? (kit.assetsJson ?? []).filter((a) =>
                     requestedAssetIds.includes(a.id),
                   )
                 : (kit.assetsJson ?? []);
+              const kitAssets =
+                filtered.length > 0
+                  ? filtered
+                  : (kit.assetsJson ?? []).slice(0, 3);
               for (const item of kitAssets) {
+                if (referenceImages.length >= maxRefImages) break;
+                if (item.sha256 && seenImageShas.has(item.sha256)) continue;
+                if (item.sha256) seenImageShas.add(item.sha256);
+
                 const fileName =
                   item.originalFileName ||
                   `${item.role.toLowerCase()}.${extensionForMime(item.mimeType)}`;
@@ -4850,9 +5755,7 @@ export class DeliveryStudioService {
                         expiresAt,
                       },
                     };
-                    await this.dataSource
-                      .getRepository(DeliveryStudioProductKitEntity)
-                      .save(kit);
+                    await kitRepo.save(kit);
                   },
                 });
                 const idx = imageRefsMeta.length + 1;
@@ -4860,7 +5763,10 @@ export class DeliveryStudioService {
                   index: idx,
                   token: `${imgPrefix}${idx}`,
                   role: 'PRODUCT',
-                  label: item.label || item.role || `Product Image ${idx}`,
+                  label:
+                    productKitIds.length > 1
+                      ? `${kit.name} - ${item.label || item.role || `Image ${idx}`}`
+                      : item.label || item.role || `Product Image ${idx}`,
                   fileName,
                   mimeType: item.mimeType,
                   mediaPath: null,
@@ -4875,31 +5781,50 @@ export class DeliveryStudioService {
             }
           }
 
-          // 2b) Attach uploaded Avatar & Environment preset reference photos (when present)
+          // 2b) Attach uploaded Avatar & Environment preset reference photos (supports single & multi-mode!)
+          const avatarPresetIds = this.mergeOrderedIds(
+            typeof payload.avatarPresetId === 'string'
+              ? payload.avatarPresetId
+              : null,
+            Array.isArray(payload.avatarPresetIds)
+              ? (payload.avatarPresetIds as string[])
+              : null,
+          );
+          const envPresetIds = this.mergeOrderedIds(
+            typeof payload.environmentPresetId === 'string'
+              ? payload.environmentPresetId
+              : null,
+            Array.isArray(payload.environmentPresetIds)
+              ? (payload.environmentPresetIds as string[])
+              : null,
+          );
+          const explicitEnvOverride = Boolean(
+            payload.explicitEnvOverrideSelected || envPresetIds.length > 1,
+          );
+
           const presetIdsToStage: Array<{
             id: string;
             prefix: 'avatar' | 'environment';
           }> = [];
-          if (typeof payload.avatarPresetId === 'string' && !characterAssetId) {
-            presetIdsToStage.push({
-              id: payload.avatarPresetId,
-              prefix: 'avatar',
-            });
+          if (!characterAssetId || avatarPresetIds.length > 1) {
+            for (const aid of avatarPresetIds) {
+              presetIdsToStage.push({ id: aid, prefix: 'avatar' });
+            }
+          }
+          if (!characterAssetId || explicitEnvOverride) {
+            for (const eid of envPresetIds) {
+              presetIdsToStage.push({ id: eid, prefix: 'environment' });
+            }
           }
           if (
-            typeof payload.environmentPresetId === 'string' &&
-            !characterAssetId
+            presetIdsToStage.length > 0 &&
+            referenceImages.length < maxRefImages
           ) {
-            presetIdsToStage.push({
-              id: payload.environmentPresetId,
-              prefix: 'environment',
-            });
-          }
-          if (presetIdsToStage.length > 0) {
             const presetRepo = this.dataSource.getRepository(
               DeliveryStudioPresetEntity,
             );
             for (const specRef of presetIdsToStage) {
+              if (referenceImages.length >= maxRefImages) break;
               const refPreset = await presetRepo.findOne({
                 where: { id: specRef.id, workspaceId },
               });
@@ -4907,6 +5832,9 @@ export class DeliveryStudioService {
               const refMime = refPreset?.configJson?.referenceImageMimeType;
               const refSha = refPreset?.configJson?.referenceImageSha256;
               if (refPreset && refKey && refMime && refSha) {
+                if (seenImageShas.has(refSha)) continue;
+                seenImageShas.add(refSha);
+
                 const fileName = `${specRef.prefix}-${refPreset.id}.${extensionForMime(refMime)}`;
                 referenceImages.push({
                   sha256: refSha,
@@ -4935,6 +5863,50 @@ export class DeliveryStudioService {
                 });
               }
             }
+          }
+
+          // 2c) Attach optional uploaded End Screen reference image
+          const endScreenRefKey =
+            typeof payload.referenceImageStorageKey === 'string'
+              ? payload.referenceImageStorageKey
+              : null;
+          const endScreenRefMime =
+            typeof payload.referenceImageMimeType === 'string'
+              ? payload.referenceImageMimeType
+              : 'image/png';
+          const endScreenRefSha =
+            typeof payload.referenceImageSha256 === 'string'
+              ? payload.referenceImageSha256
+              : null;
+          if (
+            endScreenRefKey &&
+            referenceImages.length < maxRefImages &&
+            (!endScreenRefSha || !seenImageShas.has(endScreenRefSha))
+          ) {
+            if (endScreenRefSha) seenImageShas.add(endScreenRefSha);
+            const fileName = `endscreen-ref.${extensionForMime(endScreenRefMime)}`;
+            referenceImages.push({
+              sha256: endScreenRefSha ?? createHash('sha256').update(endScreenRefKey).digest('hex'),
+              fileName,
+              mimeType: endScreenRefMime,
+              kind: 'IMAGE',
+              readBytes: async () =>
+                readStreamToBuffer(
+                  await driver.readFile({ filePath: endScreenRefKey }),
+                ),
+              onStagedUrl: async () => undefined,
+            });
+            const idx = imageRefsMeta.length + 1;
+            imageRefsMeta.push({
+              index: idx,
+              token: `${imgPrefix}${idx}`,
+              role: 'ENVIRONMENT',
+              label: 'End Screen Reference Image',
+              fileName,
+              mimeType: endScreenRefMime,
+              mediaPath: null,
+              stagedUrl: null,
+            });
           }
 
           // 3) Attach Reference Video (@video1) for video generation
@@ -5090,6 +6062,13 @@ export class DeliveryStudioService {
                 );
               },
               onProgress: async (status, progress, externalTaskId) => {
+                const current = await jobRepo.findOne({
+                  where: { id: job.id, workspaceId },
+                  select: ['id', 'status'],
+                });
+                if (current?.status === 'CANCELLED') {
+                  throw new Error('Cancelled by operator.');
+                }
                 if (externalTaskId && latestApiRequest) {
                   latestApiRequest = {
                     ...latestApiRequest,
@@ -5120,12 +6099,24 @@ export class DeliveryStudioService {
           });
         }
 
+        const preDownloadJob = await jobRepo.findOne({
+          where: { id: job.id, workspaceId },
+          select: ['id', 'status'],
+        });
+        if (preDownloadJob?.status === 'CANCELLED') {
+          return;
+        }
+
         // Download and persist every output canonically before provider TTL expires
         const expectedKind = spec.kind;
         const assetKind: StudioAssetKind =
           job.jobKind === 'CHARACTER_SHEET'
             ? 'CHARACTER_SHEET'
-            : 'GENERATED_VIDEO';
+            : job.jobKind === 'END_SCREEN_IMAGE'
+              ? 'END_SCREEN_IMAGE'
+              : job.jobKind === 'END_SCREEN_VIDEO'
+                ? 'END_SCREEN_VIDEO'
+                : 'GENERATED_VIDEO';
         const createdAssetIds: string[] = [];
         const assetRepo = this.dataSource.getRepository(
           DeliveryStudioAssetEntity,
@@ -5250,12 +6241,23 @@ export class DeliveryStudioService {
           provider: execResult.providerUsed,
         });
 
+        const preCompleteJob = await jobRepo.findOne({
+          where: { id: job.id, workspaceId },
+          select: ['id', 'status'],
+        });
+        if (preCompleteJob?.status === 'CANCELLED') {
+          return;
+        }
+
         job.status = 'COMPLETED';
         job.progress = 100;
         job.providerUsed = execResult.providerUsed;
         job.failoverTriggered = execResult.failoverTriggered;
         job.externalTaskId = execResult.externalTaskId;
-        job.attemptsJson = execResult.attempts;
+        job.attemptsJson = [
+          ...(Array.isArray(job.attemptsJson) ? job.attemptsJson : []),
+          ...(Array.isArray(execResult.attempts) ? execResult.attempts : []),
+        ].slice(-20);
         job.outputAssetIdsJson = createdAssetIds;
         job.actualCostUsd = execResult.actualCostUsd ?? fallbackActualCost;
         job.inputPayloadJson = {
@@ -5264,6 +6266,43 @@ export class DeliveryStudioService {
         };
         job.completedAt = new Date();
         await jobRepo.save(job);
+
+        const billedUsd = Number(job.actualCostUsd || job.estimatedCostUsd || 0);
+        const creditActionKind =
+          job.jobKind === 'CHARACTER_SHEET'
+            ? 'CHARACTER_SHEET'
+            : job.jobKind === 'VIDEO_GENERATION'
+              ? 'VIDEO_GENERATION'
+              : job.jobKind === 'END_SCREEN_IMAGE'
+                ? 'END_SCREEN_IMAGE'
+                : job.jobKind === 'END_SCREEN_VIDEO'
+                  ? 'END_SCREEN_VIDEO'
+                  : job.jobKind === 'AVATAR_PIPELINE'
+                    ? 'AVATAR_PIPELINE'
+                    : job.jobKind === 'ENVIRONMENT_CLEANUP'
+                      ? 'ENVIRONMENT_CLEANUP'
+                      : 'VIDEO_GENERATION';
+        await this.credits
+          ?.recordUsage({
+            workspaceId,
+            memberId: job.createdById,
+            companyId: job.companyId,
+            jobId: job.id,
+            actionKind: creditActionKind,
+            modelKey: job.modelKey,
+            providerUsed: job.providerUsed,
+            usdCost: billedUsd,
+            description: `${job.title || job.jobKind} (${job.modelKey})`,
+            metadata: {
+              jobKind: job.jobKind,
+              outputCount: createdAssetIds.length,
+            },
+          })
+          .catch((err) => {
+            this.logger.warn(
+              `Failed to record studio credits for job ${job.id}: ${err instanceof Error ? err.message : String(err)}`,
+            );
+          });
       } catch (error) {
         const latestJob = await jobRepo.findOne({
           where: { id: job.id, workspaceId },
@@ -5493,18 +6532,732 @@ export class DeliveryStudioService {
     };
   }
 
+  private decodeImageDataUrl(dataUrl: string): {
+    bytes: Buffer;
+    mimeType: string;
+    sha256: string;
+    ext: string;
+  } {
+    const match = /^data:(image\/(?:png|jpeg|jpg|webp));base64,([A-Za-z0-9+/=\s]+)$/i.exec(
+      dataUrl.trim(),
+    );
+    if (!match) {
+      throw new BadRequestException(
+        'Invalid image format. Please upload a PNG, JPG, or WebP image.',
+      );
+    }
+    const rawMime = match[1].toLowerCase();
+    const mimeType = rawMime === 'image/jpg' ? 'image/jpeg' : rawMime;
+    const bytes = Buffer.from(match[2].replace(/\s+/g, ''), 'base64');
+    if (bytes.length === 0 || bytes.length > 25 * 1024 * 1024) {
+      throw new BadRequestException(
+        'Uploaded image must be non-empty and under 25 MB.',
+      );
+    }
+    const sha256 = createHash('sha256').update(bytes).digest('hex');
+    const ext = extensionForMime(mimeType);
+    return { bytes, mimeType, sha256, ext };
+  }
+
+  // =========================================================================
+  // 10. End Screens Builder (Image Generation -> Animate -> Append to Video)
+  // =========================================================================
+
+  async queueEndScreenImageGeneration(
+    auth: WorkspaceAuthContext,
+    rawInput: unknown,
+  ) {
+    const parsed = generateEndScreenImageSchema.safeParse(rawInput);
+    if (!parsed.success) {
+      throw new BadRequestException(
+        parsed.error.issues[0]?.message ??
+          'Invalid end screen image generation request.',
+      );
+    }
+    const input = parsed.data;
+    const id = this.identity(auth);
+    const spec = getStudioModelSpec(input.modelKey);
+    if (!spec || spec.kind !== 'IMAGE') {
+      throw new BadRequestException(
+        `Model "${input.modelKey}" is not an image generation model.`,
+      );
+    }
+
+    let referenceImageStorageKey: string | null = null;
+    let referenceImageMimeType: string | null = null;
+    let referenceImageSha256: string | null = null;
+    if (input.referenceImageDataUrl?.trim()) {
+      const decoded = this.decodeImageDataUrl(input.referenceImageDataUrl);
+      const refId = v4();
+      referenceImageStorageKey = `delivery-studio/${id.workspaceId}/endscreen-refs/${refId}.${decoded.ext}`;
+      referenceImageMimeType = decoded.mimeType;
+      referenceImageSha256 = decoded.sha256;
+      const driver = this.storage.getCurrentDriver();
+      await driver.writeFileStream({
+        filePath: referenceImageStorageKey,
+        stream: Readable.from(decoded.bytes),
+        mimeType: decoded.mimeType,
+      });
+    }
+
+    const job = await this.dataSource.transaction(async (manager) => {
+      await this.resolveActor(manager, id);
+      const presetRepo = manager.getRepository(DeliveryStudioPresetEntity);
+      let preset: DeliveryStudioPresetEntity | null = null;
+      if (input.presetId) {
+        preset = await presetRepo.findOne({
+          where: {
+            id: input.presetId,
+            workspaceId: id.workspaceId,
+            archived: false,
+          },
+        });
+      }
+      if (!preset) {
+        // Prefer client-specific default END_SCREEN preset, then workspace default
+        preset =
+          (await presetRepo.findOne({
+            where: {
+              workspaceId: id.workspaceId,
+              companyId: input.companyId,
+              kind: 'END_SCREEN',
+              archived: false,
+            },
+            order: { isDefault: 'DESC', updatedAt: 'DESC' },
+          })) ??
+          (await presetRepo.findOne({
+            where: {
+              workspaceId: id.workspaceId,
+              kind: 'END_SCREEN',
+              archived: false,
+            },
+            order: { isDefault: 'DESC', updatedAt: 'DESC' },
+          }));
+      }
+
+      const providerCfg = await manager
+        .getRepository(DeliveryStudioProviderConfigEntity)
+        .findOne({ where: { workspaceId: id.workspaceId } });
+      const routingMode: StudioRoutingMode =
+        input.routingMode ?? providerCfg?.defaultRoutingMode ?? 'AUTO_FAILOVER';
+
+      const brandNotes = await this.readBrandNotesSnippet(
+        manager,
+        id.workspaceId,
+        input.projectId ?? null,
+      );
+
+      const template =
+        input.masterPrompt?.trim() ||
+        preset?.masterPrompt ||
+        STARTER_STUDIO_PRESETS.find((p) => p.kind === 'END_SCREEN')
+          ?.masterPrompt ||
+        'Design a sleek 9:16 social ad end screen card for {{brand_name}} featuring headline "{{headline}}" and CTA "{{cta_text}}".';
+
+      const compiledPrompt = compileStudioPromptTemplate(template, {
+        brand_name: input.brandName?.trim() || 'the brand',
+        headline: input.headline?.trim() || 'Shop the Collection',
+        subheadline: input.subheadline?.trim() || '',
+        offer_text: input.offerText?.trim() || '',
+        cta_text: input.ctaText?.trim() || 'Shop Now',
+        brand_notes: brandNotes,
+        custom_notes: input.customNotes?.trim() || '',
+      });
+
+      const aspectRatio = input.aspectRatio || '9:16';
+      const resolution = input.resolution || '2K';
+      const estimatedCost = estimateStudioJobCostUsd({
+        modelKey: spec.key,
+        resolution,
+      });
+
+      const jobRepo = manager.getRepository(DeliveryStudioJobEntity);
+      const title =
+        input.title?.trim() ||
+        `End Screen · ${input.headline?.trim() || input.brandName?.trim() || 'CTA Card'}`;
+
+      return jobRepo.save(
+        jobRepo.create({
+          workspaceId: id.workspaceId,
+          batchId: v4(),
+          companyId: input.companyId,
+          projectId: input.projectId ?? null,
+          jobKind: 'END_SCREEN_IMAGE',
+          title: title.slice(0, 200),
+          modelKey: spec.key,
+          routingMode,
+          status: 'QUEUED',
+          progress: 0,
+          estimatedCostUsd: estimatedCost,
+          inputPayloadJson: {
+            presetId: preset?.id ?? null,
+            sourceImageAssetId: input.referenceAssetId ?? null,
+            referenceImageStorageKey,
+            referenceImageMimeType,
+            referenceImageSha256,
+            brandName: input.brandName ?? null,
+            headline: input.headline ?? null,
+            subheadline: input.subheadline ?? null,
+            offerText: input.offerText ?? null,
+            ctaText: input.ctaText ?? null,
+            compiledPrompt,
+            aspectRatio,
+            resolution,
+          },
+          attemptsJson: [],
+          outputAssetIdsJson: [],
+          createdById: id.memberId,
+        }),
+      );
+    });
+
+    await this.aiQueue.add(DELIVERY_STUDIO_JOB, {
+      workspaceId: id.workspaceId,
+      jobId: job.id,
+    });
+
+    return { job: this.mapJob(job) };
+  }
+
+  async queueEndScreenVideoAnimation(
+    auth: WorkspaceAuthContext,
+    rawInput: unknown,
+  ) {
+    const parsed = animateEndScreenSchema.safeParse(rawInput);
+    if (!parsed.success) {
+      throw new BadRequestException(
+        parsed.error.issues[0]?.message ??
+          'Invalid end screen animation request.',
+      );
+    }
+    const input = parsed.data;
+    const id = this.identity(auth);
+    const spec = getStudioModelSpec(input.modelKey);
+    if (!spec || spec.kind !== 'VIDEO') {
+      throw new BadRequestException(
+        `Model "${input.modelKey}" is not a video generation model.`,
+      );
+    }
+
+    const job = await this.dataSource.transaction(async (manager) => {
+      await this.resolveActor(manager, id);
+      const sourceAsset = await manager
+        .getRepository(DeliveryStudioAssetEntity)
+        .findOne({
+          where: {
+            id: input.sourceImageAssetId,
+            workspaceId: id.workspaceId,
+            archived: false,
+          },
+        });
+      if (!sourceAsset) {
+        throw new NotFoundException('Source end screen image not found.');
+      }
+
+      const providerCfg = await manager
+        .getRepository(DeliveryStudioProviderConfigEntity)
+        .findOne({ where: { workspaceId: id.workspaceId } });
+      const routingMode: StudioRoutingMode =
+        input.routingMode ?? providerCfg?.defaultRoutingMode ?? 'AUTO_FAILOVER';
+
+      const durationSec = input.durationSec ?? 4;
+      const aspectRatio = input.aspectRatio || '9:16';
+      const resolution = input.resolution || '1080p';
+      const estimatedCost = estimateStudioJobCostUsd({
+        modelKey: spec.key,
+        resolution,
+        durationSec,
+      });
+
+      const compiledPrompt =
+        input.animationPrompt?.trim() ||
+        'Animate this end-screen card with sleek, smooth luxury motion graphics: subtle slow zoom-in on the background, gentle shimmering light sweep across the headline and brand logo, soft pulsing highlight on the call-to-action button. Keep all text razor-sharp, completely legible, and rock-steady with zero warping or morphing.';
+
+      const title =
+        input.title?.trim() || `${sourceAsset.title} (Animated Outro)`;
+
+      const jobRepo = manager.getRepository(DeliveryStudioJobEntity);
+      return jobRepo.save(
+        jobRepo.create({
+          workspaceId: id.workspaceId,
+          batchId: v4(),
+          companyId: input.companyId,
+          projectId: input.projectId ?? sourceAsset.projectId ?? null,
+          jobKind: 'END_SCREEN_VIDEO',
+          title: title.slice(0, 200),
+          modelKey: spec.key,
+          routingMode,
+          status: 'QUEUED',
+          progress: 0,
+          estimatedCostUsd: estimatedCost,
+          inputPayloadJson: {
+            sourceImageAssetId: sourceAsset.id,
+            compiledPrompt,
+            durationSec,
+            aspectRatio,
+            resolution,
+            generateAudio: Boolean(input.generateAudio),
+          },
+          attemptsJson: [],
+          outputAssetIdsJson: [],
+          createdById: id.memberId,
+        }),
+      );
+    });
+
+    await this.aiQueue.add(DELIVERY_STUDIO_JOB, {
+      workspaceId: id.workspaceId,
+      jobId: job.id,
+    });
+
+    return { job: this.mapJob(job) };
+  }
+
+  async appendEndScreenToVideo(
+    auth: WorkspaceAuthContext,
+    rawInput: unknown,
+  ) {
+    const parsed = appendEndScreenToVideoSchema.safeParse(rawInput);
+    if (!parsed.success) {
+      throw new BadRequestException(
+        parsed.error.issues[0]?.message ??
+          'Invalid append end screen request.',
+      );
+    }
+    const input = parsed.data;
+    const id = this.identity(auth);
+
+    const { videoAsset, endScreenAsset } = await this.dataSource.transaction(
+      async (manager) => {
+        await this.resolveActor(manager, id);
+        const repo = manager.getRepository(DeliveryStudioAssetEntity);
+        const [vid, endScr] = await Promise.all([
+          repo.findOne({
+            where: {
+              id: input.videoAssetId,
+              workspaceId: id.workspaceId,
+              archived: false,
+            },
+          }),
+          repo.findOne({
+            where: {
+              id: input.endScreenAssetId,
+              workspaceId: id.workspaceId,
+              archived: false,
+            },
+          }),
+        ]);
+        if (!vid) {
+          throw new NotFoundException('Primary video asset not found.');
+        }
+        if (!endScr) {
+          throw new NotFoundException('End screen asset not found.');
+        }
+        return { videoAsset: vid, endScreenAsset: endScr };
+      },
+    );
+
+    const holdSec =
+      typeof input.holdDurationSec === 'number' &&
+      Number.isFinite(input.holdDurationSec)
+        ? Math.max(0.5, Math.min(12, input.holdDurationSec))
+        : 2.5;
+    const isStill =
+      endScreenAsset.kind === 'END_SCREEN_IMAGE' ||
+      endScreenAsset.mimeType.startsWith('image/');
+
+    const defaultTitle =
+      input.title?.trim() || `${videoAsset.title} + End Screen`;
+
+    const composed = await this.composeStudioVideoAsset(auth, {
+      companyId: input.companyId,
+      projectId: input.projectId ?? videoAsset.projectId ?? null,
+      title: defaultTitle.slice(0, 180),
+      clips: [
+        { sourceType: 'ASSET', assetId: videoAsset.id },
+        {
+          sourceType: 'ASSET',
+          assetId: endScreenAsset.id,
+          ...(isStill ? { trimStartSec: 0, trimEndSec: holdSec, muted: true } : {}),
+        },
+      ],
+      uploadedFiles: [],
+    });
+
+    return {
+      asset: composed,
+      endScreenAssetId: endScreenAsset.id,
+      videoAssetId: videoAsset.id,
+    };
+  }
+
+  // =========================================================================
+  // 11. Automated Avatar Creator (N-Step Pipeline) & Environment Cleaner
+  // =========================================================================
+
+  async createAutomatedAvatar(
+    auth: WorkspaceAuthContext,
+    rawInput: unknown,
+  ) {
+    const parsed = createAutomatedAvatarSchema.safeParse(rawInput);
+    if (!parsed.success) {
+      throw new BadRequestException(
+        parsed.error.issues[0]?.message ??
+          'Invalid automated avatar creation request.',
+      );
+    }
+    const input = parsed.data;
+    const id = this.identity(auth);
+
+    const providerCfg = await this.dataSource.transaction(async (manager) => {
+      await this.resolveActor(manager, id);
+      return manager
+        .getRepository(DeliveryStudioProviderConfigEntity)
+        .findOne({ where: { workspaceId: id.workspaceId } });
+    });
+
+    const modelKey =
+      input.modelKey ||
+      providerCfg?.defaultImageModel ||
+      STUDIO_MODEL_CATALOG.find((m) => m.kind === 'IMAGE')?.key ||
+      'nano-banana-pro';
+    const spec = getStudioModelSpec(modelKey);
+    if (!spec || spec.kind !== 'IMAGE') {
+      throw new BadRequestException(
+        `Model "${modelKey}" is not an image generation model.`,
+      );
+    }
+    const routingMode: StudioRoutingMode =
+      input.routingMode ?? providerCfg?.defaultRoutingMode ?? 'AUTO_FAILOVER';
+
+    const credentials = await this.loadDecryptedCredentials(id.workspaceId);
+    const initial = this.decodeImageDataUrl(input.referenceImageDataUrl);
+    let currentBytes = initial.bytes;
+    let currentMime = initial.mimeType;
+    let currentSha = initial.sha256;
+    let totalUsd = 0;
+
+    for (let stepIdx = 0; stepIdx < input.steps.length; stepIdx += 1) {
+      const stepPrompt = input.steps[stepIdx].prompt;
+      const stepResult = await this.router.execute(
+        {
+          modelKey: spec.key,
+          prompt: stepPrompt,
+          routingMode,
+          aspectRatio: input.aspectRatio || '9:16',
+          resolution: '2K',
+          referenceImages: [
+            {
+              sha256: currentSha,
+              fileName: `avatar-step-${stepIdx}.${extensionForMime(currentMime)}`,
+              mimeType: currentMime,
+              kind: 'IMAGE',
+              readBytes: async () => currentBytes,
+              onStagedUrl: async () => undefined,
+            },
+          ],
+          referenceVideos: [],
+        },
+        credentials,
+      );
+
+      const firstUrl = stepResult.outputUrls[0];
+      if (!firstUrl) {
+        throw new BadRequestException(
+          `Avatar step ${stepIdx + 1} did not return an image output.`,
+        );
+      }
+      const downloaded = await this.router.downloadOutput(firstUrl, 'IMAGE');
+      currentBytes = downloaded.bytes;
+      currentMime = downloaded.mimeType;
+      currentSha = createHash('sha256').update(currentBytes).digest('hex');
+
+      const stepUsd = Number(
+        stepResult.actualCostUsd ??
+          estimateStudioJobCostUsd({
+            modelKey: spec.key,
+            resolution: '2K',
+            provider: stepResult.providerUsed,
+          }),
+      );
+      totalUsd += stepUsd;
+
+      await this.credits
+        ?.recordUsage({
+          workspaceId: id.workspaceId,
+          memberId: id.memberId,
+          companyId: input.companyId ?? null,
+          actionKind: 'AVATAR_PIPELINE',
+          modelKey: spec.key,
+          providerUsed: stepResult.providerUsed,
+          usdCost: stepUsd,
+          description: `Auto Avatar "${input.name}" · Step ${stepIdx + 1}/${input.steps.length}`,
+          metadata: {
+            stepIndex: stepIdx + 1,
+            totalSteps: input.steps.length,
+            avatarName: input.name,
+          },
+        })
+        .catch(() => undefined);
+    }
+
+    const presetId = v4();
+    const ext = extensionForMime(currentMime);
+    const storageKey = `delivery-studio/${id.workspaceId}/presets/${presetId}-ref.${ext}`;
+    const driver = this.storage.getCurrentDriver();
+    await driver.writeFileStream({
+      filePath: storageKey,
+      stream: Readable.from(currentBytes),
+      mimeType: currentMime,
+    });
+
+    const combinedMasterPrompt = input.steps
+      .map((s, idx) => `Step ${idx + 1}: ${s.prompt}`)
+      .join(' | ');
+
+    const saved = await this.dataSource.transaction(async (manager) => {
+      const repo = manager.getRepository(DeliveryStudioPresetEntity);
+      return repo.save(
+        repo.create({
+          id: presetId,
+          workspaceId: id.workspaceId,
+          companyId: input.companyId ?? null,
+          projectId: input.projectId ?? null,
+          kind: 'CASTING_PERSONA',
+          name: input.name.trim(),
+          description:
+            input.description?.trim() ||
+            `AI-generated distinct avatar (${input.steps.length}-step pipeline).`,
+          masterPrompt: combinedMasterPrompt.slice(0, 4000),
+          configJson: {
+            category: input.category?.trim() || 'AI Created',
+            visualAccent: 'violet',
+            referenceImageStorageKey: storageKey,
+            referenceImageMimeType: currentMime,
+            referenceImageSha256: currentSha,
+            automatedPipelineSteps: input.steps.map((s) => s.prompt),
+          },
+          examplesJson: [],
+          tagsJson: ['avatar', 'ai-pipeline'],
+          isDefault: false,
+          archived: false,
+          createdById: id.memberId,
+        }),
+      );
+    });
+
+    return {
+      preset: this.mapPreset(saved),
+      stepsCompleted: input.steps.length,
+      totalCreditsUsed: usdToStudioCredits(totalUsd),
+    };
+  }
+
+  async createAutomatedEnvironment(
+    auth: WorkspaceAuthContext,
+    rawInput: unknown,
+  ) {
+    const parsed = createAutomatedEnvironmentSchema.safeParse(rawInput);
+    if (!parsed.success) {
+      throw new BadRequestException(
+        parsed.error.issues[0]?.message ??
+          'Invalid automated environment creation request.',
+      );
+    }
+    const input = parsed.data;
+    const id = this.identity(auth);
+
+    const { providerCfg, ops } = await this.dataSource.transaction(
+      async (manager) => {
+        await this.resolveActor(manager, id);
+        const [cfg, opsRow] = await Promise.all([
+          manager
+            .getRepository(DeliveryStudioProviderConfigEntity)
+            .findOne({ where: { workspaceId: id.workspaceId } }),
+          manager
+            .getRepository(DeliveryOperationsEntity)
+            .findOneBy({ workspaceId: id.workspaceId }),
+        ]);
+        return { providerCfg: cfg, ops: opsRow };
+      },
+    );
+
+    const decoded = this.decodeImageDataUrl(input.referenceImageDataUrl);
+    const decryptedGeminiKey = this.readDecryptedGeminiKeyFromConfig(
+      id.workspaceId,
+      ops?.state?.studioGeminiConfig,
+    );
+
+    const analysis = this.promptAi
+      ? await this.promptAi.analyzeEnvironmentPhoto({
+          imageBytes: decoded.bytes,
+          mimeType: decoded.mimeType,
+          customNotes: input.customNotes,
+          overrideApiKey: decryptedGeminiKey,
+          preferredModelId: ops?.state?.studioGeminiConfig?.modelId ?? null,
+        })
+      : {
+          environmentPrompt:
+            input.customNotes?.trim() ||
+            'Clean architectural editorial setting with authentic natural lighting and zero people.',
+          description: 'Clean reference environment.',
+          hasPeople: Boolean(input.removePeople ?? true),
+          peopleSummary: 'Cleanup requested',
+          suggestedCategory: input.category?.trim() || 'Indoor',
+          modelId: null,
+          source: 'FALLBACK' as const,
+        };
+
+    let finalBytes = decoded.bytes;
+    let finalMime = decoded.mimeType;
+    let finalSha = decoded.sha256;
+    let cleanedPeople = false;
+    let creditsUsed = 0;
+
+    const shouldCleanPeople =
+      input.removePeople !== false && analysis.hasPeople;
+
+    if (shouldCleanPeople) {
+      const modelKey =
+        input.modelKey ||
+        providerCfg?.defaultImageModel ||
+        STUDIO_MODEL_CATALOG.find((m) => m.kind === 'IMAGE')?.key ||
+        'nano-banana-pro';
+      const spec = getStudioModelSpec(modelKey);
+      if (spec && spec.kind === 'IMAGE') {
+        const routingMode: StudioRoutingMode =
+          input.routingMode ?? providerCfg?.defaultRoutingMode ?? 'AUTO_FAILOVER';
+        const credentials = await this.loadDecryptedCredentials(id.workspaceId);
+        const cleanupPrompt = [
+          'Recreate this exact location/environment with 100% fidelity to the architecture, lighting, materials, shadows, props, and camera framing, EXCEPT completely remove every person, pedestrian, model, reflection of people, and human silhouette so the space is completely empty and spotless for a commercial shoot.',
+          analysis.environmentPrompt,
+          input.customNotes?.trim() || '',
+        ]
+          .filter(Boolean)
+          .join(' ');
+
+        const cleanupResult = await this.router.execute(
+          {
+            modelKey: spec.key,
+            prompt: cleanupPrompt,
+            routingMode,
+            aspectRatio: input.aspectRatio || '9:16',
+            resolution: '2K',
+            referenceImages: [
+              {
+                sha256: decoded.sha256,
+                fileName: `env-source.${decoded.ext}`,
+                mimeType: decoded.mimeType,
+                kind: 'IMAGE',
+                readBytes: async () => decoded.bytes,
+                onStagedUrl: async () => undefined,
+              },
+            ],
+            referenceVideos: [],
+          },
+          credentials,
+        );
+
+        const outUrl = cleanupResult.outputUrls[0];
+        if (outUrl) {
+          const downloaded = await this.router.downloadOutput(outUrl, 'IMAGE');
+          finalBytes = downloaded.bytes;
+          finalMime = downloaded.mimeType;
+          finalSha = createHash('sha256').update(finalBytes).digest('hex');
+          cleanedPeople = true;
+
+          const usdCost = Number(
+            cleanupResult.actualCostUsd ??
+              estimateStudioJobCostUsd({
+                modelKey: spec.key,
+                resolution: '2K',
+                provider: cleanupResult.providerUsed,
+              }),
+          );
+          creditsUsed = usdToStudioCredits(usdCost);
+
+          await this.credits
+            ?.recordUsage({
+              workspaceId: id.workspaceId,
+              memberId: id.memberId,
+              companyId: input.companyId ?? null,
+              actionKind: 'ENVIRONMENT_CLEANUP',
+              modelKey: spec.key,
+              providerUsed: cleanupResult.providerUsed,
+              usdCost,
+              description: `Auto Environment "${input.name}" · People Cleanup`,
+              metadata: {
+                environmentName: input.name,
+                peopleSummary: analysis.peopleSummary,
+              },
+            })
+            .catch(() => undefined);
+        }
+      }
+    }
+
+    const presetId = v4();
+    const ext = extensionForMime(finalMime);
+    const storageKey = `delivery-studio/${id.workspaceId}/presets/${presetId}-ref.${ext}`;
+    const driver = this.storage.getCurrentDriver();
+    await driver.writeFileStream({
+      filePath: storageKey,
+      stream: Readable.from(finalBytes),
+      mimeType: finalMime,
+    });
+
+    const saved = await this.dataSource.transaction(async (manager) => {
+      const repo = manager.getRepository(DeliveryStudioPresetEntity);
+      return repo.save(
+        repo.create({
+          id: presetId,
+          workspaceId: id.workspaceId,
+          companyId: input.companyId ?? null,
+          projectId: input.projectId ?? null,
+          kind: 'ENVIRONMENT',
+          name: input.name.trim(),
+          description: analysis.description,
+          masterPrompt: analysis.environmentPrompt,
+          configJson: {
+            category: input.category?.trim() || analysis.suggestedCategory || 'Indoor',
+            visualAccent: 'teal',
+            referenceImageStorageKey: storageKey,
+            referenceImageMimeType: finalMime,
+            referenceImageSha256: finalSha,
+            cleanedPeople,
+            peopleSummary: analysis.peopleSummary,
+          },
+          examplesJson: [],
+          tagsJson: ['environment', 'ai-analyzed', ...(cleanedPeople ? ['people-cleaned'] : [])],
+          isDefault: false,
+          archived: false,
+          createdById: id.memberId,
+        }),
+      );
+    });
+
+    return {
+      preset: this.mapPreset(saved),
+      analysis,
+      cleanedPeople,
+      creditsUsed,
+    };
+  }
+
   async getJobById(auth: WorkspaceAuthContext, jobId: string) {
     if (!isUuidString(jobId)) {
       throw new BadRequestException('Invalid job ID.');
     }
     const id = this.identity(auth);
-    const job = await this.dataSource.transaction(async (manager) => {
-      await this.resolveActor(manager, id);
-      return manager.getRepository(DeliveryStudioJobEntity).findOne({
+    const { job, isAdmin } = await this.dataSource.transaction(async (manager) => {
+      const actor = await this.resolveActor(manager, id);
+      const found = await manager.getRepository(DeliveryStudioJobEntity).findOne({
         where: { id: jobId, workspaceId: id.workspaceId },
       });
+      return { job: found, isAdmin: actor.isAdmin };
     });
     if (!job) throw new NotFoundException('Studio job not found.');
-    return this.mapJob(job);
+    return this.mapJob(job, isAdmin);
   }
 }
+

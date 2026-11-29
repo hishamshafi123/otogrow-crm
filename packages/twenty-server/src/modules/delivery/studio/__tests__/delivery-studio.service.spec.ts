@@ -493,7 +493,7 @@ describe('DeliveryStudioService', () => {
 
     expect(batch.count).toBe(3);
     expect(batch.batchId).toBeTruthy();
-    expect(Number(batch.totalEstimatedCostUsd)).toBeGreaterThan(0);
+    expect(Number(batch.totalEstimatedCredits)).toBeGreaterThan(0);
     expect(batch.jobs.every((j) => j.batchId === batch.batchId)).toBe(true);
   });
 

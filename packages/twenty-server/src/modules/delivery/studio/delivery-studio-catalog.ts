@@ -663,6 +663,11 @@ export type StudioPromptVariables = {
   environment?: string;
   reference_notes?: string;
   custom_notes?: string;
+  brand_name?: string;
+  headline?: string;
+  subheadline?: string;
+  offer_text?: string;
+  cta_text?: string;
 };
 
 /**
@@ -684,6 +689,11 @@ export const compileStudioPromptTemplate = (
     environment: (variables.environment ?? '').trim(),
     reference_notes: (variables.reference_notes ?? '').trim(),
     custom_notes: (variables.custom_notes ?? '').trim(),
+    brand_name: (variables.brand_name ?? '').trim(),
+    headline: (variables.headline ?? '').trim(),
+    subheadline: (variables.subheadline ?? '').trim(),
+    offer_text: (variables.offer_text ?? '').trim(),
+    cta_text: (variables.cta_text ?? '').trim(),
   };
 
   let output = masterPrompt.replace(
@@ -982,4 +992,21 @@ export const STARTER_STUDIO_PRESETS: readonly StarterStudioPresetSeed[] = [
     tagsJson: ['environment', 'outdoor', 'lifestyle'],
     isDefault: false,
   },
+  {
+    kind: 'END_SCREEN',
+    name: 'Brand Outro / CTA End Card',
+    description:
+      'High-converting vertical outro card with brand logo space, headline, offer badge, and clean CTA button.',
+    masterPrompt:
+      'Design a crisp, luxury 9:16 vertical social ad end-screen card for {{brand_name}}. Match the brand aesthetic, color palette, and typography cues from any attached reference image. Feature clean, perfectly legible centered typography: headline "{{headline}}", subheadline "{{subheadline}}", offer badge "{{offer_text}}", and a bold call-to-action pill reading "{{cta_text}}". Keep generous breathing room inside mobile safe zones, subtle studio lighting gradient background, sharp graphic polish, zero gibberish or extra watermark text. {{brand_notes}} {{custom_notes}}',
+    configJson: { category: 'Outro', visualAccent: 'amber' },
+    examplesJson: [
+      'Shop the Drop Now',
+      'Limited Restock — Tap Link in Bio',
+      'Free Shipping Today Only',
+    ],
+    tagsJson: ['end-screen', 'outro', 'cta'],
+    isDefault: true,
+  },
 ];
+
