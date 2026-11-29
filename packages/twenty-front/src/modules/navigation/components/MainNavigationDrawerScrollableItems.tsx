@@ -10,6 +10,7 @@ import { t } from '@lingui/core/macro';
 import { NavigationDrawerOpenedSection } from '@/navigation-menu-item/display/sections/components/NavigationDrawerOpenedSection';
 import { NavigationDrawerWorkspaceSectionSkeletonLoader } from '@/object-metadata/components/NavigationDrawerWorkspaceSectionSkeletonLoader';
 import { DeliveryNavigation } from '@/delivery/DeliveryNavigation';
+import { DeliveryStudioCreditsWidget } from '@/delivery/studio/DeliveryStudioCreditsWidget';
 import { NavigationDrawerAnimatedCollapseWrapper } from '@/ui/navigation/navigation-drawer/components/NavigationDrawerAnimatedCollapseWrapper';
 import { useLocation } from 'react-router-dom';
 
@@ -96,6 +97,9 @@ export const MainNavigationDrawerScrollableItems = () => {
       {isDeliveryWorkspace ? (
         <>
           <DeliveryNavigation />
+          <NavigationDrawerAnimatedCollapseWrapper>
+            <DeliveryStudioCreditsWidget />
+          </NavigationDrawerAnimatedCollapseWrapper>
           <StyledCrmSection>
             <summary aria-label={t`Sales & CRM`}>
               <IconBriefcase size={16} />
