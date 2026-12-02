@@ -475,6 +475,8 @@ describe('delivery-client-hub.policy', () => {
     expect(apex.finance?.collectedByCurrency).toEqual([
       { currency: 'USD', amount: 250000, count: 2 },
     ]);
+    // H3 regression: collectedAedMicros must include synced Finance V2 receivable payments ($2,500 * 3.6725 = 9,181.25 AED)
+    expect(apex.finance?.collectedAedMicros).toBe('9181250000');
     // Open: ($4,000 - $1,500) = $2,500 remaining on synced invoice + $2,500 native V2 invoice = $5,000
     expect(apex.finance?.openReceivablesByCurrency).toEqual([
       { currency: 'USD', amount: 500000, count: 2 },
@@ -907,12 +909,14 @@ describe('delivery-client-hub.policy', () => {
         {
           id: invoiceId,
           invoiceNumber: 'INV-2026-0055',
+          scheduleId,
+          scheduleMonth: '2026-11',
           clientName: 'Acme Holdings',
           companyId: company2,
           projectId: null,
           currency: 'USD',
-          issueDate: '2026-10-01',
-          dueDate: '2026-10-15',
+          issueDate: '2026-11-01',
+          dueDate: '2026-11-15',
           totalMicros: '1500000000',
           paidMicros: '0',
           status: 'READY',
@@ -956,6 +960,13 @@ describe('delivery-client-hub.policy', () => {
     // READY draft invoice is NOT counted overdue
     expect(second?.finance?.overdueReceivablesCount).toBe(0);
     expect(second?.finance?.recurringSchedules).toHaveLength(1);
+    expect(second?.finance?.recurringSchedules[0]).toMatchObject({
+      currentMonthIssueDate: '2026-11-01',
+      currentMonthCurrency: 'USD',
+      currentMonthStatus: 'READY',
+      currentMonthPaidMicros: '0',
+      latestInvoiceDate: '2026-11-01',
+    });
     expect(snapshot.today).toBe('2026-11-28');
   });
 });

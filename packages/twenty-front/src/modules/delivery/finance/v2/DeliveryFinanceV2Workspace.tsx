@@ -199,29 +199,76 @@ export const DeliveryFinanceV2Workspace = ({
         return isEdit
           ? t`Quote updated.`
           : t`Quote saved. Download the PDF or send it to your client anytime.`;
-      case 'convertQuoteToInvoice':
-        return t`Quote converted to invoice.`;
+      case 'convertQuoteToInvoice': {
+        const autoNumber = String(payload?.autoCreatedInvoiceNumber ?? '');
+        if (autoNumber) {
+          return t`Quote converted to recurring schedule and ${autoNumber} auto-created. Income is recognized only when you enter a received payment.`;
+        }
+        return payload?.scheduleId
+          ? t`Quote converted to recurring invoice schedule.`
+          : t`Quote converted to invoice.`;
+      }
       case 'voidQuote':
         return t`Quote marked as void / rejected.`;
       case 'saveInvoice':
         return isEdit
           ? t`Invoice updated and PDF refreshed.`
           : t`Invoice created and PDF saved. Revenue counts once payment is recorded.`;
-      case 'saveInvoiceSchedule':
+      case 'saveInvoiceSchedule': {
+        const autoNumber = String(payload?.autoCreatedInvoiceNumber ?? '');
+        if (autoNumber) {
+          return isEdit
+            ? t`Recurring invoice schedule updated and ${autoNumber} created. Income is recognized only when you enter a received payment.`
+            : t`Recurring invoice schedule created and ${autoNumber} auto-created. Income is recognized only when you enter a received payment.`;
+        }
         return isEdit
           ? t`Recurring invoice schedule updated.`
           : t`Recurring invoice schedule created — appears in Recurring Invoices.`;
+      }
+      case 'setInvoiceScheduleStatus': {
+        const autoNumber = String(payload?.autoCreatedInvoiceNumber ?? '');
+        if (autoNumber) {
+          return t`Recurring schedule resumed and ${autoNumber} auto-created. Income is recognized only when you enter a received payment.`;
+        }
+        return t`Recurring invoice schedule updated.`;
+      }
       case 'activateClientRecurringSchedules': {
         const created = Number(payload?.createdCount ?? 0);
         const skipped = Number(payload?.skippedCount ?? 0);
-        return created === 0
-          ? t`Selected clients are already on Recurring Invoices.`
-          : skipped > 0
-            ? t`Added ${created} client(s) to Recurring Invoices (${skipped} already scheduled or skipped).`
-            : t`Added ${created} client(s) to Recurring Invoices.`;
+        const autoInvoices = Number(payload?.invoicesCreatedCount ?? 0);
+        if (created === 0) {
+          return t`Selected clients are already on Recurring Invoices.`;
+        }
+        if (autoInvoices > 0) {
+          return skipped > 0
+            ? t`Added ${created} client(s) to Recurring Invoices and auto-created ${autoInvoices} invoice(s) (${skipped} skipped). Income is recognized only when you enter payments.`
+            : t`Added ${created} client(s) to Recurring Invoices and auto-created ${autoInvoices} invoice(s). Income is recognized only when you enter payments.`;
+        }
+        return skipped > 0
+          ? t`Added ${created} client(s) to Recurring Invoices (${skipped} already scheduled or skipped).`
+          : t`Added ${created} client(s) to Recurring Invoices.`;
+      }
+      case 'issueInvoiceForSchedule': {
+        const invoiceNumber = String(payload?.invoiceNumber ?? '');
+        const month = String(payload?.month ?? '');
+        if (payload?.voided === true) {
+          return invoiceNumber
+            ? t`Invoice ${invoiceNumber} already existed, and that payment request was previously voided. Enter a new payment if funds were received.`
+            : t`That payment request was previously voided. Enter a new payment if funds were received.`;
+        }
+        if (payload?.journalId) {
+          return invoiceNumber
+            ? t`Invoice ${invoiceNumber} issued and payment recorded — Company Cash and P&L Revenue updated.`
+            : t`Recurring invoice issued and payment recorded — Company Cash and P&L Revenue updated.`;
+        }
+        return invoiceNumber
+          ? t`Invoice ${invoiceNumber} issued for ${month}. Income is recognized only when you enter a received payment.`
+          : t`Recurring invoice issued. Income is recognized only when you enter a received payment.`;
       }
       case 'recordInvoicePayment':
-        return t`Payment recorded — Company Cash and P&L Revenue updated.`;
+        return payload?.voided === true
+          ? t`That payment request was previously voided. Enter a new payment if funds were received.`
+          : t`Payment recorded — Company Cash and P&L Revenue updated.`;
       case 'saveCompanyProfile':
         return t`Company branding and PDF template saved.`;
       case 'setPeriodLock':

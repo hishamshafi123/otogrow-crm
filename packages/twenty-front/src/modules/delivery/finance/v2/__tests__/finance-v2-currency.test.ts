@@ -3,6 +3,7 @@ import {
   buildExchangeRateNote,
   calculateDraftDocumentTotals,
   computeDefaultRecurringExpenseDate,
+  computeDefaultRecurringInvoiceDates,
   computeDefaultReversalDate,
   convertAedMicrosToDisplay,
   convertCurrencyMicros,
@@ -24,6 +25,7 @@ import {
   sanitizeExternalUrl,
   shiftYearMonth,
   sumAmountsToDisplayMicros,
+  sumBookedPaymentsToDisplayMicros,
 } from '@/delivery/finance/v2/finance-v2-currency';
 
 const RATES = {
@@ -311,5 +313,82 @@ describe('finance-v2-currency helpers', () => {
         RATES,
       ),
     ).toBe('27230000');
+  });
+
+  it('M13: computes default recurring invoice dates with month-end clamping, early-issue today cap, and next-month due wrap', () => {
+    expect(
+      computeDefaultRecurringInvoiceDates('2026-11', 1, 17, '2026-11-24'),
+    ).toEqual({
+      issueDate: '2026-11-01',
+      dueDate: '2026-11-17',
+    });
+    // Early issue before billing day caps issueDate to today
+    expect(
+      computeDefaultRecurringInvoiceDates('2026-11', 28, 30, '2026-11-24'),
+    ).toEqual({
+      issueDate: '2026-11-24',
+      dueDate: '2026-11-30',
+    });
+    // Due day earlier than billing day wraps to following month
+    expect(
+      computeDefaultRecurringInvoiceDates('2026-11', 25, 10, '2026-11-26'),
+    ).toEqual({
+      issueDate: '2026-11-25',
+      dueDate: '2026-12-10',
+    });
+    // Month-end clamping in February
+    expect(
+      computeDefaultRecurringInvoiceDates('2026-02', 31, 31, '2026-02-28'),
+    ).toEqual({
+      issueDate: '2026-02-28',
+      dueDate: '2026-02-28',
+    });
+  });
+
+  it('M13 M2: sums booked payments with exact AED parity in AED mode and zero FX round-trip drift in native display currency', () => {
+    const payments = [
+      {
+        // $1,000 USD paid at custom FX 3.70 -> 3,700.00 AED booked (vs default FX 3.6725)
+        amountMicros: '1000000000',
+        aedAmountMicros: '3700000000',
+        currency: 'USD',
+        status: 'POSTED',
+        reversed: false,
+      },
+      {
+        // Reversed payment must be excluded
+        amountMicros: '500000000',
+        aedAmountMicros: '1850000000',
+        currency: 'USD',
+        status: 'POSTED',
+        reversed: true,
+      },
+    ];
+    // AED display preserves exact historical booked AED (3,700.00 AED)
+    expect(sumBookedPaymentsToDisplayMicros(payments, [], 'AED', RATES)).toBe(
+      '3700000000',
+    );
+    // USD display preserves exact native $1,000.00 (no $1,007.49 round-trip drift!)
+    expect(sumBookedPaymentsToDisplayMicros(payments, [], 'USD', RATES)).toBe(
+      '1000000000',
+    );
+    // Mixed USD + AED displayed in USD keeps USD exact and converts AED cleanly
+    expect(
+      sumBookedPaymentsToDisplayMicros(
+        [
+          ...payments,
+          {
+            amountMicros: '367250000',
+            aedAmountMicros: '367250000',
+            currency: 'AED',
+            status: 'POSTED',
+            reversed: false,
+          },
+        ],
+        [],
+        'USD',
+        RATES,
+      ),
+    ).toBe('1100000000');
   });
 });

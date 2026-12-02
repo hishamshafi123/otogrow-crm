@@ -279,13 +279,17 @@ describe('DeliveryFinanceV2Service End-to-End Accounting, Payroll, Quotes & Auto
         cb(manager),
       ),
     } as unknown as DataSource;
+    let currentActor = {
+      isAdmin: actorOverrides?.isAdmin ?? true,
+      capabilities: actorOverrides?.capabilities ?? [],
+    };
     const delivery = {
       actor: jest.fn(async () => ({
         memberId:
-          actorOverrides?.isAdmin === false ? staffMemberId : adminMemberId,
-        isAdmin: actorOverrides?.isAdmin ?? true,
-        isManager: actorOverrides?.isAdmin ?? true,
-        capabilities: actorOverrides?.capabilities ?? [],
+          currentActor.isAdmin === false ? staffMemberId : adminMemberId,
+        isAdmin: currentActor.isAdmin,
+        isManager: currentActor.isAdmin,
+        capabilities: currentActor.capabilities,
       })),
     } as unknown as DeliveryService;
     const access = {
@@ -315,7 +319,11 @@ describe('DeliveryFinanceV2Service End-to-End Accounting, Payroll, Quotes & Auto
       configService,
     );
 
-    return { service, stores, manager, writeFile, sendEmail };
+    const setActor = (isAdmin: boolean, capabilities: string[] = []) => {
+      currentActor = { isAdmin, capabilities };
+    };
+
+    return { service, stores, manager, writeFile, sendEmail, setActor };
   };
 
   it('G6-ACCESS-PRIVACY: blocks non-finance employees from reading, mutating, or downloading PDFs', async () => {
@@ -580,7 +588,8 @@ describe('DeliveryFinanceV2Service End-to-End Accounting, Payroll, Quotes & Auto
     );
 
     // 5. Also add a recurring invoice schedule (billing day 1, due day 17)
-    await service.command(
+    // Since billing day 1 <= Nov 24, the current-month READY invoice auto-creates immediately with 0 recognized revenue and 0 auto-emails.
+    const savedSchedule = await service.command(
       workspace,
       adminMemberId,
       userWorkspaceId,
@@ -603,6 +612,7 @@ describe('DeliveryFinanceV2Service End-to-End Accounting, Payroll, Quotes & Auto
       },
       nov24,
     );
+    expect(savedSchedule.autoCreatedInvoiceId).toBeDefined();
 
     // 6. Run due automation TWICE -> G5-IDEMPOTENCY guarantees zero duplicates & zero auto-emails!
     const run1 = await service.runDueAutomationForWorkspace(
@@ -612,7 +622,7 @@ describe('DeliveryFinanceV2Service End-to-End Accounting, Payroll, Quotes & Auto
     );
     expect(run1.recurringExpensesPosted).toBe(2); // Figma + Arjun base salary
     expect(run1.payrollAdjustmentsPosted).toBe(2); // Overtime + Leave Reduction
-    expect(run1.invoicesCreated).toBe(1); // Retainer Client PDF stored in OS
+    expect(run1.invoicesCreated).toBe(0); // Already auto-created on schedule save; never duplicated
     expect(sendEmail).toHaveBeenCalledTimes(1); // Still ONLY the manual send!
 
     const run2 = await service.runDueAutomationForWorkspace(
@@ -4507,9 +4517,11 @@ describe('DeliveryFinanceV2Service End-to-End Accounting, Payroll, Quotes & Auto
       },
       nowUtc,
     );
+    expect(firstSched.autoCreatedInvoiceNumber).toBe('INV-2026-0003');
     expect(retrySched).toMatchObject({
       ok: true,
       scheduleId: firstSched.scheduleId,
+      autoCreatedInvoiceNumber: 'INV-2026-0003',
       idempotent: true,
     });
 
@@ -4520,8 +4532,10 @@ describe('DeliveryFinanceV2Service End-to-End Accounting, Payroll, Quotes & Auto
       { fromDate: '2026-11-01', toDate: '2026-11-30', asOfDate: '2026-11-30' },
       nowUtc,
     );
-    expect(snap.invoices).toHaveLength(2);
+    // 2 one-off invoices + 1 auto-created current-month recurring invoice (retry burned ZERO extra numbers)
+    expect(snap.invoices).toHaveLength(3);
     expect(snap.invoiceSchedules).toHaveLength(1);
+    expect(snap.profitAndLoss.revenueAedMicros).toBe('0');
   });
 
   it('M12: exposes existing clients in snapshot().clients and activates monthly retainer clients into Recurring Invoices idempotently', async () => {
@@ -4684,5 +4698,893 @@ describe('DeliveryFinanceV2Service End-to-End Accounting, Payroll, Quotes & Auto
       afterSnap.clients.find((c) => c.companyId === companyOneTime)
         ?.recurringScheduleCount,
     ).toBe(0);
+  });
+
+  it('M13: auto-creates due recurring invoices with zero recognized income, recognizes installments only upon manual entry, supports editing partially paid invoices, and handles early issue/payment idempotently', async () => {
+    const { service, sendEmail } = setup();
+    const nov24Utc = new Date('2026-11-24T09:00:00Z');
+    const nov28Utc = new Date('2026-11-28T09:00:00Z');
+    const dec05Utc = new Date('2026-12-05T09:00:00Z');
+
+    // 1. Schedule with billing day 28 created on Nov 24 -> NOT created yet until Nov 28
+    const futureSched = await service.command(
+      workspace,
+      adminMemberId,
+      userWorkspaceId,
+      {
+        action: 'saveInvoiceSchedule',
+        clientName: 'Orbit Retail',
+        clientEmail: 'ap@orbit.example',
+        currency: 'USD',
+        billingDayOfMonth: 28,
+        dueDayOfMonth: 10,
+        startMonth: '2026-11',
+        lineItems: [
+          {
+            label: 'Monthly Growth Retainer',
+            quantity: '1',
+            unitPriceMicros: '2500000000',
+            discountPercent: '0',
+          },
+        ],
+      },
+      nov24Utc,
+    );
+    expect(futureSched.autoCreatedInvoiceId).toBeUndefined();
+
+    const snapNov24 = await service.snapshot(
+      workspace,
+      adminMemberId,
+      userWorkspaceId,
+      { fromDate: '2026-11-01', toDate: '2026-11-30', asOfDate: '2026-11-30' },
+      nov24Utc,
+    );
+    expect(snapNov24.invoices).toHaveLength(0);
+    expect(snapNov24.invoiceSchedules[0]).toMatchObject({
+      currentMonthStatus: 'NOT_INVOICED',
+      currentMonthIssueDate: null,
+      currentMonthPaidMicros: '0',
+    });
+
+    // 2. When Nov 28 arrives, opening Finance snapshot() automatically creates the READY invoice with $0 revenue recognized!
+    const snapNov28 = await service.snapshot(
+      workspace,
+      adminMemberId,
+      userWorkspaceId,
+      { fromDate: '2026-11-01', toDate: '2026-11-30', asOfDate: '2026-11-30' },
+      nov28Utc,
+    );
+    expect(snapNov28.invoices).toHaveLength(1);
+    const orbitNovInv = snapNov28.invoices[0];
+    expect(orbitNovInv).toMatchObject({
+      clientName: 'Orbit Retail',
+      scheduleId: futureSched.scheduleId,
+      scheduleMonth: '2026-11',
+      issueDate: '2026-11-28',
+      dueDate: '2026-12-10',
+      totalMicros: '2500000000',
+      paidMicros: '0',
+      outstandingMicros: '2500000000',
+      status: 'READY',
+    });
+    expect(snapNov28.profitAndLoss.revenueAedMicros).toBe('0');
+    expect(snapNov28.balanceSheet.totalCashAedMicros).toBe('0');
+    expect(sendEmail).not.toHaveBeenCalled();
+
+    // Daily cron afterwards creates ZERO duplicates
+    const cronNov28 = await service.runDueAutomationForWorkspace(
+      workspace.id,
+      adminMemberId,
+      '2026-11-28',
+    );
+    expect(cronNov28.invoicesCreated).toBe(0);
+
+    // 3. Record Installment 1 ($1,000 on Nov 29 with note) -> ONLY $1,000 (3,672.50 AED) recognized in Nov P&L
+    await service.command(
+      workspace,
+      adminMemberId,
+      userWorkspaceId,
+      {
+        action: 'recordInvoicePayment',
+        invoiceId: orbitNovInv.id,
+        paymentDate: '2026-11-29',
+        amountMicros: '1000000000',
+        notes: 'Installment 1 of 2',
+        clientRequestId: 'm13-inst-1',
+      },
+      nov28Utc,
+    );
+    const afterInst1 = await service.snapshot(
+      workspace,
+      adminMemberId,
+      userWorkspaceId,
+      { fromDate: '2026-11-01', toDate: '2026-11-30', asOfDate: '2026-11-30' },
+      nov28Utc,
+    );
+    expect(afterInst1.profitAndLoss.revenueAedMicros).toBe('3672500000');
+    expect(afterInst1.balanceSheet.totalCashAedMicros).toBe('3672500000');
+    expect(afterInst1.balanceSheet.isBalanced).toBe(true);
+    expect(afterInst1.invoices[0]).toMatchObject({
+      status: 'PARTIALLY_PAID',
+      paidMicros: '1000000000',
+      outstandingMicros: '1500000000',
+    });
+    expect(afterInst1.invoices[0].payments?.[0]?.notes).toBe(
+      'Installment 1 of 2',
+    );
+    expect(afterInst1.invoiceSchedules[0]).toMatchObject({
+      currentMonthStatus: 'PARTIALLY_PAID',
+      currentMonthIssueDate: '2026-11-28',
+      currentMonthPaidMicros: '1000000000',
+      currentMonthOutstandingMicros: '1500000000',
+    });
+
+    // 4. Editing a PARTIALLY_PAID invoice: allows updating invoiced date & total >= paid, rejects currency change & total < paid
+    await expect(
+      service.command(
+        workspace,
+        adminMemberId,
+        userWorkspaceId,
+        {
+          action: 'saveInvoice',
+          id: orbitNovInv.id,
+          clientName: 'Orbit Retail',
+          currency: 'AED',
+          issueDate: '2026-11-27',
+          dueDate: '2026-12-10',
+          lineItems: [
+            {
+              label: 'Monthly Growth Retainer',
+              quantity: '1',
+              unitPriceMicros: '2500000000',
+              discountPercent: '0',
+            },
+          ],
+        },
+        nov28Utc,
+      ),
+    ).rejects.toThrow(/Currency cannot be changed/i);
+
+    await expect(
+      service.command(
+        workspace,
+        adminMemberId,
+        userWorkspaceId,
+        {
+          action: 'saveInvoice',
+          id: orbitNovInv.id,
+          clientName: 'Orbit Retail',
+          currency: 'USD',
+          issueDate: '2026-11-27',
+          dueDate: '2026-12-10',
+          lineItems: [
+            {
+              label: 'Monthly Growth Retainer',
+              quantity: '1',
+              unitPriceMicros: '800000000',
+              discountPercent: '0',
+            },
+          ],
+        },
+        nov28Utc,
+      ),
+    ).rejects.toThrow(/cannot be lower than the amount already received/i);
+
+    await service.command(
+      workspace,
+      adminMemberId,
+      userWorkspaceId,
+      {
+        action: 'saveInvoice',
+        id: orbitNovInv.id,
+        clientName: 'Orbit Retail',
+        currency: 'USD',
+        issueDate: '2026-11-27',
+        dueDate: '2026-12-12',
+        lineItems: [
+          {
+            label: 'Monthly Growth Retainer + Rush Edit',
+            quantity: '1',
+            unitPriceMicros: '2600000000',
+            discountPercent: '0',
+          },
+        ],
+      },
+      nov28Utc,
+    );
+
+    // 5. Record Installment 2 ($1,600 on Dec 3) -> recognized in Dec P&L (NOT Nov!), transitions to PAID, and PAID invoice cannot be edited
+    await service.command(
+      workspace,
+      adminMemberId,
+      userWorkspaceId,
+      {
+        action: 'recordInvoicePayment',
+        invoiceId: orbitNovInv.id,
+        paymentDate: '2026-12-03',
+        amountMicros: '1600000000',
+        notes: 'Final installment',
+        clientRequestId: 'm13-inst-2',
+      },
+      dec05Utc,
+    );
+    const decSnap = await service.snapshot(
+      workspace,
+      adminMemberId,
+      userWorkspaceId,
+      { fromDate: '2026-12-01', toDate: '2026-12-31', asOfDate: '2026-12-31' },
+      dec05Utc,
+    );
+    // Dec P&L recognizes ONLY the $1,600 Dec installment (5,876.00 AED), NOT Nov's $1,000!
+    expect(decSnap.profitAndLoss.revenueAedMicros).toBe('5876000000');
+    expect(decSnap.balanceSheet.isBalanced).toBe(true);
+    const updatedOrbitInv = decSnap.invoices.find(
+      (i) => i.id === orbitNovInv.id,
+    )!;
+    expect(updatedOrbitInv).toMatchObject({
+      issueDate: '2026-11-27',
+      dueDate: '2026-12-12',
+      totalMicros: '2600000000',
+      paidMicros: '2600000000',
+      status: 'PAID',
+    });
+
+    await expect(
+      service.command(
+        workspace,
+        adminMemberId,
+        userWorkspaceId,
+        {
+          action: 'saveInvoice',
+          id: orbitNovInv.id,
+          clientName: 'Orbit Retail',
+          currency: 'USD',
+          issueDate: '2026-11-27',
+          dueDate: '2026-12-12',
+          lineItems: [
+            {
+              label: 'Monthly Growth Retainer',
+              quantity: '1',
+              unitPriceMicros: '2600000000',
+              discountPercent: '0',
+            },
+          ],
+        },
+        dec05Utc,
+      ),
+    ).rejects.toThrow(/Fully paid invoices cannot be edited/i);
+
+    // 6. Early payment before Dec 28 billing day via issueInvoiceForSchedule (with idempotent retry)
+    const earlyPay1 = await service.command(
+      workspace,
+      adminMemberId,
+      userWorkspaceId,
+      {
+        action: 'issueInvoiceForSchedule',
+        scheduleId: String(futureSched.scheduleId),
+        month: '2026-12',
+        issueDate: '2026-12-05',
+        dueDate: '2026-12-20',
+        clientRequestId: 'm13-early-dec-001',
+        payment: {
+          paymentDate: '2026-12-05',
+          amountMicros: '500000000',
+          notes: 'Early deposit',
+        },
+      },
+      dec05Utc,
+    );
+    const earlyPayRetry = await service.command(
+      workspace,
+      adminMemberId,
+      userWorkspaceId,
+      {
+        action: 'issueInvoiceForSchedule',
+        scheduleId: String(futureSched.scheduleId),
+        month: '2026-12',
+        issueDate: '2026-12-05',
+        dueDate: '2026-12-20',
+        clientRequestId: 'm13-early-dec-001',
+        payment: {
+          paymentDate: '2026-12-05',
+          amountMicros: '500000000',
+          notes: 'Early deposit',
+        },
+      },
+      dec05Utc,
+    );
+    expect(earlyPay1.status).toBe('PARTIALLY_PAID');
+    expect(earlyPayRetry).toMatchObject({
+      ok: true,
+      invoiceId: earlyPay1.invoiceId,
+      journalId: earlyPay1.journalId,
+      idempotent: true,
+    });
+
+    // 7. Voiding a due auto-created recurring invoice must NEVER be resurrected by snapshot() or cron
+    const voidSched = await service.command(
+      workspace,
+      adminMemberId,
+      userWorkspaceId,
+      {
+        action: 'saveInvoiceSchedule',
+        clientName: 'Paused Retainer Co',
+        currency: 'AED',
+        billingDayOfMonth: 1,
+        dueDayOfMonth: 15,
+        startMonth: '2026-12',
+        lineItems: [
+          {
+            label: 'Retainer',
+            quantity: '1',
+            unitPriceMicros: '5000000000',
+            discountPercent: '0',
+          },
+        ],
+      },
+      dec05Utc,
+    );
+    expect(voidSched.autoCreatedInvoiceId).toBeDefined();
+    await service.command(
+      workspace,
+      adminMemberId,
+      userWorkspaceId,
+      {
+        action: 'voidInvoice',
+        invoiceId: String(voidSched.autoCreatedInvoiceId),
+        reason: 'Client paused for December',
+      },
+      dec05Utc,
+    );
+    const afterVoidSnap = await service.snapshot(
+      workspace,
+      adminMemberId,
+      userWorkspaceId,
+      { fromDate: '2026-12-01', toDate: '2026-12-31', asOfDate: '2026-12-31' },
+      dec05Utc,
+    );
+    const voidSchedRow = afterVoidSnap.invoiceSchedules.find(
+      (s) => s.id === voidSched.scheduleId,
+    )!;
+    expect(voidSchedRow.currentMonthStatus).toBe('VOID');
+    const cronDec05 = await service.runDueAutomationForWorkspace(
+      workspace.id,
+      adminMemberId,
+      '2026-12-05',
+    );
+    expect(cronDec05.invoicesCreated).toBe(0);
+    expect(afterVoidSnap.balanceSheet.isBalanced).toBe(true);
+  });
+
+  it('M13 rework (H1, H4, M1, M4, M5): covers cron invoice creation, atomic issueInvoiceForSchedule rollback & voided retry, PARTIALLY_PAID locks & PAID transition, currentMonthCurrency, timezone boundary, and finance.read auto-sync', async () => {
+    const ctx = setup();
+    const { service, stores, sendEmail } = ctx;
+    const nov24Utc = new Date('2026-11-24T09:00:00Z');
+    const dubaiDec01MidnightUtc = new Date('2026-11-30T21:00:00Z'); // 2026-12-01 01:00 Asia/Dubai
+    const projectA = '11111111-1111-4111-8111-111111111111';
+    const projectB = '22222222-2222-4222-8222-222222222222';
+    const companyA = '33333333-3333-4333-8333-333333333333';
+    const companyB = '44444444-4444-4444-8444-444444444444';
+
+    stores.set(DeliveryProjectEntity, [
+      {
+        id: projectA,
+        workspaceId: workspace.id,
+        companyId: companyA,
+        name: 'Project Alpha',
+      },
+      {
+        id: projectB,
+        workspaceId: workspace.id,
+        companyId: companyB,
+        name: 'Project Beta',
+      },
+    ]);
+
+    // 1. Positive cron test (M5): future billingDayOfMonth (day 28 on Nov 24) creates via runDueAutomationForWorkspace on Nov 28
+    const cronSched = await service.command(
+      workspace,
+      adminMemberId,
+      userWorkspaceId,
+      {
+        action: 'saveInvoiceSchedule',
+        clientName: 'Cron Retainer LLC',
+        companyId: companyA,
+        projectId: projectA,
+        currency: 'AED',
+        billingDayOfMonth: 28,
+        dueDayOfMonth: 30,
+        startMonth: '2026-11',
+        lineItems: [
+          {
+            label: 'Monthly Retainer',
+            quantity: '1',
+            unitPriceMicros: '5000000000',
+            discountPercent: '0',
+          },
+        ],
+      },
+      nov24Utc,
+    );
+    expect(cronSched.autoCreatedInvoiceId).toBeUndefined();
+    const cronRun1 = await service.runDueAutomationForWorkspace(
+      workspace.id,
+      adminMemberId,
+      '2026-11-28',
+    );
+    expect(cronRun1.invoicesCreated).toBe(1);
+    expect(sendEmail).not.toHaveBeenCalled();
+    const cronRun2 = await service.runDueAutomationForWorkspace(
+      workspace.id,
+      adminMemberId,
+      '2026-11-28',
+    );
+    expect(cronRun2.invoicesCreated).toBe(0);
+
+    // 2. H1: Editing schedule currency from AED -> USD preserves currentMonthCurrency = 'AED' on the already-issued Nov invoice
+    await service.command(
+      workspace,
+      adminMemberId,
+      userWorkspaceId,
+      {
+        action: 'saveInvoiceSchedule',
+        id: String(cronSched.scheduleId),
+        clientName: 'Cron Retainer LLC',
+        companyId: companyA,
+        projectId: projectA,
+        currency: 'USD',
+        billingDayOfMonth: 28,
+        dueDayOfMonth: 30,
+        startMonth: '2026-11',
+        lineItems: [
+          {
+            label: 'Monthly Retainer',
+            quantity: '1',
+            unitPriceMicros: '1500000000',
+            discountPercent: '0',
+          },
+        ],
+      },
+      nov24Utc,
+    );
+    const snapAfterCurrencyEdit = await service.snapshot(
+      workspace,
+      adminMemberId,
+      userWorkspaceId,
+      { fromDate: '2026-11-01', toDate: '2026-11-30', asOfDate: '2026-11-30' },
+      nov24Utc,
+    );
+    const editedSched = snapAfterCurrencyEdit.invoiceSchedules.find(
+      (s) => s.id === cronSched.scheduleId,
+    )!;
+    expect(editedSched.currency).toBe('USD');
+    expect(editedSched.currentMonthCurrency).toBe('AED');
+
+    // 3. H4 + M5: PARTIALLY_PAID invoice locks companyId & projectId, and reducing total to === paidMicros transitions to PAID
+    const novCronInvoice = snapAfterCurrencyEdit.invoices.find(
+      (inv) => inv.scheduleId === cronSched.scheduleId,
+    )!;
+    await service.command(
+      workspace,
+      adminMemberId,
+      userWorkspaceId,
+      {
+        action: 'recordInvoicePayment',
+        invoiceId: novCronInvoice.id,
+        paymentDate: '2026-11-28',
+        amountMicros: '2000000000',
+        notes: 'First installment',
+      },
+      nov24Utc,
+    );
+    await expect(
+      service.command(
+        workspace,
+        adminMemberId,
+        userWorkspaceId,
+        {
+          action: 'saveInvoice',
+          id: novCronInvoice.id,
+          clientName: 'Cron Retainer LLC',
+          companyId: companyB,
+          projectId: projectA,
+          currency: 'AED',
+          issueDate: '2026-11-28',
+          dueDate: '2026-11-30',
+          lineItems: [
+            {
+              label: 'Monthly Retainer',
+              quantity: '1',
+              unitPriceMicros: '5000000000',
+              discountPercent: '0',
+            },
+          ],
+        },
+        nov24Utc,
+      ),
+    ).rejects.toThrow(/Client link cannot be changed/i);
+
+    await expect(
+      service.command(
+        workspace,
+        adminMemberId,
+        userWorkspaceId,
+        {
+          action: 'saveInvoice',
+          id: novCronInvoice.id,
+          clientName: 'Cron Retainer LLC',
+          companyId: companyA,
+          projectId: projectB,
+          currency: 'AED',
+          issueDate: '2026-11-28',
+          dueDate: '2026-11-30',
+          lineItems: [
+            {
+              label: 'Monthly Retainer',
+              quantity: '1',
+              unitPriceMicros: '5000000000',
+              discountPercent: '0',
+            },
+          ],
+        },
+        nov24Utc,
+      ),
+    ).rejects.toThrow(/Project cannot be changed/i);
+
+    // Reducing total to equal already-received 2,000 AED transitions status to PAID
+    await service.command(
+      workspace,
+      adminMemberId,
+      userWorkspaceId,
+      {
+        action: 'saveInvoice',
+        id: novCronInvoice.id,
+        clientName: 'Cron Retainer LLC',
+        companyId: companyA,
+        projectId: projectA,
+        currency: 'AED',
+        issueDate: '2026-11-28',
+        dueDate: '2026-11-30',
+        lineItems: [
+          {
+            label: 'Agreed reduced retainer',
+            quantity: '1',
+            unitPriceMicros: '2000000000',
+            discountPercent: '0',
+          },
+        ],
+      },
+      nov24Utc,
+    );
+    const afterDownwardEdit = await service.snapshot(
+      workspace,
+      adminMemberId,
+      userWorkspaceId,
+      { fromDate: '2026-11-01', toDate: '2026-11-30', asOfDate: '2026-11-30' },
+      nov24Utc,
+    );
+    expect(
+      afterDownwardEdit.invoices.find((inv) => inv.id === novCronInvoice.id)
+        ?.status,
+    ).toBe('PAID');
+
+    // 4. M1 + M5: issueInvoiceForSchedule guards (locked period, overpayment, PAUSED schedule, voided retry)
+    await service.command(
+      workspace,
+      adminMemberId,
+      userWorkspaceId,
+      { action: 'setPeriodLock', lockedThroughDate: '2026-11-15' },
+      nov24Utc,
+    );
+    const earlySched = await service.command(
+      workspace,
+      adminMemberId,
+      userWorkspaceId,
+      {
+        action: 'saveInvoiceSchedule',
+        clientName: 'Early Bird Studio',
+        currency: 'USD',
+        billingDayOfMonth: 29,
+        dueDayOfMonth: 30,
+        startMonth: '2026-11',
+        lineItems: [
+          {
+            label: 'Retainer',
+            quantity: '1',
+            unitPriceMicros: '1000000000',
+            discountPercent: '0',
+          },
+        ],
+      },
+      nov24Utc,
+    );
+
+    // Locked payment date rejected
+    await expect(
+      service.command(
+        workspace,
+        adminMemberId,
+        userWorkspaceId,
+        {
+          action: 'issueInvoiceForSchedule',
+          scheduleId: String(earlySched.scheduleId),
+          month: '2026-11',
+          issueDate: '2026-11-24',
+          dueDate: '2026-11-30',
+          payment: {
+            paymentDate: '2026-11-10',
+            amountMicros: '500000000',
+          },
+        },
+        nov24Utc,
+      ),
+    ).rejects.toThrow(/locked/i);
+
+    // Overpayment above schedule total rejected
+    const earlySched2 = await service.command(
+      workspace,
+      adminMemberId,
+      userWorkspaceId,
+      {
+        action: 'saveInvoiceSchedule',
+        clientName: 'Overpay Guard Co',
+        currency: 'USD',
+        billingDayOfMonth: 29,
+        dueDayOfMonth: 30,
+        startMonth: '2026-11',
+        lineItems: [
+          {
+            label: 'Retainer',
+            quantity: '1',
+            unitPriceMicros: '1000000000',
+            discountPercent: '0',
+          },
+        ],
+      },
+      nov24Utc,
+    );
+    await expect(
+      service.command(
+        workspace,
+        adminMemberId,
+        userWorkspaceId,
+        {
+          action: 'issueInvoiceForSchedule',
+          scheduleId: String(earlySched2.scheduleId),
+          month: '2026-11',
+          issueDate: '2026-11-24',
+          dueDate: '2026-11-30',
+          payment: {
+            paymentDate: '2026-11-24',
+            amountMicros: '1500000000',
+          },
+        },
+        nov24Utc,
+      ),
+    ).rejects.toThrow(/exceeds the remaining invoice balance/i);
+
+    // Pause blocks issueInvoiceForSchedule; resume on a due schedule auto-creates!
+    const pauseResumeSched = await service.command(
+      workspace,
+      adminMemberId,
+      userWorkspaceId,
+      {
+        action: 'saveInvoiceSchedule',
+        clientName: 'Pause Resume Co',
+        currency: 'AED',
+        billingDayOfMonth: 29,
+        dueDayOfMonth: 30,
+        startMonth: '2026-11',
+        lineItems: [
+          {
+            label: 'Retainer',
+            quantity: '1',
+            unitPriceMicros: '3000000000',
+            discountPercent: '0',
+          },
+        ],
+      },
+      nov24Utc,
+    );
+    await service.command(
+      workspace,
+      adminMemberId,
+      userWorkspaceId,
+      {
+        action: 'setInvoiceScheduleStatus',
+        id: String(pauseResumeSched.scheduleId),
+        status: 'PAUSED',
+      },
+      nov24Utc,
+    );
+    await expect(
+      service.command(
+        workspace,
+        adminMemberId,
+        userWorkspaceId,
+        {
+          action: 'issueInvoiceForSchedule',
+          scheduleId: String(pauseResumeSched.scheduleId),
+          month: '2026-11',
+        },
+        nov24Utc,
+      ),
+    ).rejects.toThrow(/Resume this recurring invoice schedule/i);
+
+    // Issue + pay, then void payment, then idempotent retry returns voided: true
+    const voidRetrySched = await service.command(
+      workspace,
+      adminMemberId,
+      userWorkspaceId,
+      {
+        action: 'saveInvoiceSchedule',
+        clientName: 'Void Retry Studio',
+        currency: 'AED',
+        billingDayOfMonth: 29,
+        dueDayOfMonth: 30,
+        startMonth: '2026-11',
+        lineItems: [
+          {
+            label: 'Retainer',
+            quantity: '1',
+            unitPriceMicros: '2000000000',
+            discountPercent: '0',
+          },
+        ],
+      },
+      nov24Utc,
+    );
+    const issuedPaid = await service.command(
+      workspace,
+      adminMemberId,
+      userWorkspaceId,
+      {
+        action: 'issueInvoiceForSchedule',
+        scheduleId: String(voidRetrySched.scheduleId),
+        month: '2026-11',
+        issueDate: '2026-11-24',
+        dueDate: '2026-11-30',
+        clientRequestId: 'm13-void-retry-001',
+        payment: {
+          paymentDate: '2026-11-24',
+          amountMicros: '1000000000',
+        },
+      },
+      nov24Utc,
+    );
+    await service.command(
+      workspace,
+      adminMemberId,
+      userWorkspaceId,
+      {
+        action: 'voidJournal',
+        journalId: String(issuedPaid.journalId),
+        reason: 'Bounced transfer',
+      },
+      nov24Utc,
+    );
+    const retryAfterVoid = await service.command(
+      workspace,
+      adminMemberId,
+      userWorkspaceId,
+      {
+        action: 'issueInvoiceForSchedule',
+        scheduleId: String(voidRetrySched.scheduleId),
+        month: '2026-11',
+        issueDate: '2026-11-24',
+        dueDate: '2026-11-30',
+        clientRequestId: 'm13-void-retry-001',
+        payment: {
+          paymentDate: '2026-11-24',
+          amountMicros: '1000000000',
+        },
+      },
+      nov24Utc,
+    );
+    expect(retryAfterVoid).toMatchObject({
+      ok: true,
+      idempotent: true,
+      voided: true,
+    });
+
+    // 5. Quote -> Recurring conversion auto-creates due current-month invoice
+    const quote = await service.command(
+      workspace,
+      adminMemberId,
+      userWorkspaceId,
+      {
+        action: 'saveQuote',
+        clientName: 'Converted Quote Co',
+        currency: 'AED',
+        issueDate: '2026-11-20',
+        lineItems: [
+          {
+            label: 'Retainer',
+            quantity: '1',
+            unitPriceMicros: '4000000000',
+            discountPercent: '0',
+          },
+        ],
+      },
+      nov24Utc,
+    );
+    const converted = await service.command(
+      workspace,
+      adminMemberId,
+      userWorkspaceId,
+      {
+        action: 'convertQuoteToInvoice',
+        quoteId: String(quote.quoteId),
+        mode: 'RECURRING',
+        billingDayOfMonth: 1,
+        dueDayOfMonth: 15,
+        startMonth: '2026-11',
+      },
+      nov24Utc,
+    );
+    expect(converted.autoCreatedInvoiceNumber).toBeDefined();
+
+    // 6. Dubai timezone boundary + finance.read auto-sync (2026-11-30T21:00Z === 2026-12-01 in Asia/Dubai)
+    const dubaiSched = await service.command(
+      workspace,
+      adminMemberId,
+      userWorkspaceId,
+      {
+        action: 'saveInvoiceSchedule',
+        clientName: 'Dubai First Of Month Co',
+        currency: 'AED',
+        billingDayOfMonth: 1,
+        dueDayOfMonth: 15,
+        startMonth: '2026-12',
+        lineItems: [
+          {
+            label: 'Dec Retainer',
+            quantity: '1',
+            unitPriceMicros: '7000000000',
+            discountPercent: '0',
+          },
+        ],
+      },
+      nov24Utc,
+    );
+    expect(dubaiSched.autoCreatedInvoiceId).toBeUndefined();
+
+    // Switch to read-only finance.read user and open snapshot at 01:00 Dubai time on Dec 1
+    ctx.setActor(false, ['finance.read']);
+    const readOnlyDecSnap = await service.snapshot(
+      workspace,
+      staffMemberId,
+      userWorkspaceId,
+      { fromDate: '2026-12-01', toDate: '2026-12-31', asOfDate: '2026-12-31' },
+      dubaiDec01MidnightUtc,
+    );
+    const dubaiDecInv = readOnlyDecSnap.invoices.find(
+      (inv) =>
+        inv.scheduleId === dubaiSched.scheduleId &&
+        inv.scheduleMonth === '2026-12',
+    );
+    expect(dubaiDecInv).toMatchObject({
+      issueDate: '2026-12-01',
+      dueDate: '2026-12-15',
+      paidMicros: '0',
+      status: 'READY',
+      createdBy: '00000000-0000-0000-0000-000000000000',
+    });
+    expect(readOnlyDecSnap.profitAndLoss.revenueAedMicros).toBe('0');
+
+    // Read-only user remains blocked from issuing/recording payments
+    await expect(
+      service.command(
+        workspace,
+        staffMemberId,
+        userWorkspaceId,
+        {
+          action: 'issueInvoiceForSchedule',
+          scheduleId: String(dubaiSched.scheduleId),
+          month: '2026-12',
+        },
+        dubaiDec01MidnightUtc,
+      ),
+    ).rejects.toThrow(ForbiddenException);
   });
 });

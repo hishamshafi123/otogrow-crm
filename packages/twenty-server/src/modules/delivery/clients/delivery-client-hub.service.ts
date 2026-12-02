@@ -211,6 +211,8 @@ export class DeliveryClientHubService {
           financeV2Invoices = v2Invoices.map((invoice) => ({
             id: invoice.id,
             invoiceNumber: invoice.invoiceNumber,
+            scheduleId: invoice.scheduleId ?? null,
+            scheduleMonth: invoice.scheduleMonth ?? null,
             clientName: invoice.clientName,
             companyId: invoice.companyId ?? null,
             projectId: invoice.projectId,

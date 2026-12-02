@@ -176,6 +176,57 @@ export const sumMinorTotalsToDisplayMicros = (
     exchangeRates,
   );
 
+// Sums posted, non-reversed booked payments without FX round-trip drift:
+// - AED display uses exact booked aedAmountMicros (matching P&L).
+// - Non-AED display preserves exact native amountMicros for matching-currency payments
+//   and converts only foreign-currency payments from their booked AED amount.
+export const sumBookedPaymentsToDisplayMicros = (
+  payments: readonly {
+    amountMicros: string;
+    aedAmountMicros: string;
+    currency: string;
+    status: string;
+    reversed?: boolean;
+  }[],
+  fallbackItems: readonly { amountMicros: string; currency: string }[],
+  displayCurrency: FinanceV2Currency,
+  exchangeRates: Record<string, string>,
+): string => {
+  let nativeExactTotal = 0n;
+  let bookedAedToConvert = 0n;
+  for (const payment of payments) {
+    if (payment.status !== 'POSTED' || payment.reversed) continue;
+    if (displayCurrency === 'AED') {
+      nativeExactTotal += BigInt(payment.aedAmountMicros);
+    } else if (payment.currency === displayCurrency) {
+      nativeExactTotal += BigInt(payment.amountMicros);
+    } else {
+      bookedAedToConvert += BigInt(payment.aedAmountMicros);
+    }
+  }
+  const convertedBooked =
+    bookedAedToConvert !== 0n
+      ? BigInt(
+          convertAedMicrosToDisplay(
+            bookedAedToConvert,
+            displayCurrency,
+            exchangeRates,
+          ),
+        )
+      : 0n;
+  const fallbackConverted =
+    fallbackItems.length > 0
+      ? BigInt(
+          sumAmountsToDisplayMicros(
+            fallbackItems,
+            displayCurrency,
+            exchangeRates,
+          ),
+        )
+      : 0n;
+  return (nativeExactTotal + convertedBooked + fallbackConverted).toString();
+};
+
 const formatHundredths = (hundredths: bigint): string => {
   const negative = hundredths < 0n;
   const abs = negative ? -hundredths : hundredths;
@@ -325,6 +376,44 @@ export const computeDefaultRecurringExpenseDate = (
     candidate = today;
   }
   return candidate;
+};
+
+export const computeDefaultRecurringInvoiceDates = (
+  month: string,
+  billingDayOfMonth: number,
+  dueDayOfMonth: number,
+  today: string,
+): { issueDate: string; dueDate: string } => {
+  if (!isValidYearMonth(month)) {
+    return { issueDate: today, dueDate: addDaysIso(today, 14) };
+  }
+  const [year, monthNumber] = month.split('-').map(Number);
+  const lastDay = new Date(Date.UTC(year, monthNumber, 0)).getUTCDate();
+  const clampedBillingDay = Math.min(
+    Math.max(Math.trunc(billingDayOfMonth), 1),
+    lastDay,
+  );
+  const scheduledIssueDate = `${month}-${String(clampedBillingDay).padStart(2, '0')}`;
+  const issueDate =
+    today.slice(0, 7) === month && scheduledIssueDate > today
+      ? today
+      : scheduledIssueDate;
+  const dueMonth =
+    dueDayOfMonth >= billingDayOfMonth ? month : shiftYearMonth(month, 1);
+  const [dueYear, dueMonthNumber] = dueMonth.split('-').map(Number);
+  const dueLastDay = new Date(
+    Date.UTC(dueYear, dueMonthNumber, 0),
+  ).getUTCDate();
+  const clampedDueDay = Math.min(
+    Math.max(Math.trunc(dueDayOfMonth), 1),
+    dueLastDay,
+  );
+  const scheduledDueDate = `${dueMonth}-${String(clampedDueDay).padStart(2, '0')}`;
+  const dueDate =
+    scheduledDueDate >= issueDate
+      ? scheduledDueDate
+      : addDaysIso(issueDate, 14);
+  return { issueDate, dueDate };
 };
 
 export const getQuarterRange = (

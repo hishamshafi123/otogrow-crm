@@ -160,6 +160,17 @@ export type ClientHubRecurringSchedule = {
   status: string;
   notes: string;
   lineItemsSummary: string;
+  currentMonthIssueDate?: string | null;
+  currentMonthCurrency?: string | null;
+  currentMonthStatus?:
+    | 'NOT_INVOICED'
+    | 'READY'
+    | 'SENT'
+    | 'PARTIALLY_PAID'
+    | 'PAID'
+    | 'VOID';
+  currentMonthPaidMicros?: string;
+  latestInvoiceDate?: string | null;
 };
 
 export type ClientHubFinanceSnapshot = {

@@ -354,6 +354,32 @@ export type FinanceV2Quote = {
   voidReason: string | null;
 };
 
+export type FinanceV2InvoicePayment = {
+  journalId: string;
+  paymentDate: string;
+  amountMicros: string;
+  aedAmountMicros: string;
+  currency: FinanceV2Currency;
+  notes?: string;
+  status: string;
+  reversed?: boolean;
+};
+
+export type FinanceV2ScheduleOpenInvoice = {
+  id: string;
+  invoiceNumber: string;
+  scheduleMonth: string | null;
+  issueDate: string;
+  dueDate: string;
+  currency: FinanceV2Currency;
+  totalMicros: string;
+  paidMicros: string;
+  outstandingMicros: string;
+  overdueDays: number;
+  status: 'READY' | 'SENT' | 'PARTIALLY_PAID' | 'PAID' | 'VOID';
+  payments?: FinanceV2InvoicePayment[];
+};
+
 export type FinanceV2InvoiceSchedule = {
   id: string;
   companyId?: string | null;
@@ -370,6 +396,28 @@ export type FinanceV2InvoiceSchedule = {
   startMonth: string;
   endMonth: string | null;
   status: 'ACTIVE' | 'PAUSED' | 'STOPPED';
+  currentMonth?: string;
+  currentMonthInvoiceId?: string | null;
+  currentMonthInvoiceNumber?: string | null;
+  currentMonthCurrency?: FinanceV2Currency | null;
+  currentMonthIssueDate?: string | null;
+  currentMonthDueDate?: string | null;
+  currentMonthStatus?:
+    | 'NOT_INVOICED'
+    | 'READY'
+    | 'SENT'
+    | 'PARTIALLY_PAID'
+    | 'PAID'
+    | 'VOID';
+  currentMonthTotalMicros?: string | null;
+  currentMonthPaidMicros?: string;
+  currentMonthOutstandingMicros?: string;
+  currentMonthOverdueDays?: number;
+  currentMonthVoidReason?: string | null;
+  currentMonthPayments?: FinanceV2InvoicePayment[];
+  latestInvoiceDate?: string | null;
+  latestInvoiceNumber?: string | null;
+  openInvoices?: FinanceV2ScheduleOpenInvoice[];
 };
 
 export type FinanceV2ClientDirectoryItem = {
@@ -417,15 +465,7 @@ export type FinanceV2Invoice = {
   sentVia: 'EMAIL' | 'MANUAL' | null;
   notes: string;
   voidReason: string | null;
-  payments?: {
-    journalId: string;
-    paymentDate: string;
-    amountMicros: string;
-    aedAmountMicros: string;
-    currency: FinanceV2Currency;
-    status: string;
-    reversed?: boolean;
-  }[];
+  payments?: FinanceV2InvoicePayment[];
 };
 
 export type FinanceV2Snapshot = {

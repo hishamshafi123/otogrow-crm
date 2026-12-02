@@ -24,6 +24,7 @@ import {
   isValidYearMonth,
   shiftYearMonth,
   sumAmountsToDisplayMicros,
+  sumBookedPaymentsToDisplayMicros,
 } from '@/delivery/finance/v2/finance-v2-currency';
 import {
   StyledFinanceV2ActionGroup,
@@ -272,6 +273,34 @@ export const FinanceV2DashboardTab = ({
     displayCurrency,
     exchangeRates,
   );
+  const recurringBookedPayments = data.invoiceSchedules.flatMap((schedule) =>
+    Array.isArray(schedule.currentMonthPayments)
+      ? schedule.currentMonthPayments
+      : [],
+  );
+  const fallbackRecurringReceivedItems: {
+    amountMicros: string;
+    currency: string;
+  }[] = [];
+  for (const schedule of data.invoiceSchedules) {
+    if (
+      !Array.isArray(schedule.currentMonthPayments) &&
+      schedule.currentMonthPaidMicros &&
+      BigInt(schedule.currentMonthPaidMicros) > 0n
+    ) {
+      fallbackRecurringReceivedItems.push({
+        amountMicros: schedule.currentMonthPaidMicros,
+        currency: schedule.currentMonthCurrency ?? schedule.currency,
+      });
+    }
+  }
+  const recurringReceivedThisMonthDisplayMicros =
+    sumBookedPaymentsToDisplayMicros(
+      recurringBookedPayments,
+      fallbackRecurringReceivedItems,
+      displayCurrency,
+      exchangeRates,
+    );
   const openQuotes = data.quotes.filter(
     (quote) => quote.status === 'DRAFT' || quote.status === 'SENT',
   );
@@ -695,7 +724,7 @@ export const FinanceV2DashboardTab = ({
               )}
             </strong>
             <small>
-              {t`${activeRecurringSchedules.length} active monthly schedule(s)`}
+              {t`${activeRecurringSchedules.length} active schedule(s) · ${formatFinanceAmountMicros(recurringReceivedThisMonthDisplayMicros, displayCurrency)} received (${currentMonth})`}
             </small>
           </StyledFinanceV2ReadinessCard>
 

@@ -11,15 +11,18 @@ import {
   addDaysIso,
   buildExchangeRateNote,
   calculateDraftDocumentTotals,
+  computeDefaultRecurringInvoiceDates,
   computeDefaultReversalDate,
-  convertAedMicrosToDisplay,
   convertAmountToDisplayMicros,
   createFinanceV2RequestId,
   isFinanceV2AmountMicrosWithinLimit,
   isValidDiscountPercent,
+  isValidIsoDate,
   isValidPositiveFxRate,
   isValidPositiveQuantity,
+  isValidYearMonth,
   sumAmountsToDisplayMicros,
+  sumBookedPaymentsToDisplayMicros,
 } from '@/delivery/finance/v2/finance-v2-currency';
 import {
   StyledFinanceV2ActionGroup,
@@ -176,16 +179,29 @@ export const FinanceV2QuotesInvoicesTab = ({
   const [bulkDueDay, setBulkDueDay] = useState('17');
   const [bulkStartMonth, setBulkStartMonth] = useState(data.today.slice(0, 7));
 
-  // Payment inline panel
-  const [payingInvoice, setPayingInvoice] = useState<FinanceV2Invoice | null>(
-    null,
-  );
+  // Payment inline panel (keyed by ID so 30s polls never leave a stale invoice object)
+  const [payingInvoiceId, setPayingInvoiceId] = useState<string | null>(null);
   const [paymentRequestId, setPaymentRequestId] = useState(
     createFinanceV2RequestId,
   );
   const [paymentAmount, setPaymentAmount] = useState('');
   const [paymentDate, setPaymentDate] = useState(data.today);
   const [paymentFxRate, setPaymentFxRate] = useState('');
+  const [paymentNotes, setPaymentNotes] = useState('');
+
+  // Recurring schedule inline issue / payment panel
+  const [recurringAction, setRecurringAction] = useState<{
+    scheduleId: string;
+    mode: 'ISSUE' | 'PAY';
+  } | null>(null);
+  const [recurringTargetInvoiceId, setRecurringTargetInvoiceId] = useState('');
+  const [recurringIssueDate, setRecurringIssueDate] = useState(data.today);
+  const [recurringDueDate, setRecurringDueDate] = useState(
+    addDaysIso(data.today, 14),
+  );
+  const [recurringRequestId, setRecurringRequestId] = useState(
+    createFinanceV2RequestId,
+  );
 
   // Send Email confirmation panel
   const [sendingEmail, setSendingEmail] = useState<{
@@ -223,6 +239,16 @@ export const FinanceV2QuotesInvoicesTab = ({
     data.today.slice(0, 7),
   );
 
+  const editingInvoice = editingInvoiceId
+    ? (data.invoices.find((inv) => inv.id === editingInvoiceId) ?? null)
+    : null;
+  const isEditingPartiallyPaid = Boolean(
+    editingInvoice && BigInt(editingInvoice.paidMicros) > 0n,
+  );
+  const payingInvoice = payingInvoiceId
+    ? (data.invoices.find((inv) => inv.id === payingInvoiceId) ?? null)
+    : null;
+
   const projectNameById = new Map(
     data.projects.map((proj) => [proj.id, proj.name]),
   );
@@ -256,6 +282,9 @@ export const FinanceV2QuotesInvoicesTab = ({
     mode: 'invoice' | 'recurring' | 'quote',
     overwriteLines = false,
   ) => {
+    if (mode === 'invoice' && isEditingPartiallyPaid) {
+      return;
+    }
     setSelectedClientCompanyId(client.companyId);
     setClientName(client.companyName);
     setProjectId(client.defaultProjectId ?? '');
@@ -306,9 +335,17 @@ export const FinanceV2QuotesInvoicesTab = ({
     setShowScheduleForm(false);
     setShowQuoteForm(false);
     setShowBulkActivateConfirm(false);
-    setPayingInvoice(null);
+    setPayingInvoiceId(null);
+    setPaymentAmount('');
+    setPaymentDate(data.today);
     setPaymentFxRate('');
+    setPaymentNotes('');
     setPaymentRequestId(createFinanceV2RequestId());
+    setRecurringAction(null);
+    setRecurringTargetInvoiceId('');
+    setRecurringIssueDate(data.today);
+    setRecurringDueDate(addDaysIso(data.today, 14));
+    setRecurringRequestId(createFinanceV2RequestId());
     setSendingEmail(null);
     setSendMessage('');
     setVoidingDoc(null);
@@ -499,7 +536,7 @@ export const FinanceV2QuotesInvoicesTab = ({
     const hasExistingLines = lines.some(
       (line) => line.label.trim() !== '' && line.unitPrice.trim() !== '',
     );
-    if (!hasExistingLines) {
+    if (!hasExistingLines && !isEditingPartiallyPaid) {
       setCurrency(found.currency);
     } else if (found.currency !== currency) {
       setInfoNotice(
@@ -532,12 +569,13 @@ export const FinanceV2QuotesInvoicesTab = ({
     })),
   );
 
-  const renderProjectSelect = () =>
+  const renderProjectSelect = (disabled = false) =>
     data.projects.length > 0 ? (
       <label>
         <Trans>Project (optional)</Trans>
         <select
           value={projectId}
+          disabled={disabled}
           onChange={(e) => setProjectId(e.target.value)}
         >
           <option value="">{t`Company-wide / Unassigned`}</option>
@@ -811,6 +849,7 @@ export const FinanceV2QuotesInvoicesTab = ({
     editingScheduleId ||
     editingQuoteId ||
     payingInvoice ||
+    recurringAction ||
     sendingEmail ||
     voidingDoc ||
     convertingQuote ||
@@ -819,6 +858,7 @@ export const FinanceV2QuotesInvoicesTab = ({
 
   const renderExistingClientSelect = (
     mode: 'invoice' | 'recurring' | 'quote',
+    disabled = false,
   ) =>
     (data.clients ?? []).length > 0 ? (
       <label>
@@ -826,6 +866,7 @@ export const FinanceV2QuotesInvoicesTab = ({
         <select
           aria-label={t`Select existing client`}
           value={selectedClientCompanyId}
+          disabled={disabled}
           onChange={(event) => {
             const nextCompanyId = event.target.value;
             setSelectedClientCompanyId(nextCompanyId);
@@ -1054,12 +1095,28 @@ export const FinanceV2QuotesInvoicesTab = ({
       setFormError(t`Enter a client name.`);
       return;
     }
+    if (!isValidIsoDate(issueDate)) {
+      setFormError(t`Enter a valid invoiced date.`);
+      return;
+    }
+    if (!isValidIsoDate(dueDate)) {
+      setFormError(t`Enter a valid due date.`);
+      return;
+    }
     if (dueDate < issueDate) {
-      setFormError(t`Due date cannot be earlier than issue date.`);
+      setFormError(t`Due date cannot be earlier than invoiced date.`);
       return;
     }
     const lineItems = buildLineItemsPayload();
     if (!lineItems) return;
+    if (isEditingPartiallyPaid && editingInvoice) {
+      if (BigInt(draftTotals.totalMicros) < BigInt(editingInvoice.paidMicros)) {
+        setFormError(
+          t`Invoice total cannot be lower than the amount already received (${formatFinanceAmountMicros(editingInvoice.paidMicros, editingInvoice.currency)}).`,
+        );
+        return;
+      }
+    }
     const res = await onRunCommand({
       action: 'saveInvoice',
       ...(editingInvoiceId
@@ -1068,9 +1125,18 @@ export const FinanceV2QuotesInvoicesTab = ({
       clientName: clientName.trim(),
       clientEmail: clientEmail.trim(),
       clientAddress: clientAddress.trim(),
-      companyId: selectedClientCompanyId || null,
-      projectId: projectId || null,
-      currency,
+      companyId:
+        isEditingPartiallyPaid && editingInvoice
+          ? (editingInvoice.companyId ?? null)
+          : selectedClientCompanyId || null,
+      projectId:
+        isEditingPartiallyPaid && editingInvoice
+          ? (editingInvoice.projectId ?? null)
+          : projectId || null,
+      currency:
+        isEditingPartiallyPaid && editingInvoice
+          ? editingInvoice.currency
+          : currency,
       issueDate,
       dueDate,
       lineItems,
@@ -1078,13 +1144,19 @@ export const FinanceV2QuotesInvoicesTab = ({
     });
     if (res) {
       closeAllPanels();
-    } else if (!editingInvoiceId) {
-      setDocRequestId(createFinanceV2RequestId());
     }
   };
 
   const renderInvoiceFormBody = () => (
-    <form onSubmit={(event) => void handleSaveInvoice(event)}>
+    <form
+      noValidate
+      onChange={() => {
+        if (!editingInvoiceId) {
+          setDocRequestId(createFinanceV2RequestId());
+        }
+      }}
+      onSubmit={(event) => void handleSaveInvoice(event)}
+    >
       <StyledFinanceV2Stack>
         <h3>
           {editingInvoiceId ? t`Edit Invoice` : t`Create One-Off Invoice`}
@@ -1093,12 +1165,17 @@ export const FinanceV2QuotesInvoicesTab = ({
         <small>
           <Trans>
             Creates and saves the branded PDF in the OS immediately. It is never
-            emailed until you click Send Email. Revenue is counted only when you
-            record payment.
+            emailed until you click Send Email. Income is recognized only when
+            you record a received payment.
           </Trans>
         </small>
+        {isEditingPartiallyPaid && editingInvoice && (
+          <StyledFinanceV2Notice data-tone="info">
+            {t`Payments totaling ${formatFinanceAmountMicros(editingInvoice.paidMicros, editingInvoice.currency)} have already been recorded. You can update the invoiced date, due date, notes, or adjust line items down to ${formatFinanceAmountMicros(editingInvoice.paidMicros, editingInvoice.currency)}; client link, project, and currency are locked.`}
+          </StyledFinanceV2Notice>
+        )}
         <StyledFinanceV2FormGrid>
-          {renderExistingClientSelect('invoice')}
+          {renderExistingClientSelect('invoice', isEditingPartiallyPaid)}
           <label>
             <Trans>Client name</Trans>
             <input
@@ -1122,11 +1199,12 @@ export const FinanceV2QuotesInvoicesTab = ({
               onChange={(e) => setClientAddress(e.target.value)}
             />
           </label>
-          {renderProjectSelect()}
+          {renderProjectSelect(isEditingPartiallyPaid)}
           <label>
             <Trans>Currency</Trans>
             <select
               value={currency}
+              disabled={isEditingPartiallyPaid}
               onChange={(e) => setCurrency(e.target.value as FinanceV2Currency)}
             >
               {FINANCE_V2_CURRENCIES.map((code) => (
@@ -1137,7 +1215,7 @@ export const FinanceV2QuotesInvoicesTab = ({
             </select>
           </label>
           <label>
-            <Trans>Issue date</Trans>
+            <Trans>Invoiced date</Trans>
             <input
               type="date"
               value={issueDate}
@@ -1197,12 +1275,12 @@ export const FinanceV2QuotesInvoicesTab = ({
       setFormError(t`Due day must be between 1 and 31.`);
       return;
     }
-    if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(startMonth.trim())) {
+    if (!isValidYearMonth(startMonth.trim())) {
       setFormError(t`Enter a valid start month (YYYY-MM).`);
       return;
     }
     const trimmedEnd = endMonth.trim();
-    if (trimmedEnd && !/^\d{4}-(0[1-9]|1[0-2])$/.test(trimmedEnd)) {
+    if (trimmedEnd && !isValidYearMonth(trimmedEnd)) {
       setFormError(t`Enter a valid end month (YYYY-MM).`);
       return;
     }
@@ -1232,13 +1310,18 @@ export const FinanceV2QuotesInvoicesTab = ({
     });
     if (res) {
       closeAllPanels();
-    } else if (!editingScheduleId) {
-      setDocRequestId(createFinanceV2RequestId());
     }
   };
 
   const renderScheduleFormBody = () => (
-    <form onSubmit={(event) => void handleSaveSchedule(event)}>
+    <form
+      onChange={() => {
+        if (!editingScheduleId) {
+          setDocRequestId(createFinanceV2RequestId());
+        }
+      }}
+      onSubmit={(event) => void handleSaveSchedule(event)}
+    >
       <StyledFinanceV2Stack>
         <h3>
           {editingScheduleId
@@ -1248,9 +1331,10 @@ export const FinanceV2QuotesInvoicesTab = ({
         {editingScheduleId && renderInlineFormError()}
         <small>
           <Trans>
-            Every month on the billing day, a branded PDF invoice is created and
-            kept ready in the Invoices tab. It will only email the client when
-            you click Send Email.
+            Every month on the billing day, a branded PDF invoice is created
+            automatically with AED 0 recognized income. Income is counted only
+            when you enter a received payment (full or installments), and it is
+            never emailed until you click Send Email.
           </Trans>
         </small>
         <StyledFinanceV2FormGrid>
@@ -1566,41 +1650,26 @@ export const FinanceV2QuotesInvoicesTab = ({
     displayCurrency,
     exchangeRates,
   );
-  // Sum historical booked AED from posted non-reversed payments so Collected matches Dashboard P&L.
-  let invoicesCollectedBookedAed = 0n;
+  // Sum booked payments without FX round-trip drift: exact booked AED when AED, exact native when currency matches displayCurrency.
+  const invoiceBookedPayments = activeFilteredInvoices.flatMap((invoice) =>
+    Array.isArray(invoice.payments) ? invoice.payments : [],
+  );
   const fallbackCollectedItems: { amountMicros: string; currency: string }[] =
     [];
   for (const invoice of activeFilteredInvoices) {
-    if (Array.isArray(invoice.payments)) {
-      const postedPayments = invoice.payments.filter(
-        (payment) => payment.status === 'POSTED' && !payment.reversed,
-      );
-      for (const payment of postedPayments) {
-        invoicesCollectedBookedAed += BigInt(payment.aedAmountMicros);
-      }
-    } else if (BigInt(invoice.paidMicros) > 0n) {
+    if (!Array.isArray(invoice.payments) && BigInt(invoice.paidMicros) > 0n) {
       fallbackCollectedItems.push({
         amountMicros: invoice.paidMicros,
         currency: invoice.currency,
       });
     }
   }
-  const invoicesCollectedDisplayMicros = (
-    BigInt(
-      convertAedMicrosToDisplay(
-        invoicesCollectedBookedAed,
-        displayCurrency,
-        exchangeRates,
-      ),
-    ) +
-    BigInt(
-      sumAmountsToDisplayMicros(
-        fallbackCollectedItems,
-        displayCurrency,
-        exchangeRates,
-      ),
-    )
-  ).toString();
+  const invoicesCollectedDisplayMicros = sumBookedPaymentsToDisplayMicros(
+    invoiceBookedPayments,
+    fallbackCollectedItems,
+    displayCurrency,
+    exchangeRates,
+  );
   const invoicesOutstandingDisplayMicros = sumAmountsToDisplayMicros(
     activeFilteredInvoices.map((invoice) => ({
       amountMicros: invoice.outstandingMicros,
@@ -1636,6 +1705,69 @@ export const FinanceV2QuotesInvoicesTab = ({
     displayCurrency,
     exchangeRates,
   );
+  const recurringBookedPayments = data.invoiceSchedules.flatMap((schedule) =>
+    Array.isArray(schedule.currentMonthPayments)
+      ? schedule.currentMonthPayments
+      : [],
+  );
+  const fallbackRecurringReceivedItems: {
+    amountMicros: string;
+    currency: string;
+  }[] = [];
+  const recurringRemainingItems: {
+    amountMicros: string;
+    currency: string;
+  }[] = [];
+  for (const schedule of data.invoiceSchedules) {
+    const currentMonthCurrency =
+      schedule.currentMonthCurrency ?? schedule.currency;
+    if (
+      !Array.isArray(schedule.currentMonthPayments) &&
+      schedule.currentMonthPaidMicros &&
+      BigInt(schedule.currentMonthPaidMicros) > 0n
+    ) {
+      fallbackRecurringReceivedItems.push({
+        amountMicros: schedule.currentMonthPaidMicros,
+        currency: currentMonthCurrency,
+      });
+    }
+
+    const isEligibleThisMonth =
+      schedule.status === 'ACTIVE' &&
+      schedule.startMonth <= currentMonth &&
+      (!schedule.endMonth || schedule.endMonth >= currentMonth);
+    const monthStatus = schedule.currentMonthStatus ?? 'NOT_INVOICED';
+    if (
+      monthStatus === 'READY' ||
+      monthStatus === 'SENT' ||
+      monthStatus === 'PARTIALLY_PAID'
+    ) {
+      const outstanding = BigInt(schedule.currentMonthOutstandingMicros ?? '0');
+      if (outstanding > 0n) {
+        recurringRemainingItems.push({
+          amountMicros: outstanding.toString(),
+          currency: currentMonthCurrency,
+        });
+      }
+    } else if (monthStatus === 'NOT_INVOICED' && isEligibleThisMonth) {
+      recurringRemainingItems.push({
+        amountMicros: schedule.totalMicros,
+        currency: schedule.currency,
+      });
+    }
+  }
+  const recurringReceivedThisMonthDisplayMicros =
+    sumBookedPaymentsToDisplayMicros(
+      recurringBookedPayments,
+      fallbackRecurringReceivedItems,
+      displayCurrency,
+      exchangeRates,
+    );
+  const recurringRemainingThisMonthDisplayMicros = sumAmountsToDisplayMicros(
+    recurringRemainingItems,
+    displayCurrency,
+    exchangeRates,
+  );
 
   const unscheduledClients = (data.clients ?? []).filter(
     (client) => client.recurringScheduleCount === 0,
@@ -1651,10 +1783,6 @@ export const FinanceV2QuotesInvoicesTab = ({
     displayCurrency,
     exchangeRates,
   );
-  const combinedRecurringDisplayMicros = (
-    BigInt(activeSchedulesDisplayMicros) +
-    BigInt(unscheduledMonthlyDisplayMicros)
-  ).toString();
   const unscheduledQueryLower = unscheduledClientSearch.trim().toLowerCase();
   const filteredUnscheduledClients = unscheduledClients.filter((client) => {
     if (
@@ -1738,6 +1866,14 @@ export const FinanceV2QuotesInvoicesTab = ({
   const schedulesFxNote = buildExchangeRateNote(
     [
       ...activeSchedules.map((schedule) => schedule.currency),
+      ...data.invoiceSchedules.flatMap((schedule) => [
+        ...(schedule.currentMonthCurrency
+          ? [schedule.currentMonthCurrency]
+          : []),
+        ...(schedule.currentMonthPayments ?? [])
+          .filter((payment) => payment.status === 'POSTED' && !payment.reversed)
+          .map((payment) => payment.currency),
+      ]),
       ...unscheduledMonthlyClients.map(
         (client) => client.fee?.currency ?? 'AED',
       ),
@@ -1959,7 +2095,7 @@ export const FinanceV2QuotesInvoicesTab = ({
                 </p>
               </StyledFinanceV2StatCard>
               <StyledFinanceV2StatCard>
-                <small>{t`Collected (${displayCurrency})`}</small>
+                <small>{t`Received (${displayCurrency})`}</small>
                 <strong>
                   {formatFinanceAmountMicros(
                     invoicesCollectedDisplayMicros,
@@ -1967,7 +2103,7 @@ export const FinanceV2QuotesInvoicesTab = ({
                   )}
                 </strong>
                 <p>
-                  <Trans>Payments recorded in Finance</Trans>
+                  <Trans>Recognized income · payments entered</Trans>
                 </p>
               </StyledFinanceV2StatCard>
               <StyledFinanceV2StatCard data-highlight="true">
@@ -1979,7 +2115,7 @@ export const FinanceV2QuotesInvoicesTab = ({
                   )}
                 </strong>
                 <p>
-                  <Trans>Open unpaid invoice balance</Trans>
+                  <Trans>Unpaid balance (not yet income)</Trans>
                 </p>
               </StyledFinanceV2StatCard>
               <StyledFinanceV2StatCard>
@@ -2017,6 +2153,9 @@ export const FinanceV2QuotesInvoicesTab = ({
                         <Trans>Client</Trans>
                       </th>
                       <th>
+                        <Trans>Invoiced Date</Trans>
+                      </th>
+                      <th>
                         <Trans>Due Date</Trans>
                       </th>
                       <th>
@@ -2026,7 +2165,7 @@ export const FinanceV2QuotesInvoicesTab = ({
                         <Trans>Total</Trans>
                       </th>
                       <th data-numeric="true">
-                        <Trans>Balance Due</Trans>
+                        <Trans>Received / Balance Due</Trans>
                       </th>
                       <th>
                         <Trans>Actions</Trans>
@@ -2058,9 +2197,13 @@ export const FinanceV2QuotesInvoicesTab = ({
                           <tr>
                             <td>
                               <strong>{invoice.invoiceNumber}</strong>
-                              <div>
-                                <small>{invoice.issueDate}</small>
-                              </div>
+                              {invoice.scheduleMonth && (
+                                <div>
+                                  <small>
+                                    {t`Recurring · ${invoice.scheduleMonth}`}
+                                  </small>
+                                </div>
+                              )}
                               {invoice.sentAt && (
                                 <div>
                                   <small>
@@ -2082,6 +2225,7 @@ export const FinanceV2QuotesInvoicesTab = ({
                                 </div>
                               )}
                             </td>
+                            <td>{invoice.issueDate}</td>
                             <td>
                               {invoice.dueDate}
                               {invoice.overdueDays > 0 && (
@@ -2130,10 +2274,22 @@ export const FinanceV2QuotesInvoicesTab = ({
                               )}
                             </td>
                             <td data-numeric="true">
-                              {formatFinanceAmountMicros(
-                                invoice.outstandingMicros,
-                                invoice.currency,
-                              )}
+                              <div>
+                                <strong>
+                                  {formatFinanceAmountMicros(
+                                    invoice.outstandingMicros,
+                                    invoice.currency,
+                                  )}
+                                </strong>
+                                {BigInt(invoice.outstandingMicros) > 0n ? (
+                                  <small>{` ${t`left`}`}</small>
+                                ) : null}
+                              </div>
+                              <div>
+                                <small>
+                                  {t`Received: ${formatFinanceAmountMicros(invoice.paidMicros, invoice.currency)}`}
+                                </small>
+                              </div>
                               {invoice.currency !== displayCurrency &&
                                 BigInt(invoice.outstandingMicros) > 0n && (
                                   <div>
@@ -2155,7 +2311,10 @@ export const FinanceV2QuotesInvoicesTab = ({
                                 return (
                                   <div key={payment.journalId}>
                                     <small>
-                                      {t`Paid ${formatFinanceAmountMicros(payment.amountMicros, payment.currency)} (${payment.paymentDate})`}{' '}
+                                      {t`Paid ${formatFinanceAmountMicros(payment.amountMicros, payment.currency)} (${payment.paymentDate})`}
+                                      {payment.notes
+                                        ? ` · ${payment.notes}`
+                                        : ''}{' '}
                                       {payment.reversed ? (
                                         <StyledFinanceV2Pill data-tone="neutral">
                                           <Trans>Reversed</Trans>
@@ -2214,6 +2373,7 @@ export const FinanceV2QuotesInvoicesTab = ({
                               <StyledFinanceV2ActionGroup>
                                 <StyledDeliveryButton
                                   type="button"
+                                  aria-expanded={isViewingThis}
                                   disabled={busy}
                                   onClick={() => {
                                     if (isViewingThis) {
@@ -2284,9 +2444,10 @@ export const FinanceV2QuotesInvoicesTab = ({
                                           <Trans>Mark Sent</Trans>
                                         </StyledDeliveryButton>
                                       )}
-                                      {invoice.paidMicros === '0' && (
+                                      {invoice.status !== 'PAID' && (
                                         <StyledDeliveryButton
                                           type="button"
+                                          aria-expanded={isEditingThis}
                                           disabled={busy}
                                           onClick={() =>
                                             openEditInvoice(invoice)
@@ -2303,6 +2464,7 @@ export const FinanceV2QuotesInvoicesTab = ({
                                         <StyledDeliveryButton
                                           type="button"
                                           data-primary="true"
+                                          aria-expanded={isPayingThis}
                                           disabled={busy}
                                           onClick={() => {
                                             if (isPayingThis) {
@@ -2310,16 +2472,13 @@ export const FinanceV2QuotesInvoicesTab = ({
                                               return;
                                             }
                                             closeAllPanels();
-                                            setPayingInvoice(invoice);
+                                            setPayingInvoiceId(invoice.id);
                                             setPaymentRequestId(
                                               createFinanceV2RequestId(),
                                             );
-                                            setPaymentAmount(
-                                              financeAmountMicrosToDecimal(
-                                                invoice.outstandingMicros,
-                                              ),
-                                            );
+                                            setPaymentAmount('');
                                             setPaymentDate(data.today);
+                                            setPaymentNotes('');
                                             setPaymentFxRate(
                                               invoice.currency === 'AED'
                                                 ? ''
@@ -2329,7 +2488,11 @@ export const FinanceV2QuotesInvoicesTab = ({
                                             );
                                           }}
                                         >
-                                          <Trans>Mark Paid</Trans>
+                                          {isPayingThis ? (
+                                            <Trans>Close</Trans>
+                                          ) : (
+                                            <Trans>Record Payment</Trans>
+                                          )}
                                         </StyledDeliveryButton>
                                       )}
                                       {invoice.paidMicros === '0' && (
@@ -2365,7 +2528,7 @@ export const FinanceV2QuotesInvoicesTab = ({
 
                           {isEditingThis && (
                             <tr>
-                              <td colSpan={7}>
+                              <td colSpan={8}>
                                 <StyledFinanceV2InlineEditor>
                                   {renderInvoiceFormBody()}
                                 </StyledFinanceV2InlineEditor>
@@ -2375,130 +2538,210 @@ export const FinanceV2QuotesInvoicesTab = ({
 
                           {isPayingThis && (
                             <tr>
-                              <td colSpan={7}>
+                              <td colSpan={8}>
                                 <StyledFinanceV2InlineEditor>
-                                  <form
-                                    onSubmit={async (event) => {
-                                      event.preventDefault();
-                                      setFormError('');
-                                      const micros = parseMoney(paymentAmount);
-                                      if (
-                                        !micros ||
-                                        BigInt(micros) <= 0n ||
-                                        !isFinanceV2AmountMicrosWithinLimit(
-                                          micros,
-                                        )
-                                      ) {
-                                        setFormError(
-                                          t`Enter a valid positive payment amount.`,
-                                        );
-                                        return;
-                                      }
-                                      if (
-                                        BigInt(micros) >
-                                        BigInt(invoice.outstandingMicros)
-                                      ) {
-                                        setFormError(
-                                          t`Payment amount cannot exceed the remaining balance due (${formatFinanceAmountMicros(invoice.outstandingMicros, invoice.currency)}).`,
-                                        );
-                                        return;
-                                      }
-                                      const trimmedFx =
-                                        invoice.currency !== 'AED'
-                                          ? paymentFxRate.trim()
-                                          : '';
-                                      if (
-                                        trimmedFx &&
-                                        !isValidPositiveFxRate(trimmedFx)
-                                      ) {
-                                        setFormError(
-                                          t`Enter a valid positive AED exchange rate.`,
-                                        );
-                                        return;
-                                      }
-                                      const res = await onRunCommand({
-                                        action: 'recordInvoicePayment',
-                                        invoiceId: invoice.id,
-                                        paymentDate,
-                                        amountMicros: micros,
-                                        ...(trimmedFx
-                                          ? { fxRateToAed: trimmedFx }
-                                          : {}),
-                                        clientRequestId: paymentRequestId,
-                                      });
-                                      if (res) {
-                                        closeAllPanels();
-                                      }
-                                    }}
-                                  >
+                                  {invoice.status === 'PAID' ||
+                                  invoice.status === 'VOID' ||
+                                  BigInt(invoice.outstandingMicros) <= 0n ? (
                                     <StyledFinanceV2Stack>
-                                      <h4>
-                                        {t`Record Payment for ${invoice.invoiceNumber} (${invoice.clientName})`}
-                                      </h4>
-                                      {renderInlineFormError()}
-                                      <small>
-                                        <Trans>
-                                          Recording payment moves this amount
-                                          into Company Cash and recognizes
-                                          Revenue on your AED Profit &amp; Loss.
-                                        </Trans>
-                                      </small>
-                                      <StyledFinanceV2FormGrid>
-                                        <label>
-                                          {t`Amount received (${invoice.currency})`}
-                                          <input
-                                            value={paymentAmount}
-                                            onChange={(e) =>
-                                              setPaymentAmount(e.target.value)
-                                            }
-                                          />
-                                        </label>
-                                        <label>
-                                          <Trans>Payment date</Trans>
-                                          <input
-                                            type="date"
-                                            value={paymentDate}
-                                            onChange={(e) =>
-                                              setPaymentDate(e.target.value)
-                                            }
-                                          />
-                                        </label>
-                                        {invoice.currency !== 'AED' && (
-                                          <label>
-                                            {t`Exchange rate (${invoice.currency} → AED)`}
-                                            <input
-                                              value={paymentFxRate}
-                                              placeholder={
-                                                data.profile.exchangeRates[
-                                                  invoice.currency
-                                                ] ?? '1'
-                                              }
-                                              onChange={(e) =>
-                                                setPaymentFxRate(e.target.value)
-                                              }
-                                            />
-                                          </label>
-                                        )}
-                                      </StyledFinanceV2FormGrid>
+                                      <StyledFinanceV2Notice
+                                        data-tone="info"
+                                        role="status"
+                                      >
+                                        {invoice.status === 'VOID'
+                                          ? t`Invoice ${invoice.invoiceNumber} was voided in another session.`
+                                          : t`Invoice ${invoice.invoiceNumber} is already paid in full.`}
+                                      </StyledFinanceV2Notice>
                                       <StyledFinanceV2ActionGroup>
-                                        <StyledDeliveryButton
-                                          type="submit"
-                                          data-primary="true"
-                                          disabled={busy}
-                                        >
-                                          <Trans>
-                                            Confirm Payment Received
-                                          </Trans>
-                                        </StyledDeliveryButton>
                                         <StyledDeliveryButton
                                           type="button"
                                           onClick={closeAllPanels}
                                         >
-                                          <Trans>Cancel</Trans>
+                                          <Trans>Close</Trans>
                                         </StyledDeliveryButton>
                                       </StyledFinanceV2ActionGroup>
                                     </StyledFinanceV2Stack>
-                                  </form>
+                                  ) : (
+                                    <form
+                                      noValidate
+                                      onChange={() =>
+                                        setPaymentRequestId(
+                                          createFinanceV2RequestId(),
+                                        )
+                                      }
+                                      onSubmit={async (event) => {
+                                        event.preventDefault();
+                                        setFormError('');
+                                        const micros =
+                                          parseMoney(paymentAmount);
+                                        if (
+                                          !micros ||
+                                          BigInt(micros) <= 0n ||
+                                          !isFinanceV2AmountMicrosWithinLimit(
+                                            micros,
+                                          )
+                                        ) {
+                                          setFormError(
+                                            t`Enter a valid positive payment amount.`,
+                                          );
+                                          return;
+                                        }
+                                        if (
+                                          BigInt(micros) >
+                                          BigInt(invoice.outstandingMicros)
+                                        ) {
+                                          setFormError(
+                                            t`Payment amount cannot exceed the remaining balance due (${formatFinanceAmountMicros(invoice.outstandingMicros, invoice.currency)}).`,
+                                          );
+                                          return;
+                                        }
+                                        if (!isValidIsoDate(paymentDate)) {
+                                          setFormError(
+                                            t`Enter a valid payment received date.`,
+                                          );
+                                          return;
+                                        }
+                                        const trimmedFx =
+                                          invoice.currency !== 'AED'
+                                            ? paymentFxRate.trim()
+                                            : '';
+                                        if (
+                                          trimmedFx &&
+                                          !isValidPositiveFxRate(trimmedFx)
+                                        ) {
+                                          setFormError(
+                                            t`Enter a valid positive AED exchange rate.`,
+                                          );
+                                          return;
+                                        }
+                                        const trimmedNotes =
+                                          paymentNotes.trim();
+                                        const res = await onRunCommand({
+                                          action: 'recordInvoicePayment',
+                                          invoiceId: invoice.id,
+                                          paymentDate,
+                                          amountMicros: micros,
+                                          ...(trimmedFx
+                                            ? { fxRateToAed: trimmedFx }
+                                            : {}),
+                                          ...(trimmedNotes
+                                            ? { notes: trimmedNotes }
+                                            : {}),
+                                          clientRequestId: paymentRequestId,
+                                        });
+                                        if (res) {
+                                          closeAllPanels();
+                                        }
+                                      }}
+                                    >
+                                      <StyledFinanceV2Stack>
+                                        <h4>
+                                          {t`Record Payment for ${invoice.invoiceNumber} (${invoice.clientName})`}
+                                        </h4>
+                                        {renderInlineFormError()}
+                                        <StyledFinanceV2Notice data-tone="info">
+                                          {t`Invoiced ${invoice.issueDate} · Total: ${formatFinanceAmountMicros(invoice.totalMicros, invoice.currency)} · Received so far: ${formatFinanceAmountMicros(invoice.paidMicros, invoice.currency)} · Remaining: ${formatFinanceAmountMicros(invoice.outstandingMicros, invoice.currency)}`}
+                                        </StyledFinanceV2Notice>
+                                        <small>
+                                          <Trans>
+                                            Income is recognized only for the
+                                            exact amount you enter below (enter
+                                            a partial installment or the full
+                                            remaining balance).
+                                          </Trans>
+                                        </small>
+                                        <StyledFinanceV2FormGrid>
+                                          <label>
+                                            {t`Amount received (${invoice.currency})`}
+                                            <input
+                                              inputMode="decimal"
+                                              value={paymentAmount}
+                                              placeholder={t`Enter received amount (e.g. installment)`}
+                                              onChange={(e) =>
+                                                setPaymentAmount(e.target.value)
+                                              }
+                                            />
+                                          </label>
+                                          <div style={{ alignSelf: 'end' }}>
+                                            <StyledDeliveryButton
+                                              type="button"
+                                              disabled={busy}
+                                              onClick={() => {
+                                                setPaymentAmount(
+                                                  financeAmountMicrosToDecimal(
+                                                    invoice.outstandingMicros,
+                                                  ),
+                                                );
+                                                setPaymentRequestId(
+                                                  createFinanceV2RequestId(),
+                                                );
+                                              }}
+                                            >
+                                              {t`Fill remaining (${formatFinanceAmountMicros(invoice.outstandingMicros, invoice.currency)})`}
+                                            </StyledDeliveryButton>
+                                          </div>
+                                          <label>
+                                            <Trans>Date received</Trans>
+                                            <input
+                                              type="date"
+                                              value={paymentDate}
+                                              onChange={(e) =>
+                                                setPaymentDate(e.target.value)
+                                              }
+                                            />
+                                          </label>
+                                          {invoice.currency !== 'AED' && (
+                                            <label>
+                                              {t`Exchange rate (${invoice.currency} → AED)`}
+                                              <input
+                                                inputMode="decimal"
+                                                value={paymentFxRate}
+                                                placeholder={
+                                                  data.profile.exchangeRates[
+                                                    invoice.currency
+                                                  ] ?? '1'
+                                                }
+                                                onChange={(e) =>
+                                                  setPaymentFxRate(
+                                                    e.target.value,
+                                                  )
+                                                }
+                                              />
+                                            </label>
+                                          )}
+                                          <label>
+                                            <Trans>
+                                              Payment note (optional)
+                                            </Trans>
+                                            <input
+                                              value={paymentNotes}
+                                              placeholder={t`e.g. Installment 1 of 2, bank transfer ref`}
+                                              onChange={(e) =>
+                                                setPaymentNotes(e.target.value)
+                                              }
+                                            />
+                                          </label>
+                                        </StyledFinanceV2FormGrid>
+                                        <StyledFinanceV2ActionGroup>
+                                          <StyledDeliveryButton
+                                            type="submit"
+                                            data-primary="true"
+                                            disabled={busy}
+                                          >
+                                            <Trans>
+                                              Confirm Payment Received
+                                            </Trans>
+                                          </StyledDeliveryButton>
+                                          <StyledDeliveryButton
+                                            type="button"
+                                            onClick={closeAllPanels}
+                                          >
+                                            <Trans>Cancel</Trans>
+                                          </StyledDeliveryButton>
+                                        </StyledFinanceV2ActionGroup>
+                                      </StyledFinanceV2Stack>
+                                    </form>
+                                  )}
                                 </StyledFinanceV2InlineEditor>
                               </td>
                             </tr>
@@ -2506,7 +2749,7 @@ export const FinanceV2QuotesInvoicesTab = ({
 
                           {isSendingThis && sendingEmail && (
                             <tr>
-                              <td colSpan={7}>
+                              <td colSpan={8}>
                                 <StyledFinanceV2InlineEditor>
                                   {renderSendEmailInlineForm(sendingEmail)}
                                 </StyledFinanceV2InlineEditor>
@@ -2516,7 +2759,7 @@ export const FinanceV2QuotesInvoicesTab = ({
 
                           {isVoidingThis && voidingDoc && (
                             <tr>
-                              <td colSpan={7}>
+                              <td colSpan={8}>
                                 <StyledFinanceV2InlineEditor>
                                   {renderVoidInlineForm(voidingDoc)}
                                 </StyledFinanceV2InlineEditor>
@@ -2526,7 +2769,7 @@ export const FinanceV2QuotesInvoicesTab = ({
 
                           {isViewingThis && (
                             <tr>
-                              <td colSpan={7}>
+                              <td colSpan={8}>
                                 <StyledFinanceV2InlineEditor>
                                   {renderDocumentDetailsPreview({
                                     title: t`Invoice ${invoice.invoiceNumber} Details`,
@@ -2550,7 +2793,7 @@ export const FinanceV2QuotesInvoicesTab = ({
                   </tbody>
                   <tfoot>
                     <tr>
-                      <td colSpan={4}>
+                      <td colSpan={5}>
                         {t`Total (${activeFilteredInvoices.length} non-void in ${displayCurrency})`}
                       </td>
                       <td data-numeric="true">
@@ -2588,7 +2831,7 @@ export const FinanceV2QuotesInvoicesTab = ({
               <Trans>Recurring Invoice Schedules</Trans>
             </h3>
             <StyledFinanceV2HeroGrid>
-              <StyledFinanceV2StatCard data-highlight="true">
+              <StyledFinanceV2StatCard>
                 <small>{t`Active Monthly Total (${displayCurrency})`}</small>
                 <strong>
                   {formatFinanceAmountMicros(
@@ -2597,8 +2840,32 @@ export const FinanceV2QuotesInvoicesTab = ({
                   )}
                 </strong>
                 <p>
-                  {t`${activeSchedules.length} active this month`}
+                  {t`${activeSchedules.length} active · scheduled (not income until received)`}
                   {schedulesFxNote ? ` · ${schedulesFxNote}` : ''}
+                </p>
+              </StyledFinanceV2StatCard>
+              <StyledFinanceV2StatCard data-highlight="true">
+                <small>{t`Received This Month (${displayCurrency})`}</small>
+                <strong>
+                  {formatFinanceAmountMicros(
+                    recurringReceivedThisMonthDisplayMicros,
+                    displayCurrency,
+                  )}
+                </strong>
+                <p>
+                  {t`Recognized income (${currentMonth}) · payments entered`}
+                </p>
+              </StyledFinanceV2StatCard>
+              <StyledFinanceV2StatCard>
+                <small>{t`Remaining This Month (${displayCurrency})`}</small>
+                <strong>
+                  {formatFinanceAmountMicros(
+                    recurringRemainingThisMonthDisplayMicros,
+                    displayCurrency,
+                  )}
+                </strong>
+                <p>
+                  <Trans>Not yet recognized as income</Trans>
                 </p>
               </StyledFinanceV2StatCard>
               <StyledFinanceV2StatCard>
@@ -2610,31 +2877,18 @@ export const FinanceV2QuotesInvoicesTab = ({
                   )}
                 </strong>
                 <p>
-                  {t`${unscheduledMonthlyClients.length} monthly retainer client(s) not scheduled yet`}
-                </p>
-              </StyledFinanceV2StatCard>
-              <StyledFinanceV2StatCard>
-                <small>{t`Combined Monthly Recurring (${displayCurrency})`}</small>
-                <strong>
-                  {formatFinanceAmountMicros(
-                    combinedRecurringDisplayMicros,
-                    displayCurrency,
-                  )}
-                </strong>
-                <p>
-                  <Trans>Active schedules + monthly clients below</Trans>
-                </p>
-              </StyledFinanceV2StatCard>
-              <StyledFinanceV2StatCard>
-                <small>
-                  <Trans>Total Schedules</Trans>
-                </small>
-                <strong>{data.invoiceSchedules.length}</strong>
-                <p>
-                  {t`${data.invoiceSchedules.length - activeSchedules.length} paused or stopped · ${unscheduledClients.length} client(s) unscheduled`}
+                  {t`${unscheduledMonthlyClients.length} unscheduled monthly · ${data.invoiceSchedules.length} total schedule(s)`}
                 </p>
               </StyledFinanceV2StatCard>
             </StyledFinanceV2HeroGrid>
+            <StyledFinanceV2Notice data-tone="info">
+              <Trans>
+                Monthly invoices are created automatically on each client’s
+                billing day with AED 0 recognized income. Income is counted only
+                when you click Record Payment and enter the actual amount
+                received (full payment or installments).
+              </Trans>
+            </StyledFinanceV2Notice>
             {data.invoiceSchedules.length === 0 ? (
               <p>
                 {unscheduledClients.length > 0 ? (
@@ -2656,13 +2910,16 @@ export const FinanceV2QuotesInvoicesTab = ({
                         <Trans>Client</Trans>
                       </th>
                       <th>
-                        <Trans>Schedule</Trans>
+                        <Trans>Invoiced Date</Trans>
                       </th>
                       <th>
-                        <Trans>Status</Trans>
+                        <Trans>This Month</Trans>
                       </th>
                       <th data-numeric="true">
                         <Trans>Monthly Total</Trans>
+                      </th>
+                      <th data-numeric="true">
+                        <Trans>Received / Remaining</Trans>
                       </th>
                       <th>
                         <Trans>Actions</Trans>
@@ -2678,6 +2935,116 @@ export const FinanceV2QuotesInvoicesTab = ({
                         showScheduleForm && editingScheduleId === schedule.id;
                       const isConfirmingStop =
                         confirmingStopScheduleId === schedule.id;
+                      const isPayingSchedule =
+                        recurringAction?.scheduleId === schedule.id &&
+                        recurringAction.mode === 'PAY';
+                      const isIssuingSchedule =
+                        recurringAction?.scheduleId === schedule.id &&
+                        recurringAction.mode === 'ISSUE';
+
+                      const monthStatus =
+                        schedule.currentMonthStatus ?? 'NOT_INVOICED';
+                      const isEligibleThisMonth =
+                        schedule.status === 'ACTIVE' &&
+                        schedule.startMonth <= currentMonth &&
+                        (!schedule.endMonth ||
+                          schedule.endMonth >= currentMonth);
+                      const canIssueForCurrentMonth =
+                        isEligibleThisMonth && monthStatus === 'NOT_INVOICED';
+                      const openInvoices = schedule.openInvoices ?? [];
+                      const priorOpenInvoices = openInvoices.filter(
+                        (inv) => inv.scheduleMonth !== currentMonth,
+                      );
+                      const currentMonthPayments = (
+                        schedule.currentMonthPayments ?? []
+                      ).filter((payment) => payment.status === 'POSTED');
+                      const currentMonthCurrency =
+                        schedule.currentMonthCurrency ?? schedule.currency;
+                      const currentMonthPaidMicros =
+                        schedule.currentMonthPaidMicros ?? '0';
+                      const currentMonthOutstandingMicros =
+                        schedule.currentMonthOutstandingMicros ?? '0';
+                      const currentMonthOverdueDays =
+                        schedule.currentMonthOverdueDays ?? 0;
+                      const scheduledDatesForMonth =
+                        computeDefaultRecurringInvoiceDates(
+                          currentMonth,
+                          schedule.billingDayOfMonth,
+                          schedule.dueDayOfMonth,
+                          data.today,
+                        );
+                      // Never silently snap to openInvoices[0] if the target invoice disappeared across a 30s poll.
+                      const selectedOpenInvoice = recurringTargetInvoiceId
+                        ? (openInvoices.find(
+                            (inv) => inv.id === recurringTargetInvoiceId,
+                          ) ?? null)
+                        : null;
+                      const isTargetInvoiceStale = Boolean(
+                        recurringTargetInvoiceId && !selectedOpenInvoice,
+                      );
+                      const canEarlyPayThisSchedule =
+                        !recurringTargetInvoiceId &&
+                        canIssueForCurrentMonth &&
+                        openInvoices.length === 0;
+
+                      const monthBadge = (() => {
+                        if (schedule.status !== 'ACTIVE') {
+                          return {
+                            label: schedule.status,
+                            tone: 'neutral' as const,
+                          };
+                        }
+                        if (monthStatus === 'PAID') {
+                          return {
+                            label: t`Paid`,
+                            tone: 'success' as const,
+                          };
+                        }
+                        if (monthStatus === 'PARTIALLY_PAID') {
+                          return {
+                            label: t`Partially Paid`,
+                            tone: 'info' as const,
+                          };
+                        }
+                        if (monthStatus === 'VOID') {
+                          return {
+                            label: t`Voided`,
+                            tone: 'neutral' as const,
+                          };
+                        }
+                        if (monthStatus === 'READY' || monthStatus === 'SENT') {
+                          if (currentMonthOverdueDays > 0) {
+                            return {
+                              label: t`Overdue ${currentMonthOverdueDays}d`,
+                              tone: 'danger' as const,
+                            };
+                          }
+                          return {
+                            label: t`Unpaid`,
+                            tone: 'info' as const,
+                          };
+                        }
+                        if (schedule.startMonth > currentMonth) {
+                          return {
+                            label: t`Starts ${schedule.startMonth}`,
+                            tone: 'neutral' as const,
+                          };
+                        }
+                        if (
+                          schedule.endMonth &&
+                          schedule.endMonth < currentMonth
+                        ) {
+                          return {
+                            label: t`Ended ${schedule.endMonth}`,
+                            tone: 'neutral' as const,
+                          };
+                        }
+                        return {
+                          label: t`Scheduled`,
+                          tone: 'neutral' as const,
+                        };
+                      })();
+
                       return (
                         <Fragment key={schedule.id}>
                           <tr>
@@ -2693,12 +3060,9 @@ export const FinanceV2QuotesInvoicesTab = ({
                                   <small>{t`Project: ${projName}`}</small>
                                 </div>
                               )}
-                            </td>
-                            <td>
-                              {t`Creates on day ${schedule.billingDayOfMonth} · Due day ${schedule.dueDayOfMonth}`}
                               <div>
                                 <small>
-                                  {t`Since ${schedule.startMonth}`}
+                                  {t`Day ${schedule.billingDayOfMonth} · Due day ${schedule.dueDayOfMonth} · Since ${schedule.startMonth}`}
                                   {schedule.endMonth
                                     ? ` · ${t`Ends ${schedule.endMonth}`}`
                                     : ''}
@@ -2706,15 +3070,66 @@ export const FinanceV2QuotesInvoicesTab = ({
                               </div>
                             </td>
                             <td>
-                              <StyledFinanceV2Pill
-                                data-tone={
-                                  schedule.status === 'ACTIVE'
-                                    ? 'success'
-                                    : 'neutral'
-                                }
-                              >
-                                {schedule.status}
+                              {schedule.currentMonthIssueDate ? (
+                                <>
+                                  <strong>
+                                    {schedule.currentMonthIssueDate}
+                                  </strong>
+                                  {schedule.currentMonthInvoiceNumber && (
+                                    <div>
+                                      <small>
+                                        {schedule.currentMonthInvoiceNumber}
+                                      </small>
+                                    </div>
+                                  )}
+                                  {monthStatus === 'VOID' &&
+                                    schedule.currentMonthVoidReason && (
+                                      <div>
+                                        <small>
+                                          {schedule.currentMonthVoidReason}
+                                        </small>
+                                      </div>
+                                    )}
+                                </>
+                              ) : (
+                                <>
+                                  <small>
+                                    {canIssueForCurrentMonth
+                                      ? t`Not invoiced yet`
+                                      : schedule.status !== 'ACTIVE'
+                                        ? t`Schedule ${schedule.status.toLowerCase()}`
+                                        : schedule.startMonth > currentMonth
+                                          ? t`Starts ${schedule.startMonth}`
+                                          : t`Ended ${schedule.endMonth ?? ''}`}
+                                  </small>
+                                  {canIssueForCurrentMonth && (
+                                    <div>
+                                      <small>
+                                        {t`Auto-creates on day ${schedule.billingDayOfMonth}`}
+                                      </small>
+                                    </div>
+                                  )}
+                                  {schedule.latestInvoiceDate && (
+                                    <div>
+                                      <small>
+                                        {t`Last invoiced: ${schedule.latestInvoiceDate}`}
+                                      </small>
+                                    </div>
+                                  )}
+                                </>
+                              )}
+                            </td>
+                            <td>
+                              <StyledFinanceV2Pill data-tone={monthBadge.tone}>
+                                {monthBadge.label}
                               </StyledFinanceV2Pill>
+                              {priorOpenInvoices.length > 0 && (
+                                <div>
+                                  <small>
+                                    {t`${priorOpenInvoices.length} prior month invoice(s) open`}
+                                  </small>
+                                </div>
+                              )}
                             </td>
                             <td data-numeric="true">
                               {formatFinanceAmountMicros(
@@ -2732,9 +3147,143 @@ export const FinanceV2QuotesInvoicesTab = ({
                                 </div>
                               )}
                             </td>
+                            <td data-numeric="true">
+                              {schedule.currentMonthIssueDate &&
+                              monthStatus !== 'VOID' ? (
+                                <>
+                                  <div>
+                                    <strong>
+                                      {t`Received: ${formatFinanceAmountMicros(currentMonthPaidMicros, currentMonthCurrency)}`}
+                                    </strong>
+                                  </div>
+                                  <div>
+                                    <small>
+                                      {t`Remaining: ${formatFinanceAmountMicros(currentMonthOutstandingMicros, currentMonthCurrency)}`}
+                                    </small>
+                                  </div>
+                                  {currentMonthPayments.map((payment) => (
+                                    <div key={payment.journalId}>
+                                      <small>
+                                        {t`Paid ${formatFinanceAmountMicros(payment.amountMicros, payment.currency)} (${payment.paymentDate})`}
+                                        {payment.notes
+                                          ? ` · ${payment.notes}`
+                                          : ''}
+                                        {payment.reversed
+                                          ? ` · ${t`Reversed`}`
+                                          : ''}
+                                      </small>
+                                    </div>
+                                  ))}
+                                </>
+                              ) : (
+                                <>
+                                  <div>
+                                    <small>
+                                      {t`Received: ${formatFinanceAmountMicros('0', currentMonthCurrency)}`}
+                                    </small>
+                                  </div>
+                                  <div>
+                                    <small>
+                                      {monthStatus === 'VOID'
+                                        ? t`Invoice voided`
+                                        : t`Awaiting invoice`}
+                                    </small>
+                                  </div>
+                                </>
+                              )}
+                            </td>
                             <td>
                               {data.canManage && (
                                 <StyledFinanceV2ActionGroup>
+                                  {(openInvoices.length > 0 ||
+                                    canIssueForCurrentMonth) && (
+                                    <StyledDeliveryButton
+                                      type="button"
+                                      data-primary="true"
+                                      aria-expanded={isPayingSchedule}
+                                      disabled={busy}
+                                      onClick={() => {
+                                        if (isPayingSchedule) {
+                                          closeAllPanels();
+                                          return;
+                                        }
+                                        closeAllPanels();
+                                        const initialOpen =
+                                          openInvoices[0] ?? null;
+                                        setRecurringAction({
+                                          scheduleId: schedule.id,
+                                          mode: 'PAY',
+                                        });
+                                        setRecurringTargetInvoiceId(
+                                          initialOpen?.id ?? '',
+                                        );
+                                        setRecurringIssueDate(
+                                          scheduledDatesForMonth.issueDate,
+                                        );
+                                        setRecurringDueDate(
+                                          scheduledDatesForMonth.dueDate,
+                                        );
+                                        setRecurringRequestId(
+                                          createFinanceV2RequestId(),
+                                        );
+                                        setPaymentRequestId(
+                                          createFinanceV2RequestId(),
+                                        );
+                                        setPaymentAmount('');
+                                        setPaymentDate(data.today);
+                                        setPaymentNotes('');
+                                        const activeCurrency =
+                                          initialOpen?.currency ??
+                                          schedule.currency;
+                                        setPaymentFxRate(
+                                          activeCurrency === 'AED'
+                                            ? ''
+                                            : (data.profile.exchangeRates[
+                                                activeCurrency
+                                              ] ?? ''),
+                                        );
+                                      }}
+                                    >
+                                      {isPayingSchedule ? (
+                                        <Trans>Close</Trans>
+                                      ) : (
+                                        <Trans>Record Payment</Trans>
+                                      )}
+                                    </StyledDeliveryButton>
+                                  )}
+                                  {canIssueForCurrentMonth && (
+                                    <StyledDeliveryButton
+                                      type="button"
+                                      aria-expanded={isIssuingSchedule}
+                                      disabled={busy}
+                                      onClick={() => {
+                                        if (isIssuingSchedule) {
+                                          closeAllPanels();
+                                          return;
+                                        }
+                                        closeAllPanels();
+                                        setRecurringAction({
+                                          scheduleId: schedule.id,
+                                          mode: 'ISSUE',
+                                        });
+                                        setRecurringIssueDate(
+                                          scheduledDatesForMonth.issueDate,
+                                        );
+                                        setRecurringDueDate(
+                                          scheduledDatesForMonth.dueDate,
+                                        );
+                                        setRecurringRequestId(
+                                          createFinanceV2RequestId(),
+                                        );
+                                      }}
+                                    >
+                                      {isIssuingSchedule ? (
+                                        <Trans>Close</Trans>
+                                      ) : (
+                                        <Trans>Issue Early</Trans>
+                                      )}
+                                    </StyledDeliveryButton>
+                                  )}
                                   <StyledDeliveryButton
                                     type="button"
                                     disabled={busy}
@@ -2797,9 +3346,677 @@ export const FinanceV2QuotesInvoicesTab = ({
                               )}
                             </td>
                           </tr>
+
+                          {isPayingSchedule && (
+                            <tr>
+                              <td colSpan={6}>
+                                <StyledFinanceV2InlineEditor>
+                                  {selectedOpenInvoice ? (
+                                    <form
+                                      noValidate
+                                      onChange={() =>
+                                        setPaymentRequestId(
+                                          createFinanceV2RequestId(),
+                                        )
+                                      }
+                                      onSubmit={async (event) => {
+                                        event.preventDefault();
+                                        setFormError('');
+                                        const micros =
+                                          parseMoney(paymentAmount);
+                                        if (
+                                          !micros ||
+                                          BigInt(micros) <= 0n ||
+                                          !isFinanceV2AmountMicrosWithinLimit(
+                                            micros,
+                                          )
+                                        ) {
+                                          setFormError(
+                                            t`Enter a valid positive payment amount.`,
+                                          );
+                                          return;
+                                        }
+                                        if (
+                                          BigInt(micros) >
+                                          BigInt(
+                                            selectedOpenInvoice.outstandingMicros,
+                                          )
+                                        ) {
+                                          setFormError(
+                                            t`Payment amount cannot exceed the remaining balance due (${formatFinanceAmountMicros(selectedOpenInvoice.outstandingMicros, selectedOpenInvoice.currency)}).`,
+                                          );
+                                          return;
+                                        }
+                                        if (!isValidIsoDate(paymentDate)) {
+                                          setFormError(
+                                            t`Enter a valid payment received date.`,
+                                          );
+                                          return;
+                                        }
+                                        const trimmedFx =
+                                          selectedOpenInvoice.currency !== 'AED'
+                                            ? paymentFxRate.trim()
+                                            : '';
+                                        if (
+                                          trimmedFx &&
+                                          !isValidPositiveFxRate(trimmedFx)
+                                        ) {
+                                          setFormError(
+                                            t`Enter a valid positive AED exchange rate.`,
+                                          );
+                                          return;
+                                        }
+                                        const trimmedNotes =
+                                          paymentNotes.trim();
+                                        const res = await onRunCommand({
+                                          action: 'recordInvoicePayment',
+                                          invoiceId: selectedOpenInvoice.id,
+                                          paymentDate,
+                                          amountMicros: micros,
+                                          ...(trimmedFx
+                                            ? { fxRateToAed: trimmedFx }
+                                            : {}),
+                                          ...(trimmedNotes
+                                            ? { notes: trimmedNotes }
+                                            : {}),
+                                          clientRequestId: paymentRequestId,
+                                        });
+                                        if (res) {
+                                          closeAllPanels();
+                                        }
+                                      }}
+                                    >
+                                      <StyledFinanceV2Stack>
+                                        <h4>
+                                          {t`Record Payment — ${schedule.clientName} (${selectedOpenInvoice.invoiceNumber})`}
+                                        </h4>
+                                        {renderInlineFormError()}
+                                        <StyledFinanceV2Notice data-tone="info">
+                                          {t`Invoiced ${selectedOpenInvoice.issueDate} · Total: ${formatFinanceAmountMicros(selectedOpenInvoice.totalMicros, selectedOpenInvoice.currency)} · Received so far: ${formatFinanceAmountMicros(selectedOpenInvoice.paidMicros, selectedOpenInvoice.currency)} · Remaining: ${formatFinanceAmountMicros(selectedOpenInvoice.outstandingMicros, selectedOpenInvoice.currency)}`}
+                                        </StyledFinanceV2Notice>
+                                        <small>
+                                          <Trans>
+                                            Income is recognized only for the
+                                            exact amount you enter below (enter
+                                            a partial installment or the full
+                                            remaining balance).
+                                          </Trans>
+                                        </small>
+                                        <StyledFinanceV2FormGrid>
+                                          {openInvoices.length > 1 && (
+                                            <label>
+                                              <Trans>
+                                                Apply payment to invoice
+                                              </Trans>
+                                              <select
+                                                value={selectedOpenInvoice.id}
+                                                onChange={(e) => {
+                                                  const nextId = e.target.value;
+                                                  setRecurringTargetInvoiceId(
+                                                    nextId,
+                                                  );
+                                                  setPaymentAmount('');
+                                                  setPaymentRequestId(
+                                                    createFinanceV2RequestId(),
+                                                  );
+                                                  const matched =
+                                                    openInvoices.find(
+                                                      (inv) =>
+                                                        inv.id === nextId,
+                                                    );
+                                                  if (matched) {
+                                                    setPaymentFxRate(
+                                                      matched.currency === 'AED'
+                                                        ? ''
+                                                        : (data.profile
+                                                            .exchangeRates[
+                                                            matched.currency
+                                                          ] ?? ''),
+                                                    );
+                                                  }
+                                                }}
+                                              >
+                                                {openInvoices.map((inv) => (
+                                                  <option
+                                                    key={inv.id}
+                                                    value={inv.id}
+                                                  >
+                                                    {t`${inv.invoiceNumber} · Invoiced ${inv.issueDate} · ${formatFinanceAmountMicros(inv.outstandingMicros, inv.currency)} left`}
+                                                  </option>
+                                                ))}
+                                              </select>
+                                            </label>
+                                          )}
+                                          <label>
+                                            {t`Amount received (${selectedOpenInvoice.currency})`}
+                                            <input
+                                              inputMode="decimal"
+                                              value={paymentAmount}
+                                              placeholder={t`Enter received amount (e.g. installment)`}
+                                              onChange={(e) =>
+                                                setPaymentAmount(e.target.value)
+                                              }
+                                            />
+                                          </label>
+                                          <div style={{ alignSelf: 'end' }}>
+                                            <StyledDeliveryButton
+                                              type="button"
+                                              disabled={busy}
+                                              onClick={() => {
+                                                setPaymentAmount(
+                                                  financeAmountMicrosToDecimal(
+                                                    selectedOpenInvoice.outstandingMicros,
+                                                  ),
+                                                );
+                                                setPaymentRequestId(
+                                                  createFinanceV2RequestId(),
+                                                );
+                                              }}
+                                            >
+                                              {t`Fill remaining (${formatFinanceAmountMicros(selectedOpenInvoice.outstandingMicros, selectedOpenInvoice.currency)})`}
+                                            </StyledDeliveryButton>
+                                          </div>
+                                          <label>
+                                            <Trans>Date received</Trans>
+                                            <input
+                                              type="date"
+                                              value={paymentDate}
+                                              onChange={(e) =>
+                                                setPaymentDate(e.target.value)
+                                              }
+                                            />
+                                          </label>
+                                          {selectedOpenInvoice.currency !==
+                                            'AED' && (
+                                            <label>
+                                              {t`Exchange rate (${selectedOpenInvoice.currency} → AED)`}
+                                              <input
+                                                inputMode="decimal"
+                                                value={paymentFxRate}
+                                                placeholder={
+                                                  data.profile.exchangeRates[
+                                                    selectedOpenInvoice.currency
+                                                  ] ?? '1'
+                                                }
+                                                onChange={(e) =>
+                                                  setPaymentFxRate(
+                                                    e.target.value,
+                                                  )
+                                                }
+                                              />
+                                            </label>
+                                          )}
+                                          <label>
+                                            <Trans>
+                                              Payment note (optional)
+                                            </Trans>
+                                            <input
+                                              value={paymentNotes}
+                                              placeholder={t`e.g. Installment 1 of 2, bank transfer ref`}
+                                              onChange={(e) =>
+                                                setPaymentNotes(e.target.value)
+                                              }
+                                            />
+                                          </label>
+                                        </StyledFinanceV2FormGrid>
+                                        <StyledFinanceV2ActionGroup>
+                                          <StyledDeliveryButton
+                                            type="submit"
+                                            data-primary="true"
+                                            disabled={busy}
+                                          >
+                                            <Trans>
+                                              Confirm Payment Received
+                                            </Trans>
+                                          </StyledDeliveryButton>
+                                          <StyledDeliveryButton
+                                            type="button"
+                                            onClick={closeAllPanels}
+                                          >
+                                            <Trans>Cancel</Trans>
+                                          </StyledDeliveryButton>
+                                        </StyledFinanceV2ActionGroup>
+                                      </StyledFinanceV2Stack>
+                                    </form>
+                                  ) : isTargetInvoiceStale ? (
+                                    <StyledFinanceV2Stack>
+                                      <StyledFinanceV2Notice
+                                        data-tone="info"
+                                        role="status"
+                                      >
+                                        <Trans>
+                                          The selected invoice was already paid,
+                                          voided, or updated in another session.
+                                        </Trans>
+                                      </StyledFinanceV2Notice>
+                                      <StyledFinanceV2ActionGroup>
+                                        {openInvoices.length > 0 && (
+                                          <StyledDeliveryButton
+                                            type="button"
+                                            data-primary="true"
+                                            disabled={busy}
+                                            onClick={() => {
+                                              const nextOpen = openInvoices[0];
+                                              setFormError('');
+                                              setRecurringTargetInvoiceId(
+                                                nextOpen.id,
+                                              );
+                                              setPaymentAmount('');
+                                              setPaymentNotes('');
+                                              setPaymentDate(data.today);
+                                              setPaymentRequestId(
+                                                createFinanceV2RequestId(),
+                                              );
+                                              setPaymentFxRate(
+                                                nextOpen.currency === 'AED'
+                                                  ? ''
+                                                  : (data.profile.exchangeRates[
+                                                      nextOpen.currency
+                                                    ] ?? ''),
+                                              );
+                                            }}
+                                          >
+                                            <Trans>
+                                              Select another open invoice
+                                            </Trans>
+                                          </StyledDeliveryButton>
+                                        )}
+                                        <StyledDeliveryButton
+                                          type="button"
+                                          onClick={closeAllPanels}
+                                        >
+                                          <Trans>Close</Trans>
+                                        </StyledDeliveryButton>
+                                      </StyledFinanceV2ActionGroup>
+                                    </StyledFinanceV2Stack>
+                                  ) : !canEarlyPayThisSchedule ? (
+                                    <StyledFinanceV2Stack>
+                                      <StyledFinanceV2Notice
+                                        data-tone="info"
+                                        role="status"
+                                      >
+                                        <Trans>
+                                          This schedule was updated or its
+                                          invoice for this month already exists.
+                                          Close this panel and reopen Record
+                                          Payment to continue.
+                                        </Trans>
+                                      </StyledFinanceV2Notice>
+                                      <StyledFinanceV2ActionGroup>
+                                        <StyledDeliveryButton
+                                          type="button"
+                                          onClick={closeAllPanels}
+                                        >
+                                          <Trans>Close</Trans>
+                                        </StyledDeliveryButton>
+                                      </StyledFinanceV2ActionGroup>
+                                    </StyledFinanceV2Stack>
+                                  ) : (
+                                    <form
+                                      noValidate
+                                      onChange={() =>
+                                        setRecurringRequestId(
+                                          createFinanceV2RequestId(),
+                                        )
+                                      }
+                                      onSubmit={async (event) => {
+                                        event.preventDefault();
+                                        setFormError('');
+                                        if (
+                                          !isValidIsoDate(recurringIssueDate)
+                                        ) {
+                                          setFormError(
+                                            t`Enter a valid invoiced date.`,
+                                          );
+                                          return;
+                                        }
+                                        if (!isValidIsoDate(recurringDueDate)) {
+                                          setFormError(
+                                            t`Enter a valid due date.`,
+                                          );
+                                          return;
+                                        }
+                                        if (
+                                          recurringDueDate < recurringIssueDate
+                                        ) {
+                                          setFormError(
+                                            t`Due date cannot be earlier than invoiced date.`,
+                                          );
+                                          return;
+                                        }
+                                        const micros =
+                                          parseMoney(paymentAmount);
+                                        if (
+                                          !micros ||
+                                          BigInt(micros) <= 0n ||
+                                          !isFinanceV2AmountMicrosWithinLimit(
+                                            micros,
+                                          )
+                                        ) {
+                                          setFormError(
+                                            t`Enter a valid positive payment amount.`,
+                                          );
+                                          return;
+                                        }
+                                        if (
+                                          BigInt(micros) >
+                                          BigInt(schedule.totalMicros)
+                                        ) {
+                                          setFormError(
+                                            t`Payment amount cannot exceed the monthly invoice total (${formatFinanceAmountMicros(schedule.totalMicros, schedule.currency)}).`,
+                                          );
+                                          return;
+                                        }
+                                        if (!isValidIsoDate(paymentDate)) {
+                                          setFormError(
+                                            t`Enter a valid payment received date.`,
+                                          );
+                                          return;
+                                        }
+                                        const trimmedFx =
+                                          schedule.currency !== 'AED'
+                                            ? paymentFxRate.trim()
+                                            : '';
+                                        if (
+                                          trimmedFx &&
+                                          !isValidPositiveFxRate(trimmedFx)
+                                        ) {
+                                          setFormError(
+                                            t`Enter a valid positive AED exchange rate.`,
+                                          );
+                                          return;
+                                        }
+                                        const trimmedNotes =
+                                          paymentNotes.trim();
+                                        const res = await onRunCommand({
+                                          action: 'issueInvoiceForSchedule',
+                                          scheduleId: schedule.id,
+                                          month: currentMonth,
+                                          issueDate: recurringIssueDate,
+                                          dueDate: recurringDueDate,
+                                          clientRequestId: recurringRequestId,
+                                          payment: {
+                                            paymentDate,
+                                            amountMicros: micros,
+                                            ...(trimmedFx
+                                              ? { fxRateToAed: trimmedFx }
+                                              : {}),
+                                            ...(trimmedNotes
+                                              ? { notes: trimmedNotes }
+                                              : {}),
+                                          },
+                                        });
+                                        if (res) {
+                                          closeAllPanels();
+                                        }
+                                      }}
+                                    >
+                                      <StyledFinanceV2Stack>
+                                        <h4>
+                                          {t`Record Early Payment & Issue ${currentMonth} Invoice — ${schedule.clientName}`}
+                                        </h4>
+                                        {renderInlineFormError()}
+                                        <StyledFinanceV2Notice data-tone="info">
+                                          {t`Monthly invoice total: ${formatFinanceAmountMicros(schedule.totalMicros, schedule.currency)}. Only the amount you enter below will be recognized as income.`}
+                                        </StyledFinanceV2Notice>
+                                        <StyledFinanceV2FormGrid>
+                                          <label>
+                                            <Trans>Invoiced date</Trans>
+                                            <input
+                                              type="date"
+                                              value={recurringIssueDate}
+                                              onChange={(e) =>
+                                                setRecurringIssueDate(
+                                                  e.target.value,
+                                                )
+                                              }
+                                            />
+                                          </label>
+                                          <label>
+                                            <Trans>Due date</Trans>
+                                            <input
+                                              type="date"
+                                              value={recurringDueDate}
+                                              onChange={(e) =>
+                                                setRecurringDueDate(
+                                                  e.target.value,
+                                                )
+                                              }
+                                            />
+                                          </label>
+                                          <label>
+                                            {t`Amount received (${schedule.currency})`}
+                                            <input
+                                              inputMode="decimal"
+                                              value={paymentAmount}
+                                              placeholder={t`Enter received amount (e.g. installment)`}
+                                              onChange={(e) =>
+                                                setPaymentAmount(e.target.value)
+                                              }
+                                            />
+                                          </label>
+                                          <div style={{ alignSelf: 'end' }}>
+                                            <StyledDeliveryButton
+                                              type="button"
+                                              disabled={busy}
+                                              onClick={() => {
+                                                setPaymentAmount(
+                                                  financeAmountMicrosToDecimal(
+                                                    schedule.totalMicros,
+                                                  ),
+                                                );
+                                                setRecurringRequestId(
+                                                  createFinanceV2RequestId(),
+                                                );
+                                              }}
+                                            >
+                                              {t`Fill full monthly (${formatFinanceAmountMicros(schedule.totalMicros, schedule.currency)})`}
+                                            </StyledDeliveryButton>
+                                          </div>
+                                          <label>
+                                            <Trans>Date received</Trans>
+                                            <input
+                                              type="date"
+                                              value={paymentDate}
+                                              onChange={(e) =>
+                                                setPaymentDate(e.target.value)
+                                              }
+                                            />
+                                          </label>
+                                          {schedule.currency !== 'AED' && (
+                                            <label>
+                                              {t`Exchange rate (${schedule.currency} → AED)`}
+                                              <input
+                                                inputMode="decimal"
+                                                value={paymentFxRate}
+                                                placeholder={
+                                                  data.profile.exchangeRates[
+                                                    schedule.currency
+                                                  ] ?? '1'
+                                                }
+                                                onChange={(e) =>
+                                                  setPaymentFxRate(
+                                                    e.target.value,
+                                                  )
+                                                }
+                                              />
+                                            </label>
+                                          )}
+                                          <label>
+                                            <Trans>
+                                              Payment note (optional)
+                                            </Trans>
+                                            <input
+                                              value={paymentNotes}
+                                              placeholder={t`e.g. Installment 1 of 2, bank transfer ref`}
+                                              onChange={(e) =>
+                                                setPaymentNotes(e.target.value)
+                                              }
+                                            />
+                                          </label>
+                                        </StyledFinanceV2FormGrid>
+                                        <StyledFinanceV2ActionGroup>
+                                          <StyledDeliveryButton
+                                            type="submit"
+                                            data-primary="true"
+                                            disabled={busy}
+                                          >
+                                            <Trans>
+                                              Issue Invoice &amp; Record Payment
+                                            </Trans>
+                                          </StyledDeliveryButton>
+                                          <StyledDeliveryButton
+                                            type="button"
+                                            onClick={closeAllPanels}
+                                          >
+                                            <Trans>Cancel</Trans>
+                                          </StyledDeliveryButton>
+                                        </StyledFinanceV2ActionGroup>
+                                      </StyledFinanceV2Stack>
+                                    </form>
+                                  )}
+                                </StyledFinanceV2InlineEditor>
+                              </td>
+                            </tr>
+                          )}
+
+                          {isIssuingSchedule && (
+                            <tr>
+                              <td colSpan={6}>
+                                <StyledFinanceV2InlineEditor>
+                                  {!canIssueForCurrentMonth ? (
+                                    <StyledFinanceV2Stack>
+                                      <StyledFinanceV2Notice
+                                        data-tone="info"
+                                        role="status"
+                                      >
+                                        <Trans>
+                                          An invoice for this month already
+                                          exists or this schedule is no longer
+                                          active.
+                                        </Trans>
+                                      </StyledFinanceV2Notice>
+                                      <StyledFinanceV2ActionGroup>
+                                        <StyledDeliveryButton
+                                          type="button"
+                                          onClick={closeAllPanels}
+                                        >
+                                          <Trans>Close</Trans>
+                                        </StyledDeliveryButton>
+                                      </StyledFinanceV2ActionGroup>
+                                    </StyledFinanceV2Stack>
+                                  ) : (
+                                    <form
+                                      noValidate
+                                      onChange={() =>
+                                        setRecurringRequestId(
+                                          createFinanceV2RequestId(),
+                                        )
+                                      }
+                                      onSubmit={async (event) => {
+                                        event.preventDefault();
+                                        setFormError('');
+                                        if (
+                                          !isValidIsoDate(recurringIssueDate)
+                                        ) {
+                                          setFormError(
+                                            t`Enter a valid invoiced date.`,
+                                          );
+                                          return;
+                                        }
+                                        if (!isValidIsoDate(recurringDueDate)) {
+                                          setFormError(
+                                            t`Enter a valid due date.`,
+                                          );
+                                          return;
+                                        }
+                                        if (
+                                          recurringDueDate < recurringIssueDate
+                                        ) {
+                                          setFormError(
+                                            t`Due date cannot be earlier than invoiced date.`,
+                                          );
+                                          return;
+                                        }
+                                        const res = await onRunCommand({
+                                          action: 'issueInvoiceForSchedule',
+                                          scheduleId: schedule.id,
+                                          month: currentMonth,
+                                          issueDate: recurringIssueDate,
+                                          dueDate: recurringDueDate,
+                                          clientRequestId: recurringRequestId,
+                                        });
+                                        if (res) {
+                                          closeAllPanels();
+                                        }
+                                      }}
+                                    >
+                                      <StyledFinanceV2Stack>
+                                        <h4>
+                                          {t`Issue ${currentMonth} Invoice Early — ${schedule.clientName}`}
+                                        </h4>
+                                        {renderInlineFormError()}
+                                        <small>
+                                          <Trans>
+                                            Creates the invoice PDF now with AED
+                                            0 recognized income (never
+                                            auto-emailed). Income is recognized
+                                            only when you enter a received
+                                            payment.
+                                          </Trans>
+                                        </small>
+                                        <StyledFinanceV2FormGrid>
+                                          <label>
+                                            <Trans>Invoiced date</Trans>
+                                            <input
+                                              type="date"
+                                              value={recurringIssueDate}
+                                              onChange={(e) =>
+                                                setRecurringIssueDate(
+                                                  e.target.value,
+                                                )
+                                              }
+                                            />
+                                          </label>
+                                          <label>
+                                            <Trans>Due date</Trans>
+                                            <input
+                                              type="date"
+                                              value={recurringDueDate}
+                                              onChange={(e) =>
+                                                setRecurringDueDate(
+                                                  e.target.value,
+                                                )
+                                              }
+                                            />
+                                          </label>
+                                        </StyledFinanceV2FormGrid>
+                                        <StyledFinanceV2ActionGroup>
+                                          <StyledDeliveryButton
+                                            type="submit"
+                                            data-primary="true"
+                                            disabled={busy}
+                                          >
+                                            <Trans>Issue Invoice</Trans>
+                                          </StyledDeliveryButton>
+                                          <StyledDeliveryButton
+                                            type="button"
+                                            onClick={closeAllPanels}
+                                          >
+                                            <Trans>Cancel</Trans>
+                                          </StyledDeliveryButton>
+                                        </StyledFinanceV2ActionGroup>
+                                      </StyledFinanceV2Stack>
+                                    </form>
+                                  )}
+                                </StyledFinanceV2InlineEditor>
+                              </td>
+                            </tr>
+                          )}
+
                           {isEditingThis && (
                             <tr>
-                              <td colSpan={5}>
+                              <td colSpan={6}>
                                 <StyledFinanceV2InlineEditor>
                                   {renderScheduleFormBody()}
                                 </StyledFinanceV2InlineEditor>
@@ -2808,7 +4025,7 @@ export const FinanceV2QuotesInvoicesTab = ({
                           )}
                           {isConfirmingStop && (
                             <tr>
-                              <td colSpan={5}>
+                              <td colSpan={6}>
                                 <StyledFinanceV2InlineEditor>
                                   <p>
                                     {t`Stop recurring invoices for ${schedule.clientName}? Future monthly invoices will no longer be generated; existing invoices remain unchanged.`}
@@ -2854,6 +4071,9 @@ export const FinanceV2QuotesInvoicesTab = ({
                           activeSchedulesDisplayMicros,
                           displayCurrency,
                         )}
+                      </td>
+                      <td data-numeric="true">
+                        {t`Received: ${formatFinanceAmountMicros(recurringReceivedThisMonthDisplayMicros, displayCurrency)}`}
                       </td>
                       <td />
                     </tr>
@@ -2929,9 +4149,7 @@ export const FinanceV2QuotesInvoicesTab = ({
                           setFormError(t`Due day must be between 1 and 31.`);
                           return;
                         }
-                        if (
-                          !/^\d{4}-(0[1-9]|1[0-2])$/.test(bulkStartMonth.trim())
-                        ) {
+                        if (!isValidYearMonth(bulkStartMonth.trim())) {
                           setFormError(t`Enter a valid start month (YYYY-MM).`);
                           return;
                         }
@@ -3673,7 +4891,7 @@ export const FinanceV2QuotesInvoicesTab = ({
                                           return;
                                         }
                                         if (
-                                          !/^\d{4}-(0[1-9]|1[0-2])$/.test(
+                                          !isValidYearMonth(
                                             convertStartMonth.trim(),
                                           )
                                         ) {

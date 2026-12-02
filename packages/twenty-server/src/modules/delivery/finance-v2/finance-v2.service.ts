@@ -139,6 +139,8 @@ const PAYROLL_JOURNAL_TYPES = new Set<string>([
 
 const PAYROLL_JOURNAL_TYPE_LIST = [...PAYROLL_JOURNAL_TYPES];
 
+const FINANCE_V2_SYSTEM_ACTOR_ID = '00000000-0000-0000-0000-000000000000';
+
 const isPayrollSensitiveJournal = (item: {
   entryType: string;
   category: string;
@@ -1463,12 +1465,18 @@ export class DeliveryFinanceV2Service {
 
     // Generate & store PDFs outside the DB transaction so heavy PDF rendering never holds DB locks.
     for (const item of invoicesToPersist) {
-      await this.persistInvoicePdf(
-        workspaceId,
-        item.profile,
-        item.invoice,
-        resolvedAsOfDate,
-      );
+      try {
+        await this.persistInvoicePdf(
+          workspaceId,
+          item.profile,
+          item.invoice,
+          resolvedAsOfDate,
+        );
+      } catch (error) {
+        this.logger.warn(
+          `Could not render/persist PDF for scheduled invoice ${item.invoice.id}: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
     }
 
     return counts;
@@ -1709,6 +1717,274 @@ export class DeliveryFinanceV2Service {
         sourceId: journal.id,
       });
     }
+
+    return journal;
+  }
+
+  private async createDueCurrentMonthRecurringInvoicesInTransaction(
+    manager: EntityManager,
+    params: {
+      workspaceId: string;
+      profile: DeliveryFinanceV2ProfileEntity;
+      schedules: DeliveryFinanceV2InvoiceScheduleEntity[];
+      today: string;
+      actorMemberId: string;
+    },
+  ): Promise<
+    {
+      profile: DeliveryFinanceV2ProfileEntity;
+      invoice: DeliveryFinanceV2InvoiceEntity;
+    }[]
+  > {
+    const { workspaceId, profile, schedules, today, actorMemberId } = params;
+    const currentMonth = monthOfDate(today);
+    const invoiceRepo = manager.getRepository(DeliveryFinanceV2InvoiceEntity);
+    const created: {
+      profile: DeliveryFinanceV2ProfileEntity;
+      invoice: DeliveryFinanceV2InvoiceEntity;
+    }[] = [];
+
+    for (const schedule of schedules) {
+      if (schedule.status !== 'ACTIVE') continue;
+      if (currentMonth < schedule.startMonth) continue;
+      if (schedule.endMonth && currentMonth > schedule.endMonth) continue;
+      if (BigInt(schedule.totalMicros) <= BigInt('0')) continue;
+
+      const { issueDate, dueDate } = resolveRecurringInvoiceDates(
+        currentMonth,
+        schedule.billingDayOfMonth,
+        schedule.dueDayOfMonth,
+      );
+      if (issueDate > today) continue;
+
+      // Check all statuses including VOID so manually voided monthly invoices are never recreated.
+      const existing = await invoiceRepo.findOneBy({
+        workspaceId,
+        scheduleId: schedule.id,
+        scheduleMonth: currentMonth,
+      });
+      if (existing) continue;
+
+      const invoiceNumber = await this.nextDocumentNumber(
+        manager,
+        profile,
+        'INVOICE',
+        issueDate,
+      );
+      const invoice = invoiceRepo.create({
+        id: randomUUID(),
+        workspaceId,
+        invoiceNumber,
+        scheduleId: schedule.id,
+        scheduleMonth: currentMonth,
+        sourceQuoteId: schedule.sourceQuoteId,
+        clientName: schedule.clientName,
+        clientEmail: schedule.clientEmail,
+        clientAddress: schedule.clientAddress,
+        companyId: schedule.companyId ?? null,
+        projectId: schedule.projectId,
+        currency: schedule.currency,
+        issueDate,
+        dueDate,
+        lineItems: schedule.lineItems,
+        subtotalMicros: schedule.subtotalMicros,
+        discountTotalMicros: schedule.discountTotalMicros,
+        totalMicros: schedule.totalMicros,
+        paidMicros: '0',
+        status: 'READY',
+        pdfStoragePath: null,
+        sentAt: null,
+        sentBy: null,
+        sentVia: null,
+        notes: schedule.notes || profile.defaultInvoiceNotes,
+        voidReason: null,
+        voidedAt: null,
+        createdBy: actorMemberId,
+      });
+      await invoiceRepo.save(invoice);
+      created.push({ profile: { ...profile }, invoice });
+    }
+
+    return created;
+  }
+
+  private async hasDueCurrentMonthRecurringInvoices(
+    manager: EntityManager,
+    workspaceId: string,
+    today: string,
+  ): Promise<boolean> {
+    const currentMonth = monthOfDate(today);
+    const activeSchedules = await manager
+      .getRepository(DeliveryFinanceV2InvoiceScheduleEntity)
+      .findBy({ workspaceId, status: 'ACTIVE' });
+    if (activeSchedules.length === 0) return false;
+
+    const dueSchedules = activeSchedules.filter((schedule) => {
+      if (currentMonth < schedule.startMonth) return false;
+      if (schedule.endMonth && currentMonth > schedule.endMonth) return false;
+      if (BigInt(schedule.totalMicros) <= BigInt('0')) return false;
+      const { issueDate } = resolveRecurringInvoiceDates(
+        currentMonth,
+        schedule.billingDayOfMonth,
+        schedule.dueDayOfMonth,
+      );
+      return issueDate <= today;
+    });
+    if (dueSchedules.length === 0) return false;
+
+    const existingCurrentMonthInvoices = await manager
+      .getRepository(DeliveryFinanceV2InvoiceEntity)
+      .findBy({ workspaceId, scheduleMonth: currentMonth });
+    const existingScheduleIds = new Set(
+      existingCurrentMonthInvoices
+        .map((invoice) => invoice.scheduleId)
+        .filter((id): id is string => Boolean(id)),
+    );
+
+    return dueSchedules.some(
+      (schedule) => !existingScheduleIds.has(schedule.id),
+    );
+  }
+
+  private async ensureDueCurrentMonthRecurringInvoices(
+    workspace: WorkspaceEntity,
+    now = new Date(),
+  ): Promise<void> {
+    // Commit due READY invoices without blocking snapshot() on serial React-PDF generation;
+    // downloadInvoicePdf renders on demand and daily cron/commands persist PDFs eagerly.
+    await this.dataSource.transaction(async (manager) => {
+      await this.lockWorkspace(manager, workspace.id, true);
+      const profile = await this.ensureProfile(manager, workspace.id);
+      const resolvedToday = todayIsoDate(now, profile.timezone);
+      const activeSchedules = await manager
+        .getRepository(DeliveryFinanceV2InvoiceScheduleEntity)
+        .find({
+          where: { workspaceId: workspace.id, status: 'ACTIVE' },
+          order: { billingDayOfMonth: 'ASC', clientName: 'ASC' },
+        });
+      await this.createDueCurrentMonthRecurringInvoicesInTransaction(manager, {
+        workspaceId: workspace.id,
+        profile,
+        schedules: activeSchedules,
+        today: resolvedToday,
+        actorMemberId: FINANCE_V2_SYSTEM_ACTOR_ID,
+      });
+    });
+  }
+
+  private async recordInvoicePaymentInTransaction(
+    manager: EntityManager,
+    params: {
+      workspaceId: string;
+      profile: DeliveryFinanceV2ProfileEntity;
+      systemAccounts: Map<string, DeliveryFinanceV2AccountEntity>;
+      invoice: DeliveryFinanceV2InvoiceEntity;
+      paymentDate: string;
+      amountMicros: string;
+      fxRateToAed?: string;
+      notes: string;
+      paymentRefSuffix: string;
+      actorMemberId: string;
+    },
+  ): Promise<DeliveryFinanceV2JournalEntity> {
+    const {
+      workspaceId,
+      profile,
+      systemAccounts,
+      invoice,
+      paymentDate,
+      amountMicros,
+      fxRateToAed,
+      notes,
+      paymentRefSuffix,
+      actorMemberId,
+    } = params;
+
+    if (invoice.status === 'VOID' || invoice.status === 'PAID') {
+      throw new BadRequestException('This invoice is already paid or voided.');
+    }
+    const total = BigInt(invoice.totalMicros);
+    const alreadyPaid = BigInt(invoice.paidMicros);
+    const remaining = total - alreadyPaid;
+    const paymentAmount = BigInt(amountMicros);
+    if (paymentAmount <= BigInt('0')) {
+      throw new BadRequestException(
+        'Payment amount must be greater than zero.',
+      );
+    }
+    if (paymentAmount > remaining) {
+      throw new BadRequestException(
+        'Payment exceeds the remaining invoice balance.',
+      );
+    }
+
+    const cashAccount = await this.ensureCashAccount(
+      manager,
+      workspaceId,
+      invoice.currency,
+    );
+    const revenueAccount = systemAccounts.get('REVENUE:SERVICE')!;
+    const fxAccount = systemAccounts.get('FX:GAIN_LOSS')!;
+    const fxRate = this.resolveFxRate(profile, invoice.currency, fxRateToAed);
+    const aedAmount = convertToAedMicros(
+      paymentAmount,
+      invoice.currency,
+      fxRate,
+    );
+    assertPositiveAed(aedAmount, 'Invoice payment');
+
+    const cashAed = await this.resolveCashInflowCarryingAed(
+      manager,
+      workspaceId,
+      cashAccount,
+      paymentAmount,
+      aedAmount,
+      paymentDate,
+    );
+    assertPositiveAed(cashAed, 'Invoice payment cash carrying amount');
+
+    const lines: FinanceV2JournalLineDraft[] = [
+      {
+        accountId: cashAccount.id,
+        debitAedMicros: cashAed,
+        creditAedMicros: BigInt('0'),
+        currency: invoice.currency,
+        originalSignedMicros: paymentAmount,
+      },
+      {
+        accountId: revenueAccount.id,
+        debitAedMicros: BigInt('0'),
+        creditAedMicros: aedAmount,
+        currency: invoice.currency,
+        originalSignedMicros: -paymentAmount,
+      },
+    ];
+    this.appendFxSpreadLines(lines, fxAccount.id, cashAed, aedAmount);
+
+    const journal = await this.postJournal(manager, {
+      workspaceId,
+      entryDate: paymentDate,
+      entryType: 'INVOICE_PAYMENT',
+      category: 'SERVICE_REVENUE',
+      title: `Payment — ${invoice.invoiceNumber} (${invoice.clientName})`,
+      notes,
+      currency: invoice.currency,
+      amountMicros: paymentAmount,
+      fxRateToAed: fxRate,
+      aedAmountMicros: aedAmount,
+      fundingAccountId: cashAccount.id,
+      targetAccountId: revenueAccount.id,
+      projectId: invoice.projectId,
+      sourceRefType: 'INVOICE_PAYMENT',
+      sourceRefId: `${invoice.id}:${paymentRefSuffix}`,
+      createdBy: actorMemberId,
+      lines,
+    });
+
+    const nextPaid = alreadyPaid + paymentAmount;
+    invoice.paidMicros = nextPaid.toString();
+    invoice.status = nextPaid >= total ? 'PAID' : 'PARTIALLY_PAID';
+    await manager.getRepository(DeliveryFinanceV2InvoiceEntity).save(invoice);
 
     return journal;
   }
@@ -2095,18 +2371,30 @@ export class DeliveryFinanceV2Service {
         const profile = await this.ensureProfile(manager, workspace.id);
         await this.ensureSystemAccounts(manager, workspace.id);
 
-        if (
-          allowBackfillCheck &&
-          (await this.hasUnsyncedClientBusinessBilling(
-            manager,
-            workspace.id,
-            profile.lockedThroughDate,
-          ))
-        ) {
-          return { __needsClientBillingBackfill: true as const };
+        const today = todayIsoDate(now, profile.timezone);
+
+        if (allowBackfillCheck) {
+          const needsClientBillingBackfill =
+            await this.hasUnsyncedClientBusinessBilling(
+              manager,
+              workspace.id,
+              profile.lockedThroughDate,
+            );
+          const needsDueRecurringInvoices =
+            await this.hasDueCurrentMonthRecurringInvoices(
+              manager,
+              workspace.id,
+              today,
+            );
+          if (needsClientBillingBackfill || needsDueRecurringInvoices) {
+            return {
+              __needsSnapshotSync: true as const,
+              needsClientBillingBackfill,
+              needsDueRecurringInvoices,
+            };
+          }
         }
 
-        const today = todayIsoDate(now, profile.timezone);
         const currentMonth = monthOfDate(today);
         const fromDate = query.fromDate ?? firstDayOfMonth(currentMonth);
         const toDate = query.toDate ?? today;
@@ -2336,6 +2624,7 @@ export class DeliveryFinanceV2Service {
             amountMicros: string;
             aedAmountMicros: string;
             currency: FinanceV2Currency;
+            notes: string;
             status: string;
             reversed: boolean;
           }[]
@@ -2353,6 +2642,7 @@ export class DeliveryFinanceV2Service {
               amountMicros: journal.amountMicros,
               aedAmountMicros: journal.aedAmountMicros,
               currency: journal.currency,
+              notes: journal.notes ?? '',
               status: journal.status,
               reversed: reversedJournalIds.has(journal.id),
             });
@@ -2997,6 +3287,18 @@ export class DeliveryFinanceV2Service {
           }
         }
 
+        const scheduleInvoicesByScheduleId = new Map<
+          string,
+          (typeof enrichedInvoices)[number][]
+        >();
+        for (const invoice of enrichedInvoices) {
+          if (!invoice.scheduleId) continue;
+          const list =
+            scheduleInvoicesByScheduleId.get(invoice.scheduleId) ?? [];
+          list.push(invoice);
+          scheduleInvoicesByScheduleId.set(invoice.scheduleId, list);
+        }
+
         return {
           workspaceId: workspace.id,
           memberId,
@@ -3133,11 +3435,89 @@ export class DeliveryFinanceV2Service {
             createdAt: quote.createdAt.toISOString(),
             updatedAt: quote.updatedAt.toISOString(),
           })),
-          invoiceSchedules: invoiceSchedules.map((schedule) => ({
-            ...schedule,
-            createdAt: schedule.createdAt.toISOString(),
-            updatedAt: schedule.updatedAt.toISOString(),
-          })),
+          invoiceSchedules: invoiceSchedules.map((schedule) => {
+            const linkedInvoices =
+              scheduleInvoicesByScheduleId.get(schedule.id) ?? [];
+            const currentMonthInvoice =
+              linkedInvoices.find(
+                (invoice) => invoice.scheduleMonth === currentMonth,
+              ) ?? null;
+            const latestNonVoidInvoice =
+              [...linkedInvoices]
+                .filter((invoice) => invoice.status !== 'VOID')
+                .sort(
+                  (left, right) =>
+                    right.issueDate.localeCompare(left.issueDate) ||
+                    (right.scheduleMonth ?? '').localeCompare(
+                      left.scheduleMonth ?? '',
+                    ) ||
+                    right.createdAt.localeCompare(left.createdAt),
+                )[0] ?? null;
+            const openInvoices = [...linkedInvoices]
+              .filter(
+                (invoice) =>
+                  invoice.status !== 'VOID' &&
+                  BigInt(invoice.outstandingMicros) > BigInt('0'),
+              )
+              .sort((left, right) => {
+                const leftIsCurrent = left.scheduleMonth === currentMonth;
+                const rightIsCurrent = right.scheduleMonth === currentMonth;
+                if (leftIsCurrent !== rightIsCurrent) {
+                  return leftIsCurrent ? -1 : 1;
+                }
+                return (
+                  (right.scheduleMonth ?? '').localeCompare(
+                    left.scheduleMonth ?? '',
+                  ) || right.issueDate.localeCompare(left.issueDate)
+                );
+              })
+              .map((invoice) => ({
+                id: invoice.id,
+                invoiceNumber: invoice.invoiceNumber,
+                scheduleMonth: invoice.scheduleMonth,
+                issueDate: invoice.issueDate,
+                dueDate: invoice.dueDate,
+                currency: invoice.currency,
+                totalMicros: invoice.totalMicros,
+                paidMicros: invoice.paidMicros,
+                outstandingMicros: invoice.outstandingMicros,
+                overdueDays: invoice.overdueDays,
+                status: invoice.status,
+                payments: invoice.payments,
+              }));
+            const currentMonthNonVoid =
+              currentMonthInvoice && currentMonthInvoice.status !== 'VOID'
+                ? currentMonthInvoice
+                : null;
+            return {
+              ...schedule,
+              currentMonth,
+              currentMonthInvoiceId: currentMonthInvoice?.id ?? null,
+              currentMonthInvoiceNumber:
+                currentMonthInvoice?.invoiceNumber ?? null,
+              currentMonthCurrency:
+                currentMonthNonVoid?.currency ??
+                currentMonthInvoice?.currency ??
+                null,
+              currentMonthIssueDate: currentMonthInvoice?.issueDate ?? null,
+              currentMonthDueDate: currentMonthInvoice?.dueDate ?? null,
+              currentMonthStatus: currentMonthInvoice
+                ? currentMonthInvoice.status
+                : ('NOT_INVOICED' as const),
+              currentMonthTotalMicros: currentMonthNonVoid?.totalMicros ?? null,
+              currentMonthPaidMicros: currentMonthNonVoid?.paidMicros ?? '0',
+              currentMonthOutstandingMicros:
+                currentMonthNonVoid?.outstandingMicros ?? '0',
+              currentMonthOverdueDays: currentMonthNonVoid?.overdueDays ?? 0,
+              currentMonthVoidReason: currentMonthInvoice?.voidReason ?? null,
+              currentMonthPayments: currentMonthNonVoid?.payments ?? [],
+              latestInvoiceDate: latestNonVoidInvoice?.issueDate ?? null,
+              latestInvoiceNumber: latestNonVoidInvoice?.invoiceNumber ?? null,
+              openInvoices,
+              createdAt: schedule.createdAt.toISOString(),
+              updatedAt: schedule.updatedAt.toISOString(),
+            };
+          }),
           invoices: sortedInvoices.slice(0, 250),
           totalInvoicesCount: sortedInvoices.length,
           aiSpendCandidates,
@@ -3154,11 +3534,16 @@ export class DeliveryFinanceV2Service {
       });
 
     const firstPass = await readOnce(true);
-    if ('__needsClientBillingBackfill' in firstPass) {
-      await this.backfillUnsyncedClientBusinessBilling(workspace, memberId);
+    if ('__needsSnapshotSync' in firstPass) {
+      if (firstPass.needsClientBillingBackfill) {
+        await this.backfillUnsyncedClientBusinessBilling(workspace, memberId);
+      }
+      if (firstPass.needsDueRecurringInvoices) {
+        await this.ensureDueCurrentMonthRecurringInvoices(workspace, now);
+      }
       const secondPass = await readOnce(false);
-      if ('__needsClientBillingBackfill' in secondPass) {
-        throw new Error('Unexpected Finance V2 backfill state.');
+      if ('__needsSnapshotSync' in secondPass) {
+        throw new Error('Unexpected Finance V2 snapshot sync state.');
       }
       return secondPass;
     }
@@ -3214,10 +3599,10 @@ export class DeliveryFinanceV2Service {
 
     // Track post-commit side effects (PDF persistence & BullMQ emails) so external I/O
     // NEVER executes inside an open DB transaction or before commit!
-    let postCommitInvoicePdf: {
+    const postCommitInvoicePdfs: {
       profile: DeliveryFinanceV2ProfileEntity;
       invoice: DeliveryFinanceV2InvoiceEntity;
-    } | null = null;
+    }[] = [];
     let postCommitEmail:
       | {
           kind: 'QUOTE';
@@ -4112,7 +4497,10 @@ export class DeliveryFinanceV2Service {
                       : 'READY'
                     : 'PARTIALLY_PAID';
                 await invoiceRepo.save(invoice);
-                postCommitInvoicePdf = { profile: { ...profile }, invoice };
+                postCommitInvoicePdfs.push({
+                  profile: { ...profile },
+                  invoice,
+                });
               }
             }
             return { ok: true, journalId: journal.id };
@@ -4233,7 +4621,10 @@ export class DeliveryFinanceV2Service {
                       : 'READY'
                     : 'PARTIALLY_PAID';
                 await invoiceRepo.save(invoice);
-                postCommitInvoicePdf = { profile: { ...profile }, invoice };
+                postCommitInvoicePdfs.push({
+                  profile: { ...profile },
+                  invoice,
+                });
               }
             }
             return {
@@ -5209,7 +5600,7 @@ export class DeliveryFinanceV2Service {
                 createdBy: memberId,
               });
               await invoiceRepo.save(invoice);
-              postCommitInvoicePdf = { profile: { ...profile }, invoice };
+              postCommitInvoicePdfs.push({ profile: { ...profile }, invoice });
 
               quote.status = 'CONVERTED';
               quote.convertedInvoiceId = invoice.id;
@@ -5256,10 +5647,30 @@ export class DeliveryFinanceV2Service {
               quote.convertedScheduleId = schedule.id;
               await quoteRepo.save(quote);
 
+              const autoCreated =
+                await this.createDueCurrentMonthRecurringInvoicesInTransaction(
+                  manager,
+                  {
+                    workspaceId: workspace.id,
+                    profile,
+                    schedules: [schedule],
+                    today,
+                    actorMemberId: memberId,
+                  },
+                );
+              postCommitInvoicePdfs.push(...autoCreated);
+
               return {
                 ok: true,
                 quoteId: quote.id,
                 scheduleId: schedule.id,
+                ...(autoCreated[0]
+                  ? {
+                      autoCreatedInvoiceId: autoCreated[0].invoice.id,
+                      autoCreatedInvoiceNumber:
+                        autoCreated[0].invoice.invoiceNumber,
+                    }
+                  : {}),
               };
             }
           }
@@ -5272,7 +5683,7 @@ export class DeliveryFinanceV2Service {
             );
             if (input.dueDate < input.issueDate) {
               throw new BadRequestException(
-                'Invoice due date cannot be earlier than the issue date.',
+                'Invoice due date cannot be earlier than the invoiced date.',
               );
             }
             const totals = calculateDocumentLineTotals(
@@ -5294,13 +5705,44 @@ export class DeliveryFinanceV2Service {
                 id: input.id,
               });
               if (!existing) throw new NotFoundException('Invoice not found.');
-              if (
-                BigInt(existing.paidMicros) > BigInt('0') ||
-                existing.status === 'VOID'
-              ) {
+              if (existing.status === 'VOID') {
                 throw new BadRequestException(
-                  'Paid or voided invoices cannot be edited.',
+                  'Voided invoices cannot be edited.',
                 );
+              }
+              if (existing.status === 'PAID') {
+                throw new BadRequestException(
+                  'Fully paid invoices cannot be edited. Void or reverse a payment first if you need to adjust it.',
+                );
+              }
+              const existingPaidMicros = BigInt(existing.paidMicros);
+              if (existingPaidMicros > BigInt('0')) {
+                if (input.currency !== existing.currency) {
+                  throw new BadRequestException(
+                    'Currency cannot be changed after payments have been recorded.',
+                  );
+                }
+                if (
+                  input.companyId !== undefined &&
+                  input.companyId !== existing.companyId
+                ) {
+                  throw new BadRequestException(
+                    'Client link cannot be changed after payments have been recorded.',
+                  );
+                }
+                if (
+                  input.projectId !== undefined &&
+                  input.projectId !== existing.projectId
+                ) {
+                  throw new BadRequestException(
+                    'Project cannot be changed after payments have been recorded.',
+                  );
+                }
+                if (BigInt(totals.totalMicros) < existingPaidMicros) {
+                  throw new BadRequestException(
+                    'Invoice total cannot be lower than the amount already received.',
+                  );
+                }
               }
               existing.clientName = input.clientName;
               existing.clientEmail = input.clientEmail;
@@ -5318,6 +5760,12 @@ export class DeliveryFinanceV2Service {
               existing.subtotalMicros = totals.subtotalMicros;
               existing.discountTotalMicros = totals.discountTotalMicros;
               existing.totalMicros = totals.totalMicros;
+              if (existingPaidMicros > BigInt('0')) {
+                existing.status =
+                  existingPaidMicros >= BigInt(totals.totalMicros)
+                    ? 'PAID'
+                    : 'PARTIALLY_PAID';
+              }
               if (input.notes !== undefined) {
                 existing.notes = input.notes;
               }
@@ -5380,7 +5828,7 @@ export class DeliveryFinanceV2Service {
               });
             }
             await repo.save(invoice);
-            postCommitInvoicePdf = { profile: { ...profile }, invoice };
+            postCommitInvoicePdfs.push({ profile: { ...profile }, invoice });
             return {
               ok: true,
               invoiceId: invoice.id,
@@ -5460,9 +5908,24 @@ export class DeliveryFinanceV2Service {
                   id: deterministicId,
                 });
                 if (existingIdempotentSchedule) {
+                  const existingCurrentMonthInvoice = await manager
+                    .getRepository(DeliveryFinanceV2InvoiceEntity)
+                    .findOneBy({
+                      workspaceId: workspace.id,
+                      scheduleId: existingIdempotentSchedule.id,
+                      scheduleMonth: monthOfDate(today),
+                    });
                   return {
                     ok: true,
                     scheduleId: existingIdempotentSchedule.id,
+                    ...(existingCurrentMonthInvoice &&
+                    existingCurrentMonthInvoice.status !== 'VOID'
+                      ? {
+                          autoCreatedInvoiceId: existingCurrentMonthInvoice.id,
+                          autoCreatedInvoiceNumber:
+                            existingCurrentMonthInvoice.invoiceNumber,
+                        }
+                      : {}),
                     idempotent: true,
                   };
                 }
@@ -5491,7 +5954,29 @@ export class DeliveryFinanceV2Service {
               });
               await repo.save(schedule);
             }
-            return { ok: true, scheduleId: schedule.id };
+            const autoCreated =
+              await this.createDueCurrentMonthRecurringInvoicesInTransaction(
+                manager,
+                {
+                  workspaceId: workspace.id,
+                  profile,
+                  schedules: [schedule],
+                  today,
+                  actorMemberId: memberId,
+                },
+              );
+            postCommitInvoicePdfs.push(...autoCreated);
+            return {
+              ok: true,
+              scheduleId: schedule.id,
+              ...(autoCreated[0]
+                ? {
+                    autoCreatedInvoiceId: autoCreated[0].invoice.id,
+                    autoCreatedInvoiceNumber:
+                      autoCreated[0].invoice.invoiceNumber,
+                  }
+                : {}),
+            };
           }
 
           case 'setInvoiceScheduleStatus': {
@@ -5509,10 +5994,31 @@ export class DeliveryFinanceV2Service {
             }
             schedule.status = input.status;
             await repo.save(schedule);
+            const autoCreated =
+              schedule.status === 'ACTIVE'
+                ? await this.createDueCurrentMonthRecurringInvoicesInTransaction(
+                    manager,
+                    {
+                      workspaceId: workspace.id,
+                      profile,
+                      schedules: [schedule],
+                      today,
+                      actorMemberId: memberId,
+                    },
+                  )
+                : [];
+            postCommitInvoicePdfs.push(...autoCreated);
             return {
               ok: true,
               scheduleId: schedule.id,
               status: schedule.status,
+              ...(autoCreated[0]
+                ? {
+                    autoCreatedInvoiceId: autoCreated[0].invoice.id,
+                    autoCreatedInvoiceNumber:
+                      autoCreated[0].invoice.invoiceNumber,
+                  }
+                : {}),
             };
           }
 
@@ -5592,6 +6098,8 @@ export class DeliveryFinanceV2Service {
             const clientFees = operations?.state.clientFees ?? {};
             const supportedCurrencies = new Set<string>(FINANCE_V2_CURRENCIES);
             const uniqueRequestedIds = [...new Set(input.companyIds)];
+            const createdSchedules: DeliveryFinanceV2InvoiceScheduleEntity[] =
+              [];
             const createdScheduleIds: string[] = [];
             let skippedCount = 0;
 
@@ -5652,14 +6160,208 @@ export class DeliveryFinanceV2Service {
               });
               await scheduleRepo.save(schedule);
               scheduledCompanyIds.add(companyId);
+              createdSchedules.push(schedule);
               createdScheduleIds.push(schedule.id);
             }
+
+            const autoCreated =
+              createdSchedules.length > 0
+                ? await this.createDueCurrentMonthRecurringInvoicesInTransaction(
+                    manager,
+                    {
+                      workspaceId: workspace.id,
+                      profile,
+                      schedules: createdSchedules,
+                      today,
+                      actorMemberId: memberId,
+                    },
+                  )
+                : [];
+            postCommitInvoicePdfs.push(...autoCreated);
 
             return {
               ok: true,
               createdCount: createdScheduleIds.length,
               skippedCount,
               scheduleIds: createdScheduleIds,
+              invoicesCreatedCount: autoCreated.length,
+            };
+          }
+
+          case 'issueInvoiceForSchedule': {
+            const scheduleRepo = manager.getRepository(
+              DeliveryFinanceV2InvoiceScheduleEntity,
+            );
+            const schedule = await scheduleRepo.findOneBy({
+              workspaceId: workspace.id,
+              id: input.scheduleId,
+            });
+            if (!schedule) {
+              throw new NotFoundException(
+                'Recurring invoice schedule not found.',
+              );
+            }
+
+            const invoiceRepo = manager.getRepository(
+              DeliveryFinanceV2InvoiceEntity,
+            );
+            const deterministicInvoiceId = input.clientRequestId
+              ? deterministicUuidFromSeed(
+                  `finance-v2:issueInvoiceForSchedule:${workspace.id}:${input.clientRequestId}`,
+                )
+              : null;
+            if (deterministicInvoiceId) {
+              const existingIdempotent = await invoiceRepo.findOneBy({
+                workspaceId: workspace.id,
+                id: deterministicInvoiceId,
+              });
+              if (existingIdempotent) {
+                const existingPayment = input.payment
+                  ? await manager
+                      .getRepository(DeliveryFinanceV2JournalEntity)
+                      .findOneBy({
+                        workspaceId: workspace.id,
+                        sourceRefType: 'INVOICE_PAYMENT',
+                        sourceRefId: `${existingIdempotent.id}:${input.clientRequestId}`,
+                      })
+                  : null;
+                return {
+                  ok: true,
+                  invoiceId: existingIdempotent.id,
+                  invoiceNumber: existingIdempotent.invoiceNumber,
+                  ...(existingPayment
+                    ? {
+                        journalId: existingPayment.id,
+                        voided: existingPayment.status === 'VOID',
+                      }
+                    : {}),
+                  status: existingIdempotent.status,
+                  month: existingIdempotent.scheduleMonth ?? monthOfDate(today),
+                  idempotent: true,
+                };
+              }
+            }
+
+            if (schedule.status !== 'ACTIVE') {
+              throw new BadRequestException(
+                'Resume this recurring invoice schedule before issuing an invoice.',
+              );
+            }
+            const targetMonth = input.month ?? monthOfDate(today);
+            if (targetMonth < schedule.startMonth) {
+              throw new BadRequestException(
+                `This recurring schedule starts in ${schedule.startMonth}.`,
+              );
+            }
+            if (schedule.endMonth && targetMonth > schedule.endMonth) {
+              throw new BadRequestException(
+                `This recurring schedule ended in ${schedule.endMonth}.`,
+              );
+            }
+            if (BigInt(schedule.totalMicros) <= BigInt('0')) {
+              throw new BadRequestException(
+                'Recurring invoice total must be greater than zero.',
+              );
+            }
+
+            const existingForMonth = await invoiceRepo.findOneBy({
+              workspaceId: workspace.id,
+              scheduleId: schedule.id,
+              scheduleMonth: targetMonth,
+            });
+            if (existingForMonth) {
+              if (existingForMonth.status === 'VOID') {
+                throw new BadRequestException(
+                  `The scheduled invoice for ${targetMonth} was voided. Create a one-off invoice in the Invoices tab to re-bill this month.`,
+                );
+              }
+              throw new BadRequestException(
+                `An invoice for ${targetMonth} already exists (${existingForMonth.invoiceNumber}). Record payments directly on that invoice.`,
+              );
+            }
+
+            const defaultDates = resolveRecurringInvoiceDates(
+              targetMonth,
+              schedule.billingDayOfMonth,
+              schedule.dueDayOfMonth,
+            );
+            const issueDate = input.issueDate ?? defaultDates.issueDate;
+            const dueDate =
+              input.dueDate ??
+              (defaultDates.dueDate >= issueDate
+                ? defaultDates.dueDate
+                : issueDate);
+            if (dueDate < issueDate) {
+              throw new BadRequestException(
+                'Invoice due date cannot be earlier than the invoiced date.',
+              );
+            }
+
+            const invoiceNumber = await this.nextDocumentNumber(
+              manager,
+              profile,
+              'INVOICE',
+              issueDate,
+            );
+            const invoice = invoiceRepo.create({
+              id: deterministicInvoiceId ?? randomUUID(),
+              workspaceId: workspace.id,
+              invoiceNumber,
+              scheduleId: schedule.id,
+              scheduleMonth: targetMonth,
+              sourceQuoteId: schedule.sourceQuoteId,
+              clientName: schedule.clientName,
+              clientEmail: schedule.clientEmail,
+              clientAddress: schedule.clientAddress,
+              companyId: schedule.companyId ?? null,
+              projectId: schedule.projectId,
+              currency: schedule.currency,
+              issueDate,
+              dueDate,
+              lineItems: schedule.lineItems,
+              subtotalMicros: schedule.subtotalMicros,
+              discountTotalMicros: schedule.discountTotalMicros,
+              totalMicros: schedule.totalMicros,
+              paidMicros: '0',
+              status: 'READY',
+              pdfStoragePath: null,
+              sentAt: null,
+              sentBy: null,
+              sentVia: null,
+              notes: schedule.notes || profile.defaultInvoiceNotes,
+              voidReason: null,
+              voidedAt: null,
+              createdBy: memberId,
+            });
+            await invoiceRepo.save(invoice);
+
+            let paymentJournal: DeliveryFinanceV2JournalEntity | null = null;
+            if (input.payment) {
+              paymentJournal = await this.recordInvoicePaymentInTransaction(
+                manager,
+                {
+                  workspaceId: workspace.id,
+                  profile,
+                  systemAccounts,
+                  invoice,
+                  paymentDate: input.payment.paymentDate,
+                  amountMicros: input.payment.amountMicros,
+                  fxRateToAed: input.payment.fxRateToAed,
+                  notes: input.payment.notes,
+                  paymentRefSuffix: input.clientRequestId ?? randomUUID(),
+                  actorMemberId: memberId,
+                },
+              );
+            }
+
+            postCommitInvoicePdfs.push({ profile: { ...profile }, invoice });
+            return {
+              ok: true,
+              invoiceId: invoice.id,
+              invoiceNumber: invoice.invoiceNumber,
+              ...(paymentJournal ? { journalId: paymentJournal.id } : {}),
+              status: invoice.status,
+              month: targetMonth,
             };
           }
 
@@ -5745,94 +6447,24 @@ export class DeliveryFinanceV2Service {
                 };
               }
             }
-            if (invoice.status === 'VOID' || invoice.status === 'PAID') {
-              throw new BadRequestException(
-                'This invoice is already paid or voided.',
-              );
-            }
-            const total = BigInt(invoice.totalMicros);
-            const alreadyPaid = BigInt(invoice.paidMicros);
-            const remaining = total - alreadyPaid;
-            const paymentAmount = BigInt(input.amountMicros);
-            if (paymentAmount > remaining) {
-              throw new BadRequestException(
-                'Payment exceeds the remaining invoice balance.',
-              );
-            }
-
-            const cashAccount = await this.ensureCashAccount(
-              manager,
-              workspace.id,
-              invoice.currency,
-            );
-            const revenueAccount = systemAccounts.get('REVENUE:SERVICE')!;
-            const fxAccount = systemAccounts.get('FX:GAIN_LOSS')!;
-            const fxRate = this.resolveFxRate(
-              profile,
-              invoice.currency,
-              input.fxRateToAed,
-            );
-            const aedAmount = convertToAedMicros(
-              paymentAmount,
-              invoice.currency,
-              fxRate,
-            );
-            assertPositiveAed(aedAmount, 'Invoice payment');
-
-            const cashAed = await this.resolveCashInflowCarryingAed(
-              manager,
-              workspace.id,
-              cashAccount,
-              paymentAmount,
-              aedAmount,
-              input.paymentDate,
-            );
-            assertPositiveAed(cashAed, 'Invoice payment cash carrying amount');
-
-            const lines: FinanceV2JournalLineDraft[] = [
-              {
-                accountId: cashAccount.id,
-                debitAedMicros: cashAed,
-                creditAedMicros: BigInt('0'),
-                currency: invoice.currency,
-                originalSignedMicros: paymentAmount,
-              },
-              {
-                accountId: revenueAccount.id,
-                debitAedMicros: BigInt('0'),
-                creditAedMicros: aedAmount,
-                currency: invoice.currency,
-                originalSignedMicros: -paymentAmount,
-              },
-            ];
-            this.appendFxSpreadLines(lines, fxAccount.id, cashAed, aedAmount);
 
             const paymentRefSuffix = input.clientRequestId ?? randomUUID();
-            const journal = await this.postJournal(manager, {
-              workspaceId: workspace.id,
-              entryDate: input.paymentDate,
-              entryType: 'INVOICE_PAYMENT',
-              category: 'SERVICE_REVENUE',
-              title: `Payment — ${invoice.invoiceNumber} (${invoice.clientName})`,
-              notes: input.notes,
-              currency: invoice.currency,
-              amountMicros: paymentAmount,
-              fxRateToAed: fxRate,
-              aedAmountMicros: aedAmount,
-              fundingAccountId: cashAccount.id,
-              targetAccountId: revenueAccount.id,
-              projectId: invoice.projectId,
-              sourceRefType: 'INVOICE_PAYMENT',
-              sourceRefId: `${invoice.id}:${paymentRefSuffix}`,
-              createdBy: memberId,
-              lines,
-            });
-
-            const nextPaid = alreadyPaid + paymentAmount;
-            invoice.paidMicros = nextPaid.toString();
-            invoice.status = nextPaid >= total ? 'PAID' : 'PARTIALLY_PAID';
-            await repo.save(invoice);
-            postCommitInvoicePdf = { profile: { ...profile }, invoice };
+            const journal = await this.recordInvoicePaymentInTransaction(
+              manager,
+              {
+                workspaceId: workspace.id,
+                profile,
+                systemAccounts,
+                invoice,
+                paymentDate: input.paymentDate,
+                amountMicros: input.amountMicros,
+                fxRateToAed: input.fxRateToAed,
+                notes: input.notes,
+                paymentRefSuffix,
+                actorMemberId: memberId,
+              },
+            );
+            postCommitInvoicePdfs.push({ profile: { ...profile }, invoice });
 
             return {
               ok: true,
@@ -5867,17 +6499,21 @@ export class DeliveryFinanceV2Service {
       });
 
       // Execute PDF storage and BullMQ email dispatch strictly AFTER the DB transaction commits.
-      if (postCommitInvoicePdf !== null) {
-        const target = postCommitInvoicePdf as {
-          profile: DeliveryFinanceV2ProfileEntity;
-          invoice: DeliveryFinanceV2InvoiceEntity;
-        };
-        await this.persistInvoicePdf(
-          workspace.id,
-          target.profile,
-          target.invoice,
-          today,
-        );
+      // Isolate best-effort PDF storage failures so committed invoice mutations never return HTTP 500;
+      // downloadInvoicePdf always renders on demand.
+      for (const target of postCommitInvoicePdfs) {
+        try {
+          await this.persistInvoicePdf(
+            workspace.id,
+            target.profile,
+            target.invoice,
+            today,
+          );
+        } catch (error) {
+          this.logger.warn(
+            `Could not render/persist PDF for invoice ${target.invoice.id}: ${error instanceof Error ? error.message : String(error)}`,
+          );
+        }
       }
 
       if (postCommitEmail !== null) {
