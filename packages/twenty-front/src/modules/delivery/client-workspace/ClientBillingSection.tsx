@@ -129,6 +129,7 @@ export const ClientBillingSection = ({
     finance?.fee?.cadence ?? 'MONTHLY',
   );
   const [feeNotes, setFeeNotes] = useState(finance?.fee?.notes ?? '');
+  const [syncFeeToRecurring, setSyncFeeToRecurring] = useState(false);
   const [feeError, setFeeError] = useState<string | null>(null);
 
   // Create invoice (One-off or Recurring) form state — collection is handled in Finance only
@@ -252,17 +253,23 @@ export const ClientBillingSection = ({
   const collectedDisplayText =
     finance.collectedByCurrency.length > 0
       ? formatFinanceAmountMicros(
-          finance.collectedAedMicros !== undefined
-            ? convertAedMicrosToDisplay(
-                finance.collectedAedMicros,
-                displayCurrency,
-                exchangeRates,
-              )
-            : sumMinorTotalsToDisplayMicros(
+          displayCurrency !== 'AED' && !collectedHasOtherCurrency
+            ? sumMinorTotalsToDisplayMicros(
                 finance.collectedByCurrency,
                 displayCurrency,
                 exchangeRates,
-              ),
+              )
+            : finance.collectedAedMicros !== undefined
+              ? convertAedMicrosToDisplay(
+                  finance.collectedAedMicros,
+                  displayCurrency,
+                  exchangeRates,
+                )
+              : sumMinorTotalsToDisplayMicros(
+                  finance.collectedByCurrency,
+                  displayCurrency,
+                  exchangeRates,
+                ),
           displayCurrency,
         )
       : '';
@@ -321,6 +328,7 @@ export const ClientBillingSection = ({
     setFeeAmount(finance.fee ? String(finance.fee.amount / 100) : '');
     setFeeCadence(finance.fee?.cadence ?? 'MONTHLY');
     setFeeNotes(finance.fee?.notes ?? '');
+    setSyncFeeToRecurring(false);
     setFeeError(null);
     setEditingFee(true);
   };
@@ -342,6 +350,60 @@ export const ClientBillingSection = ({
       notes: feeNotes.trim(),
     });
     if (ok) {
+      if (
+        feeCadence === 'MONTHLY' &&
+        syncFeeToRecurring &&
+        recurringSchedules.length === 0
+      ) {
+        try {
+          await mutateFinanceV2({
+            variables: {
+              input: {
+                action: 'saveInvoiceSchedule',
+                clientName: companyName,
+                clientEmail: '',
+                clientAddress: '',
+                companyId,
+                projectId:
+                  hubClient.projects.length === 1
+                    ? hubClient.projects[0].id
+                    : null,
+                currency: isFinanceV2Currency(feeCurrency)
+                  ? feeCurrency
+                  : 'AED',
+                lineItems: [
+                  {
+                    label: t`${companyName} monthly retainer`,
+                    description: '',
+                    quantity: '1',
+                    unitPriceMicros: (BigInt(minor) * 10_000n).toString(),
+                    discountPercent: '0',
+                  },
+                ],
+                billingDayOfMonth: 1,
+                dueDayOfMonth: 17,
+                startMonth: currentMonth,
+                endMonth: null,
+                notes: feeNotes.trim(),
+                clientRequestId: createFinanceV2RequestId(),
+              },
+            },
+          });
+          await onRefreshHub();
+          setEditingFee(false);
+          setStatusMessage(
+            t`Updated agreed fee and added ${companyName} to Finance → Recurring Invoices.`,
+          );
+          return;
+        } catch (error) {
+          setFeeError(
+            error instanceof Error
+              ? error.message
+              : t`Agreed fee saved, but could not add to Finance → Recurring Invoices.`,
+          );
+          return;
+        }
+      }
       setEditingFee(false);
       setStatusMessage(t`Updated agreed fee for ${companyName}.`);
     }
@@ -523,7 +585,7 @@ export const ClientBillingSection = ({
             : t`Created one-off invoice for ${companyName}. It now appears in Finance → Invoices for payment collection.`,
         );
       } else {
-        await mutateFinanceV2({
+        const response = await mutateFinanceV2({
           variables: {
             input: {
               action: 'saveInvoiceSchedule',
@@ -543,14 +605,22 @@ export const ClientBillingSection = ({
             },
           },
         });
+        const autoNumber =
+          typeof response.data?.changeDeliveryFinanceV2
+            ?.autoCreatedInvoiceNumber === 'string'
+            ? response.data.changeDeliveryFinanceV2.autoCreatedInvoiceNumber
+            : null;
         await onRefreshHub();
         closeInvoiceForm();
         setStatusMessage(
-          t`Created recurring invoice schedule for ${companyName}. It now appears in Finance → Recurring Invoices for billing and collection.`,
+          autoNumber
+            ? t`Created recurring invoice schedule for ${companyName} and auto-created ${autoNumber}. Income is recognized only when you enter payments in Finance.`
+            : t`Created recurring invoice schedule for ${companyName}. It now appears in Finance → Recurring Invoices for billing and collection.`,
         );
       }
     } catch (error) {
-      setInvoiceRequestId(createFinanceV2RequestId());
+      // Retain invoiceRequestId across identical retries after network timeouts;
+      // input changes rotate it so edited retries get a fresh key.
       setInvoiceError(
         error instanceof Error
           ? error.message
@@ -752,6 +822,24 @@ export const ClientBillingSection = ({
                       </small>
                     )}
                   {finance.fee.notes && <p>{finance.fee.notes}</p>}
+                  {finance.fee.cadence === 'MONTHLY' &&
+                    recurringSchedules.length === 0 &&
+                    finance.canManage &&
+                    !creatingInvoice && (
+                      <StyledDeliveryRow style={{ marginTop: '8px' }}>
+                        <small>
+                          <Trans>
+                            Not yet linked to Finance → Recurring Invoices.
+                          </Trans>
+                        </small>
+                        <StyledDeliveryButton
+                          type="button"
+                          onClick={() => openInvoiceForm('recurring')}
+                        >
+                          <Trans>Add to Recurring Invoices</Trans>
+                        </StyledDeliveryButton>
+                      </StyledDeliveryRow>
+                    )}
                   {activeFeeError && <p role="alert">{activeFeeError}</p>}
                 </>
               ) : (
@@ -857,6 +945,29 @@ export const ClientBillingSection = ({
                     ? t`Counts as 1/3 per month toward current-month Projected MRR.`
                     : t`Tracked separately as a one-time engagement (excluded from MRR).`}
               </small>
+              {feeCadence === 'MONTHLY' && recurringSchedules.length === 0 && (
+                <label
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '8px',
+                  }}
+                >
+                  <input
+                    type="checkbox"
+                    checked={syncFeeToRecurring}
+                    onChange={(event) =>
+                      setSyncFeeToRecurring(event.target.checked)
+                    }
+                  />
+                  <span>
+                    <Trans>
+                      Also add to Finance → Recurring Invoices (billing day 1,
+                      due day 17)
+                    </Trans>
+                  </span>
+                </label>
+              )}
               {activeFeeError && <p role="alert">{activeFeeError}</p>}
               <StyledDeliveryRow>
                 <StyledDeliveryButton
@@ -882,6 +993,7 @@ export const ClientBillingSection = ({
         {creatingInvoice && finance.canManage && (
           <form
             noValidate
+            onChange={() => setInvoiceRequestId(createFinanceV2RequestId())}
             onSubmit={(event) => void handleCreateInvoice(event)}
           >
             <StyledDeliveryCard>
@@ -967,9 +1079,9 @@ export const ClientBillingSection = ({
                   {invoiceMode === 'one_off' ? (
                     <>
                       <label>
-                        <Trans>Issue date</Trans>
+                        <Trans>Invoiced date</Trans>
                         <input
-                          aria-label={t`Invoice issue date`}
+                          aria-label={t`Invoiced date`}
                           type="date"
                           required
                           value={invoiceIssueDate}
@@ -1146,51 +1258,96 @@ export const ClientBillingSection = ({
             <StyledLedgerList
               aria-label={t`Client recurring invoice schedules`}
             >
-              {recurringSchedules.map((schedule) => (
-                <StyledLedgerRow key={schedule.id}>
-                  <div className="ledger-info">
-                    <StyledDeliveryRow>
-                      <strong>
-                        {schedule.lineItemsSummary || schedule.clientName}
-                      </strong>
-                      <StyledClientTag
-                        data-tone={
-                          schedule.status === 'ACTIVE' ? 'success' : undefined
+              {recurringSchedules.map((schedule) => {
+                const currentPaidMicros =
+                  schedule.currentMonthPaidMicros ?? '0';
+                const currentMonthCurrency =
+                  schedule.currentMonthCurrency ?? schedule.currency;
+                const statusBadge =
+                  schedule.currentMonthStatus === 'PAID'
+                    ? { label: t`Paid this month`, tone: 'success' as const }
+                    : schedule.currentMonthStatus === 'PARTIALLY_PAID'
+                      ? {
+                          label: t`Received ${formatFinanceAmountMicros(
+                            currentPaidMicros,
+                            currentMonthCurrency,
+                          )}`,
+                          tone: 'warning' as const,
                         }
-                      >
-                        {schedule.status}
-                      </StyledClientTag>
-                    </StyledDeliveryRow>
-                    <small>
-                      {t`Creates on day ${schedule.billingDayOfMonth} · Due day ${schedule.dueDayOfMonth} · Since ${schedule.startMonth}`}
-                      {schedule.endMonth
-                        ? ` · ${t`Ends ${schedule.endMonth}`}`
-                        : ''}
-                      {schedule.projectName ? ` · ${schedule.projectName}` : ''}
-                    </small>
-                  </div>
-                  <div className="ledger-right">
-                    <span className="ledger-amount">
-                      {formatFinanceAmountMicros(
-                        schedule.totalMicros,
-                        schedule.currency,
-                      )}
-                      {t`/mo`}
-                    </span>
-                    {schedule.currency !== displayCurrency && (
+                      : schedule.currentMonthStatus === 'VOID'
+                        ? {
+                            label: t`Voided this month`,
+                            tone: undefined,
+                          }
+                        : schedule.currentMonthStatus === 'READY' ||
+                            schedule.currentMonthStatus === 'SENT'
+                          ? {
+                              label: t`Invoiced · Unpaid`,
+                              tone: 'warning' as const,
+                            }
+                          : null;
+                return (
+                  <StyledLedgerRow key={schedule.id}>
+                    <div className="ledger-info">
+                      <StyledDeliveryRow>
+                        <strong>
+                          {schedule.lineItemsSummary || schedule.clientName}
+                        </strong>
+                        <StyledClientTag
+                          data-tone={
+                            schedule.status === 'ACTIVE' ? 'success' : undefined
+                          }
+                        >
+                          {schedule.status}
+                        </StyledClientTag>
+                        {statusBadge && (
+                          <StyledClientTag data-tone={statusBadge.tone}>
+                            {statusBadge.label}
+                          </StyledClientTag>
+                        )}
+                      </StyledDeliveryRow>
                       <small>
-                        {t`≈ ${formatDisplayFromNative(
+                        {schedule.currentMonthStatus === 'VOID' &&
+                        schedule.currentMonthIssueDate
+                          ? t`${formatIsoDateShort(schedule.currentMonthIssueDate)} invoice voided`
+                          : schedule.currentMonthIssueDate
+                            ? t`Invoiced ${formatIsoDateShort(schedule.currentMonthIssueDate)}`
+                            : schedule.latestInvoiceDate
+                              ? t`Last invoiced ${formatIsoDateShort(schedule.latestInvoiceDate)}`
+                              : t`Not invoiced yet`}
+                        {' · '}
+                        {t`Creates on day ${schedule.billingDayOfMonth} · Due day ${schedule.dueDayOfMonth} · Since ${schedule.startMonth}`}
+                        {schedule.endMonth
+                          ? ` · ${t`Ends ${schedule.endMonth}`}`
+                          : ''}
+                        {schedule.projectName
+                          ? ` · ${schedule.projectName}`
+                          : ''}
+                      </small>
+                    </div>
+                    <div className="ledger-right">
+                      <span className="ledger-amount">
+                        {formatFinanceAmountMicros(
                           schedule.totalMicros,
                           schedule.currency,
-                        )}/mo`}
-                      </small>
-                    )}
-                    <Link to={financeRecurringLink}>
-                      <Trans>Manage in Finance →</Trans>
-                    </Link>
-                  </div>
-                </StyledLedgerRow>
-              ))}
+                        )}
+                        {t`/mo`}
+                      </span>
+                      {schedule.currency !== displayCurrency && (
+                        <small>
+                          {t`≈ ${formatDisplayFromNative(
+                            schedule.totalMicros,
+                            schedule.currency,
+                          )}/mo`}
+                        </small>
+                      )}
+                      <Link to={financeRecurringLink}>
+                        <Trans>Manage in Finance →</Trans>
+                      </Link>
+                    </div>
+                  </StyledLedgerRow>
+                );
+              })}
             </StyledLedgerList>
           </StyledDeliveryStack>
         )}
@@ -1250,15 +1407,13 @@ export const ClientBillingSection = ({
                         {isPaidEntry ? (
                           <>
                             {t`Paid ${formatIsoDateShort(resolvedPaidDate)}`}
-                            {entry.category === 'RECEIVABLE' &&
-                            entry.paidDate &&
-                            entry.paidDate !== entry.date
-                              ? ` · ${t`Issued ${formatIsoDateShort(entry.date)}`}`
+                            {entry.category === 'RECEIVABLE'
+                              ? ` · ${t`Invoiced ${formatIsoDateShort(entry.date)}`}`
                               : ''}
                           </>
                         ) : (
                           <>
-                            {formatIsoDateShort(entry.date)}
+                            {t`Invoiced ${formatIsoDateShort(entry.date)}`}
                             {entry.dueDate && isOpenReceivable
                               ? ` · ${t`Due ${formatIsoDateShort(entry.dueDate)}`}`
                               : ''}

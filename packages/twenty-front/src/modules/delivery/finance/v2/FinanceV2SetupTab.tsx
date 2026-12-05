@@ -21,12 +21,14 @@ import {
   StyledFinanceV2ActionGroup,
   StyledFinanceV2FormGrid,
   StyledFinanceV2HeaderRow,
+  StyledFinanceV2HeroGrid,
   StyledFinanceV2LogoPreview,
   StyledFinanceV2Notice,
   StyledFinanceV2Panel,
   StyledFinanceV2Pill,
   StyledFinanceV2SplitGrid,
   StyledFinanceV2Stack,
+  StyledFinanceV2StatCard,
   StyledFinanceV2Table,
   StyledFinanceV2TableWrap,
 } from '@/delivery/finance/v2/finance-v2.styles';
@@ -278,12 +280,20 @@ export const FinanceV2SetupTab = ({
               : 'CASH';
         return { ...entry, openingKind };
       });
-  const activeOpeningNetEquityAed = openingBalanceJournals
-    .filter((entry) => entry.status === 'POSTED' && !entry.isReversed)
-    .reduce((sum, entry) => {
-      const aed = BigInt(entry.aedAmountMicros);
-      return entry.openingKind === 'PERSON_LIABILITY' ? sum - aed : sum + aed;
-    }, 0n);
+  const activeOpeningEntries = openingBalanceJournals.filter(
+    (entry) => entry.status === 'POSTED' && !entry.isReversed,
+  );
+  const openingCashAed = activeOpeningEntries
+    .filter((entry) => entry.openingKind === 'CASH')
+    .reduce((sum, entry) => sum + BigInt(entry.aedAmountMicros), 0n);
+  const openingAssetAed = activeOpeningEntries
+    .filter((entry) => entry.openingKind === 'FIXED_ASSET')
+    .reduce((sum, entry) => sum + BigInt(entry.aedAmountMicros), 0n);
+  const openingLiabilityAed = activeOpeningEntries
+    .filter((entry) => entry.openingKind === 'PERSON_LIABILITY')
+    .reduce((sum, entry) => sum + BigInt(entry.aedAmountMicros), 0n);
+  const activeOpeningNetEquityAed =
+    openingCashAed + openingAssetAed - openingLiabilityAed;
 
   const handleLogoUpload = (event: ChangeEvent<HTMLInputElement>) => {
     setFormError('');
@@ -481,6 +491,43 @@ export const FinanceV2SetupTab = ({
           {formError}
         </StyledFinanceV2Notice>
       )}
+
+      <StyledFinanceV2HeroGrid aria-label={t`Opening balances summary`}>
+        <StyledFinanceV2StatCard data-highlight="true">
+          <small>{t`Net Opening Equity (${displayCurrency})`}</small>
+          <strong>
+            {formatDisplayFromAed(
+              data.openingBalances
+                ? activeOpeningNetEquityAed
+                : data.balanceSheet.openingEquityAedMicros,
+            )}
+          </strong>
+          <p>
+            {t`${activeOpeningEntries.length} posted opening balance entries`}
+          </p>
+        </StyledFinanceV2StatCard>
+        <StyledFinanceV2StatCard>
+          <small>{t`Opening Cash (${displayCurrency})`}</small>
+          <strong>{formatDisplayFromAed(openingCashAed)}</strong>
+          <p>
+            <Trans>Accumulated cash recorded at setup</Trans>
+          </p>
+        </StyledFinanceV2StatCard>
+        <StyledFinanceV2StatCard>
+          <small>{t`Opening Equipment & Assets (${displayCurrency})`}</small>
+          <strong>{formatDisplayFromAed(openingAssetAed)}</strong>
+          <p>
+            <Trans>Capitalized assets recorded at setup</Trans>
+          </p>
+        </StyledFinanceV2StatCard>
+        <StyledFinanceV2StatCard>
+          <small>{t`Opening Liabilities (${displayCurrency})`}</small>
+          <strong>{formatDisplayFromAed(openingLiabilityAed)}</strong>
+          <p>
+            <Trans>Amounts owed to people at setup</Trans>
+          </p>
+        </StyledFinanceV2StatCard>
+      </StyledFinanceV2HeroGrid>
 
       <StyledFinanceV2Panel>
         <form onSubmit={(event) => void handleSaveProfile(event)}>

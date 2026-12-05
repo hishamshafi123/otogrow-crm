@@ -353,6 +353,17 @@ export type ClientHubRecurringSchedule = {
   status: string;
   notes: string;
   lineItemsSummary: string;
+  currentMonthIssueDate: string | null;
+  currentMonthCurrency: string | null;
+  currentMonthStatus:
+    | 'NOT_INVOICED'
+    | 'READY'
+    | 'SENT'
+    | 'PARTIALLY_PAID'
+    | 'PAID'
+    | 'VOID';
+  currentMonthPaidMicros: string;
+  latestInvoiceDate: string | null;
 };
 
 export type ClientHubFinanceSnapshot = {
@@ -454,6 +465,8 @@ const toCurrencyList = (
 export type ClientHubFinanceV2InvoiceSource = {
   id: string;
   invoiceNumber: string;
+  scheduleId?: string | null;
+  scheduleMonth?: string | null;
   clientName: string;
   companyId?: string | null;
   projectId: string | null;
@@ -858,6 +871,33 @@ export const buildClientHubSnapshot = ({
         record.externalReference.startsWith('receivable:') &&
         receivableIds.has(record.externalReference.slice('receivable:'.length));
 
+      const computeBookedAedForInvoice = (
+        invoiceId: string | undefined,
+        fallbackMinor: number,
+        fallbackCurrency: string,
+      ): bigint => {
+        if (invoiceId) {
+          const activeJournals =
+            activePaymentJournalsByInvoiceId.get(invoiceId) ?? [];
+          const bookedFromJournals = activeJournals.reduce(
+            (sum, journal) =>
+              sum +
+              (journal.aedAmountMicros &&
+              BigInt(journal.aedAmountMicros) > BigInt('0')
+                ? BigInt(journal.aedAmountMicros)
+                : minorToAedMicros(
+                    microsToMinorUnits(journal.amountMicros),
+                    journal.currency,
+                  )),
+            BigInt('0'),
+          );
+          if (bookedFromJournals > BigInt('0')) {
+            return bookedFromJournals;
+          }
+        }
+        return minorToAedMicros(fallbackMinor, fallbackCurrency);
+      };
+
       if (
         record.category === 'RECEIVABLE' &&
         record.status !== 'PAID' &&
@@ -869,6 +909,11 @@ export const buildClientHubSnapshot = ({
 
         if (paidMinor > 0) {
           addCurrencyTotal(bucket.collected, record.currency, paidMinor);
+          bucket.collectedAedMicros += computeBookedAedForInvoice(
+            linkedV2Invoice.id,
+            paidMinor,
+            record.currency,
+          );
         }
         if (remainingMinor > 0) {
           addCurrencyTotal(
@@ -1042,7 +1087,13 @@ export const buildClientHubSnapshot = ({
           incomeSyncedJournal?.aedAmountMicros &&
           BigInt(incomeSyncedJournal.aedAmountMicros) > BigInt('0')
             ? BigInt(incomeSyncedJournal.aedAmountMicros)
-            : minorToAedMicros(record.amount, record.currency);
+            : record.category === 'RECEIVABLE' && linkedV2Invoice
+              ? computeBookedAedForInvoice(
+                  linkedV2Invoice.id,
+                  record.amount,
+                  record.currency,
+                )
+              : minorToAedMicros(record.amount, record.currency);
         bucket.collectedAedMicros += bookedAed;
       }
     }
@@ -1216,6 +1267,17 @@ export const buildClientHubSnapshot = ({
     }
 
     // Match Finance V2 recurring invoice schedules to clients by explicit companyId, project, or unique company name.
+    const currentMonth = todayDate.slice(0, 7);
+    const invoicesByScheduleId = new Map<
+      string,
+      ClientHubFinanceV2InvoiceSource[]
+    >();
+    for (const invoice of financeV2Invoices) {
+      if (!invoice.scheduleId) continue;
+      const list = invoicesByScheduleId.get(invoice.scheduleId) ?? [];
+      list.push(invoice);
+      invoicesByScheduleId.set(invoice.scheduleId, list);
+    }
     const scheduleStatusRank = (status: string): number =>
       status === 'ACTIVE' ? 0 : status === 'PAUSED' ? 1 : 2;
     for (const schedule of financeV2InvoiceSchedules) {
@@ -1234,6 +1296,35 @@ export const buildClientHubSnapshot = ({
         ) ??
         null;
       if (!targetCompanyId) continue;
+      const linkedInvoices = invoicesByScheduleId.get(schedule.id) ?? [];
+      const currentMonthInvoice =
+        linkedInvoices.find(
+          (invoice) => invoice.scheduleMonth === currentMonth,
+        ) ?? null;
+      const latestNonVoidInvoice =
+        [...linkedInvoices]
+          .filter((invoice) => invoice.status !== 'VOID')
+          .sort(
+            (left, right) =>
+              right.issueDate.localeCompare(left.issueDate) ||
+              (right.scheduleMonth ?? '').localeCompare(
+                left.scheduleMonth ?? '',
+              ),
+          )[0] ?? null;
+      const validInvoiceStatus = (
+        status: string | undefined,
+      ): ClientHubRecurringSchedule['currentMonthStatus'] => {
+        if (
+          status === 'READY' ||
+          status === 'SENT' ||
+          status === 'PARTIALLY_PAID' ||
+          status === 'PAID' ||
+          status === 'VOID'
+        ) {
+          return status;
+        }
+        return 'NOT_INVOICED';
+      };
       const bucket = getOrCreateFinanceBucket(targetCompanyId);
       bucket.recurringSchedules.push({
         id: schedule.id,
@@ -1250,6 +1341,14 @@ export const buildClientHubSnapshot = ({
         status: schedule.status,
         notes: schedule.notes,
         lineItemsSummary: schedule.lineItemsSummary,
+        currentMonthIssueDate: currentMonthInvoice?.issueDate ?? null,
+        currentMonthCurrency: currentMonthInvoice?.currency ?? null,
+        currentMonthStatus: validInvoiceStatus(currentMonthInvoice?.status),
+        currentMonthPaidMicros:
+          currentMonthInvoice && currentMonthInvoice.status !== 'VOID'
+            ? currentMonthInvoice.paidMicros
+            : '0',
+        latestInvoiceDate: latestNonVoidInvoice?.issueDate ?? null,
       });
     }
 

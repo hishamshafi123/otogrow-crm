@@ -461,6 +461,34 @@ export const financeV2CommandSchema = z.discriminatedUnion('action', [
     .strict(),
   z
     .object({
+      action: z.literal('activateClientRecurringSchedules'),
+      companyIds: z.array(z.uuid()).min(1).max(200),
+      billingDayOfMonth: dayOfMonth.default(1),
+      dueDayOfMonth: dayOfMonth.default(17),
+      startMonth: financeV2MonthSchema,
+    })
+    .strict(),
+  z
+    .object({
+      action: z.literal('issueInvoiceForSchedule'),
+      scheduleId: z.uuid(),
+      month: financeV2MonthSchema.optional(),
+      issueDate: financeV2IsoDateSchema.optional(),
+      dueDate: financeV2IsoDateSchema.optional(),
+      clientRequestId: optionalClientRequestId,
+      payment: z
+        .object({
+          paymentDate: financeV2IsoDateSchema,
+          amountMicros: financeV2PositiveMicrosSchema,
+          fxRateToAed: financeV2FxRateSchema.optional(),
+          notes: optionalText,
+        })
+        .strict()
+        .optional(),
+    })
+    .strict(),
+  z
+    .object({
       action: z.literal('sendInvoiceEmail'),
       invoiceId: z.uuid(),
       toEmail: optionalEmail,

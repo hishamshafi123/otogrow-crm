@@ -701,117 +701,108 @@ export const FinanceV2PayrollTab = ({
         </StyledFinanceV2Notice>
       </StyledFinanceV2Panel>
 
-      {data.payrollSummaries.length > 0 && (
-        <>
-          <StyledFinanceV2HeroGrid>
-            <StyledFinanceV2StatCard data-highlight="true">
+      <StyledFinanceV2HeroGrid>
+        <StyledFinanceV2StatCard data-highlight="true">
+          <small>
+            {t`Total Net Payroll (${displayCurrency}) · ${data.payrollMonth}`}
+          </small>
+          <strong>{formatUnified(unifiedNetTotal)}</strong>
+          <p>
+            {payrollToRevenuePct !== null
+              ? t`${payrollToRevenuePct}% of ${data.payrollMonth} paid revenue (${formatFinanceAmountMicros(payrollMonthRevenueDisplay, displayCurrency)})`
+              : t`No paid revenue recorded in ${data.payrollMonth}`}
+          </p>
+        </StyledFinanceV2StatCard>
+
+        <StyledFinanceV2StatCard>
+          <small>{t`Total Base Salaries (${displayCurrency})`}</small>
+          <strong>{formatUnified(unifiedBaseTotal)}</strong>
+          <p>
+            {pausedHeadcount > 0
+              ? t`${activeHeadcount} active · ${pausedHeadcount} paused excluded`
+              : t`${activeHeadcount} active team member(s)`}
+          </p>
+        </StyledFinanceV2StatCard>
+
+        <StyledFinanceV2StatCard>
+          <small>{t`Leave Deductions (${displayCurrency})`}</small>
+          <strong>
+            {unifiedDeductionTotal > 0n
+              ? `-${formatUnified(unifiedDeductionTotal)}`
+              : formatFinanceAmountMicros('0', displayCurrency)}
+          </strong>
+          <p>
+            <Trans>Unpaid leaves above monthly allowance</Trans>
+          </p>
+        </StyledFinanceV2StatCard>
+
+        <StyledFinanceV2StatCard>
+          <small>{t`Overtime & Bonuses (${displayCurrency})`}</small>
+          <strong>
+            {formatUnified(unifiedOvertimeTotal + unifiedBonusTotal)}
+          </strong>
+          <p>
+            {t`OT ${formatUnified(unifiedOvertimeTotal)} · Bonus ${formatUnified(unifiedBonusTotal)}`}
+          </p>
+        </StyledFinanceV2StatCard>
+      </StyledFinanceV2HeroGrid>
+
+      {data.payrollSummaries.length > 0 && nativeReadinessRows.length > 0 && (
+        <StyledFinanceV2Panel>
+          <StyledFinanceV2HeaderRow>
+            <div>
+              <h3>
+                <Trans>Native Currency Breakdown &amp; Cash Readiness</Trans>
+              </h3>
               <small>
-                {t`Total Net Payroll (${displayCurrency}) · ${data.payrollMonth}`}
+                {hasForeignPayrollCurrency && fxNote
+                  ? t`Converted to ${displayCurrency} using workspace rates · ${fxNote}`
+                  : t`All active salaries are in ${displayCurrency}.`}
               </small>
-              <strong>{formatUnified(unifiedNetTotal)}</strong>
-              <p>
-                {payrollToRevenuePct !== null
-                  ? t`${payrollToRevenuePct}% of ${data.payrollMonth} paid revenue (${formatFinanceAmountMicros(payrollMonthRevenueDisplay, displayCurrency)})`
-                  : t`No paid revenue recorded in ${data.payrollMonth}`}
-              </p>
-            </StyledFinanceV2StatCard>
-
-            <StyledFinanceV2StatCard>
-              <small>{t`Total Base Salaries (${displayCurrency})`}</small>
-              <strong>{formatUnified(unifiedBaseTotal)}</strong>
-              <p>
-                {pausedHeadcount > 0
-                  ? t`${activeHeadcount} active · ${pausedHeadcount} paused excluded`
-                  : t`${activeHeadcount} active team member(s)`}
-              </p>
-            </StyledFinanceV2StatCard>
-
-            <StyledFinanceV2StatCard>
-              <small>{t`Leave Deductions (${displayCurrency})`}</small>
-              <strong>
-                {unifiedDeductionTotal > 0n
-                  ? `-${formatUnified(unifiedDeductionTotal)}`
-                  : formatFinanceAmountMicros('0', displayCurrency)}
-              </strong>
-              <p>
-                <Trans>Unpaid leaves above monthly allowance</Trans>
-              </p>
-            </StyledFinanceV2StatCard>
-
-            <StyledFinanceV2StatCard>
-              <small>{t`Overtime & Bonuses (${displayCurrency})`}</small>
-              <strong>
-                {formatUnified(unifiedOvertimeTotal + unifiedBonusTotal)}
-              </strong>
-              <p>
-                {t`OT ${formatUnified(unifiedOvertimeTotal)} · Bonus ${formatUnified(unifiedBonusTotal)}`}
-              </p>
-            </StyledFinanceV2StatCard>
-          </StyledFinanceV2HeroGrid>
-
-          {nativeReadinessRows.length > 0 && (
-            <StyledFinanceV2Panel>
-              <StyledFinanceV2HeaderRow>
+            </div>
+            <StyledFinanceV2Pill data-tone="info">
+              {t`Unified total: ${formatUnified(unifiedNetTotal)}`}
+            </StyledFinanceV2Pill>
+          </StyledFinanceV2HeaderRow>
+          <StyledFinanceV2ReadinessGrid>
+            {nativeReadinessRows.map((item) => (
+              <StyledFinanceV2ReadinessCard key={item.currency}>
+                <StyledFinanceV2HeaderRow>
+                  <strong>
+                    {item.currency} ({item.count})
+                  </strong>
+                  <StyledFinanceV2Pill
+                    data-tone={item.isCovered ? 'success' : 'danger'}
+                  >
+                    {item.isCovered
+                      ? t`Cash covered`
+                      : t`Shortfall ${formatFinanceAmountMicros(item.shortfallMicros, item.currency)}`}
+                  </StyledFinanceV2Pill>
+                </StyledFinanceV2HeaderRow>
                 <div>
-                  <h3>
-                    <Trans>
-                      Native Currency Breakdown &amp; Cash Readiness
-                    </Trans>
-                  </h3>
-                  <small>
-                    {hasForeignPayrollCurrency && fxNote
-                      ? t`Converted to ${displayCurrency} using workspace rates · ${fxNote}`
-                      : t`All active salaries are in ${displayCurrency}.`}
-                  </small>
-                </div>
-                <StyledFinanceV2Pill data-tone="info">
-                  {t`Unified total: ${formatUnified(unifiedNetTotal)}`}
-                </StyledFinanceV2Pill>
-              </StyledFinanceV2HeaderRow>
-              <StyledFinanceV2ReadinessGrid>
-                {nativeReadinessRows.map((item) => (
-                  <StyledFinanceV2ReadinessCard key={item.currency}>
-                    <StyledFinanceV2HeaderRow>
-                      <strong>
-                        {item.currency} ({item.count})
-                      </strong>
-                      <StyledFinanceV2Pill
-                        data-tone={item.isCovered ? 'success' : 'danger'}
-                      >
-                        {item.isCovered
-                          ? t`Cash covered`
-                          : t`Shortfall ${formatFinanceAmountMicros(item.shortfallMicros, item.currency)}`}
-                      </StyledFinanceV2Pill>
-                    </StyledFinanceV2HeaderRow>
+                  <small>{t`Payroll due:`} </small>
+                  <strong>
+                    {formatFinanceAmountMicros(item.netMicros, item.currency)}
+                  </strong>
+                  {item.currency !== displayCurrency && (
                     <div>
-                      <small>{t`Payroll due:`} </small>
-                      <strong>
+                      <small>
+                        ≈{' '}
                         {formatFinanceAmountMicros(
-                          item.netMicros,
-                          item.currency,
+                          roundMicrosToCents(item.unifiedMicros),
+                          displayCurrency,
                         )}
-                      </strong>
-                      {item.currency !== displayCurrency && (
-                        <div>
-                          <small>
-                            ≈{' '}
-                            {formatFinanceAmountMicros(
-                              roundMicrosToCents(item.unifiedMicros),
-                              displayCurrency,
-                            )}
-                          </small>
-                        </div>
-                      )}
+                      </small>
                     </div>
-                    <small>
-                      {t`Cash on hand (${item.currency}) as of ${data.balanceSheet.asOfDate}: ${formatFinanceAmountMicros(item.cashOnHandMicros, item.currency)}`}
-                    </small>
-                  </StyledFinanceV2ReadinessCard>
-                ))}
-              </StyledFinanceV2ReadinessGrid>
-            </StyledFinanceV2Panel>
-          )}
-        </>
+                  )}
+                </div>
+                <small>
+                  {t`Cash on hand (${item.currency}) as of ${data.balanceSheet.asOfDate}: ${formatFinanceAmountMicros(item.cashOnHandMicros, item.currency)}`}
+                </small>
+              </StyledFinanceV2ReadinessCard>
+            ))}
+          </StyledFinanceV2ReadinessGrid>
+        </StyledFinanceV2Panel>
       )}
 
       {showEmployeeForm && !editingProfileInTable && (

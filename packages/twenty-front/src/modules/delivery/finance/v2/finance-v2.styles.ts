@@ -356,3 +356,38 @@ export const StyledFinanceV2ReadinessCard = styled.div`
   gap: 6px;
   padding: 12px 14px;
 `;
+
+export const StyledFinanceV2CategoryCard = styled.button`
+  background: ${themeCssVariables.background.secondary};
+  border: 1px solid ${themeCssVariables.border.color.light};
+  border-radius: 10px;
+  color: inherit;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  padding: 12px 14px;
+  text-align: left;
+
+  &:hover {
+    border-color: ${themeCssVariables.border.color.strong};
+  }
+
+  &[data-active='true'] {
+    background: ${themeCssVariables.color.transparent.iris2};
+    border-color: ${themeCssVariables.color.transparent.iris6};
+  }
+
+  small {
+    color: ${themeCssVariables.font.color.secondary};
+    font-size: 11px;
+  }
+
+  strong {
+    color: ${themeCssVariables.font.color.primary};
+    font-size: 16px;
+    font-variant-numeric: tabular-nums;
+    font-weight: 700;
+  }
+`;

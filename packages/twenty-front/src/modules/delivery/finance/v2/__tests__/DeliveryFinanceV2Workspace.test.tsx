@@ -1,7 +1,8 @@
+import { useState } from 'react';
 import { Request } from 'cross-fetch';
 import { i18n } from '@lingui/core';
 import { I18nProvider } from '@lingui/react';
-import { render, screen, within } from '@testing-library/react';
+import { act, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { createMemoryRouter, RouterProvider } from 'react-router-dom';
 import { DeliveryFinanceV2Workspace } from '@/delivery/finance/v2/DeliveryFinanceV2Workspace';
@@ -66,6 +67,7 @@ jest.mock('@/delivery/finance/v2/finance-v2.styles', () => ({
   StyledFinanceV2BreakdownHeader: 'span',
   StyledFinanceV2ReadinessGrid: 'div',
   StyledFinanceV2ReadinessCard: 'div',
+  StyledFinanceV2CategoryCard: 'button',
 }));
 
 const sampleSnapshot: FinanceV2Snapshot = {
@@ -967,14 +969,16 @@ describe('DeliveryFinanceV2Workspace (G6 & G8)', () => {
 
     renderWorkspace('/delivery?view=finance&financeView=documents');
 
-    // 1. Inline Mark Paid blocks overpayment above $2,000 outstanding
-    const markPaidBtn = screen.getByRole('button', { name: /Mark Paid/i });
-    const invoicesTable = markPaidBtn.closest('table');
+    // 1. Inline Record Payment starts blank and blocks overpayment above $2,000 outstanding
+    const recordPaymentBtn = screen.getByRole('button', {
+      name: /Record Payment/i,
+    });
+    const invoicesTable = recordPaymentBtn.closest('table');
     expect(invoicesTable).not.toBeNull();
-    await user.click(markPaidBtn);
+    await user.click(recordPaymentBtn);
     const amountPaidInput = screen.getByLabelText(/Amount received \(USD\)/i);
     expect(invoicesTable).toContainElement(amountPaidInput);
-    await user.clear(amountPaidInput);
+    expect(amountPaidInput).toHaveValue('');
     await user.type(amountPaidInput, '2500');
     await user.click(
       screen.getByRole('button', { name: /Confirm Payment Received/i }),
@@ -1912,10 +1916,12 @@ describe('DeliveryFinanceV2Workspace (G6 & G8)', () => {
       screen.getByText(/Liabilities — Money Owed to People \(USD\)/i),
     ).toBeVisible();
 
-    // Setup tab inherits USD for opening balances table & net opening equity total row
+    // Setup tab inherits USD for opening balances hero card & table total row
     await user.click(screen.getByRole('link', { name: /Setup & Exports/i }));
     expect(screen.getByLabelText(/Setup display currency/i)).toHaveValue('USD');
-    expect(screen.getByText(/Net opening equity \(USD\)/i)).toBeVisible();
+    expect(
+      screen.getAllByText(/Net opening equity \(USD\)/i).length,
+    ).toBeGreaterThanOrEqual(2);
   });
 
   it('M11 rework: excludes non-expense reversals from Expenses & Assets, buckets Asset reversals into Asset Purchases, and signs Opening Liabilities in Net Opening Equity', async () => {
@@ -2061,5 +2067,717 @@ describe('DeliveryFinanceV2Workspace (G6 & G8)', () => {
       .getByText('Opening Owed to Founder')
       .closest('table')!;
     expect(within(openTable).getByText(/AED\s*80,000\.00/)).toBeInTheDocument();
+  });
+
+  it('M12: displays totals for all Finance categories (including zero-spend categories) and lets users activate existing clients into Recurring Invoices', async () => {
+    const user = userEvent.setup();
+    const m12Snap = {
+      ...sampleSnapshot,
+      invoiceSchedules: [],
+      clients: [
+        {
+          companyId: '11111111-1111-4111-8111-111111111111',
+          companyName: 'Belfort Studio',
+          defaultProjectId: 'proj-1',
+          defaultProjectName: 'Brand Retainer',
+          fee: {
+            amountMinor: 200000,
+            amountMicros: '2000000000',
+            currency: 'USD' as const,
+            cadence: 'MONTHLY' as const,
+            monthlyEquivalentMicros: '2000000000',
+            notes: 'Due 1st of month',
+          },
+          hasActiveRecurringSchedule: false,
+          recurringScheduleCount: 0,
+          openInvoicesCount: 1,
+        },
+        {
+          companyId: '22222222-2222-4222-8222-222222222222',
+          companyName: 'Desert Bloom',
+          defaultProjectId: null,
+          defaultProjectName: null,
+          fee: null,
+          hasActiveRecurringSchedule: false,
+          recurringScheduleCount: 0,
+          openInvoicesCount: 0,
+        },
+      ],
+    };
+    mockUseQuery.mockReturnValue({
+      data: { deliveryFinanceV2: m12Snap },
+      loading: false,
+      error: undefined,
+      refetch: jest.fn(async () => undefined),
+    });
+
+    renderWorkspace('/delivery?view=finance');
+
+    // Dashboard shows All Finance Categories panel and all standard expense categories (even zero-spend ones like Team meals)
+    const allCategoriesPanel = screen.getByRole('region', {
+      name: /All finance categories summary/i,
+    });
+    expect(
+      within(allCategoriesPanel).getByText(/All Finance Categories \(AED\)/i),
+    ).toBeVisible();
+    expect(
+      within(allCategoriesPanel).getByText(/Recurring Client Invoices/i),
+    ).toBeVisible();
+    expect(
+      within(allCategoriesPanel).getByText(/Active Recurring Bills/i),
+    ).toBeVisible();
+    expect(
+      within(allCategoriesPanel).getByText(/Equipment & Fixed Assets/i),
+    ).toBeVisible();
+    expect(screen.getByText(/Team meals/i)).toBeVisible();
+    expect(screen.getByText(/Office & utilities/i)).toBeVisible();
+
+    // Expenses & Assets renders Totals by Category (AED) in both Ledger & Recurring Bills and AI Costs summary cards
+    await user.click(screen.getByRole('link', { name: /Expenses & Assets/i }));
+    expect(screen.getByText(/Totals by Category \(AED\)/i)).toBeVisible();
+    expect(screen.getByText(/^Direct Expenses \(AED\)$/i)).toBeVisible();
+    expect(screen.getByText(/^Indirect Expenses \(AED\)$/i)).toBeVisible();
+    await user.click(
+      screen.getByRole('button', { name: /Recurring Bills & Salaries/i }),
+    );
+    expect(
+      screen.getByText(/Recurring Totals by Category \(AED\)/i),
+    ).toBeVisible();
+    await user.click(screen.getByRole('button', { name: /AI Costs/i }));
+    expect(screen.getByText(/Pending AI Costs \(AED\)/i)).toBeVisible();
+
+    // Liabilities & Setup show top-level hero summary totals
+    await user.click(
+      screen.getByRole('link', { name: /Liabilities \(People\)/i }),
+    );
+    expect(
+      screen.getByText(/Total Borrowed \/ Paid Personally \(AED\)/i),
+    ).toBeVisible();
+    await user.click(screen.getByRole('link', { name: /Setup & Exports/i }));
+    expect(screen.getByText(/Opening Cash \(AED\)/i)).toBeVisible();
+    expect(
+      screen.getByText(/Opening Equipment & Assets \(AED\)/i),
+    ).toBeVisible();
+
+    // Quotes & Invoices -> Recurring Invoices shows already-added Clients even when 0 schedules exist, and supports 1-click & bulk activation
+    await user.click(screen.getByRole('link', { name: /Quotes & Invoices/i }));
+    await user.click(
+      screen.getByRole('button', { name: /Recurring Invoices \(0\)/i }),
+    );
+    expect(screen.getByText(/Active Monthly Total \(AED\)/i)).toBeVisible();
+    expect(
+      screen.getByText(/Unscheduled Monthly Clients \(AED\)/i),
+    ).toBeVisible();
+    const existingClientsPanel = screen.getByRole('region', {
+      name: /Existing clients not yet in recurring invoices/i,
+    });
+    expect(
+      within(existingClientsPanel).getByText('Belfort Studio'),
+    ).toBeVisible();
+    expect(
+      within(existingClientsPanel).getByText('Desert Bloom'),
+    ).toBeVisible();
+    // 2,000 USD * 3.6725 = AED 7,345.00
+    expect(
+      within(existingClientsPanel).getAllByText(/AED\s*7,345\.00/).length,
+    ).toBeGreaterThanOrEqual(1);
+
+    // 1-click Add to Recurring activates Belfort Studio directly
+    await user.click(
+      within(existingClientsPanel).getByRole('button', {
+        name: /\+ Add to Recurring$/i,
+      }),
+    );
+    expect(mockMutate).toHaveBeenCalledWith({
+      variables: {
+        input: expect.objectContaining({
+          action: 'activateClientRecurringSchedules',
+          companyIds: ['11111111-1111-4111-8111-111111111111'],
+          billingDayOfMonth: 1,
+          dueDayOfMonth: 17,
+          startMonth: '2026-11',
+        }),
+      },
+    });
+  });
+
+  it('M13: shows Invoiced Date beside every invoice, supports blank-by-default installment entry with Fill remaining & notes, partial-paid editing, and direct Recurring Invoices payment / early issue flows', async () => {
+    const user = userEvent.setup();
+    const m13Snap: FinanceV2Snapshot = {
+      ...sampleSnapshot,
+      invoices: [
+        {
+          id: 'inv-part-1',
+          invoiceNumber: 'INV-2026-0010',
+          scheduleId: 'sched-active-1',
+          scheduleMonth: '2026-11',
+          sourceQuoteId: null,
+          clientName: 'Orbit Retail',
+          clientEmail: 'ap@orbit.example',
+          clientAddress: '',
+          projectId: null,
+          currency: 'USD',
+          issueDate: '2026-11-01',
+          dueDate: '2026-11-17',
+          lineItems: [
+            {
+              id: 'li-1',
+              label: 'Monthly Retainer',
+              description: '',
+              quantity: '1',
+              unitPriceMicros: '2500000000',
+              discountPercent: '0',
+              lineTotalMicros: '2500000000',
+            },
+          ],
+          subtotalMicros: '2500000000',
+          discountTotalMicros: '0',
+          totalMicros: '2500000000',
+          paidMicros: '1000000000',
+          outstandingMicros: '1500000000',
+          overdueDays: 7,
+          status: 'PARTIALLY_PAID',
+          pdfStoragePath: null,
+          sentAt: null,
+          sentVia: null,
+          notes: '',
+          voidReason: null,
+          payments: [
+            {
+              journalId: 'j-pay-1',
+              paymentDate: '2026-11-05',
+              amountMicros: '1000000000',
+              aedAmountMicros: '3672500000',
+              currency: 'USD',
+              notes: 'Installment 1 of 2',
+              status: 'POSTED',
+              reversed: false,
+            },
+          ],
+        },
+      ],
+      invoiceSchedules: [
+        {
+          id: 'sched-active-1',
+          companyId: '11111111-1111-4111-8111-111111111111',
+          clientName: 'Orbit Retail',
+          clientEmail: 'ap@orbit.example',
+          clientAddress: '',
+          projectId: null,
+          currency: 'USD',
+          lineItems: [
+            {
+              id: 'li-s1',
+              label: 'Monthly Retainer',
+              description: '',
+              quantity: '1',
+              unitPriceMicros: '2500000000',
+              discountPercent: '0',
+              lineTotalMicros: '2500000000',
+            },
+          ],
+          totalMicros: '2500000000',
+          billingDayOfMonth: 1,
+          dueDayOfMonth: 17,
+          notes: '',
+          startMonth: '2026-10',
+          endMonth: null,
+          status: 'ACTIVE',
+          currentMonth: '2026-11',
+          currentMonthInvoiceId: 'inv-part-1',
+          currentMonthInvoiceNumber: 'INV-2026-0010',
+          currentMonthIssueDate: '2026-11-01',
+          currentMonthDueDate: '2026-11-17',
+          currentMonthStatus: 'PARTIALLY_PAID',
+          currentMonthTotalMicros: '2500000000',
+          currentMonthPaidMicros: '1000000000',
+          currentMonthOutstandingMicros: '1500000000',
+          currentMonthOverdueDays: 7,
+          currentMonthPayments: [
+            {
+              journalId: 'j-pay-1',
+              paymentDate: '2026-11-05',
+              amountMicros: '1000000000',
+              aedAmountMicros: '3672500000',
+              currency: 'USD',
+              notes: 'Installment 1 of 2',
+              status: 'POSTED',
+              reversed: false,
+            },
+          ],
+          latestInvoiceDate: '2026-11-01',
+          latestInvoiceNumber: 'INV-2026-0010',
+          openInvoices: [
+            {
+              id: 'inv-part-1',
+              invoiceNumber: 'INV-2026-0010',
+              scheduleMonth: '2026-11',
+              issueDate: '2026-11-01',
+              dueDate: '2026-11-17',
+              currency: 'USD',
+              totalMicros: '2500000000',
+              paidMicros: '1000000000',
+              outstandingMicros: '1500000000',
+              overdueDays: 7,
+              status: 'PARTIALLY_PAID',
+            },
+            {
+              id: 'inv-oct-1',
+              invoiceNumber: 'INV-2026-0004',
+              scheduleMonth: '2026-10',
+              issueDate: '2026-10-01',
+              dueDate: '2026-10-17',
+              currency: 'USD',
+              totalMicros: '2500000000',
+              paidMicros: '2000000000',
+              outstandingMicros: '500000000',
+              overdueDays: 38,
+              status: 'PARTIALLY_PAID',
+            },
+          ],
+        },
+        {
+          id: 'sched-unbilled-2',
+          companyId: '22222222-2222-4222-8222-222222222222',
+          clientName: 'Solaris Media',
+          clientEmail: 'billing@solaris.example',
+          clientAddress: '',
+          projectId: null,
+          currency: 'AED',
+          lineItems: [
+            {
+              id: 'li-s2',
+              label: 'Retainer',
+              description: '',
+              quantity: '1',
+              unitPriceMicros: '6000000000',
+              discountPercent: '0',
+              lineTotalMicros: '6000000000',
+            },
+          ],
+          totalMicros: '6000000000',
+          billingDayOfMonth: 28,
+          dueDayOfMonth: 30,
+          notes: '',
+          startMonth: '2026-11',
+          endMonth: null,
+          status: 'ACTIVE',
+          currentMonth: '2026-11',
+          currentMonthInvoiceId: null,
+          currentMonthInvoiceNumber: null,
+          currentMonthIssueDate: null,
+          currentMonthDueDate: null,
+          currentMonthStatus: 'NOT_INVOICED',
+          currentMonthTotalMicros: null,
+          currentMonthPaidMicros: '0',
+          currentMonthOutstandingMicros: '0',
+          currentMonthOverdueDays: 0,
+          currentMonthPayments: [],
+          latestInvoiceDate: null,
+          latestInvoiceNumber: null,
+          openInvoices: [],
+        },
+      ],
+    };
+
+    mockUseQuery.mockReturnValue({
+      data: { deliveryFinanceV2: m13Snap },
+      loading: false,
+      error: undefined,
+      refetch: jest.fn(async () => undefined),
+    });
+
+    renderWorkspace('/delivery?view=finance&financeView=documents');
+
+    // 1. Invoices tab shows dedicated Invoiced Date column, Received/Balance Due, and installment note
+    expect(
+      screen.getByRole('columnheader', { name: /Invoiced Date/i }),
+    ).toBeVisible();
+    expect(
+      screen.getByRole('columnheader', { name: /Received \/ Balance Due/i }),
+    ).toBeVisible();
+    expect(screen.getByText(/Installment 1 of 2/i)).toBeVisible();
+
+    // Partially paid invoice allows Edit with locked currency and floor guard below $1,000 paid
+    const invRow = screen.getByText('INV-2026-0010').closest('tr')!;
+    await user.click(within(invRow).getByRole('button', { name: /^Edit$/i }));
+    const editForm = screen.getByText('Edit Invoice').closest('form')!;
+    expect(within(editForm).getByLabelText(/Invoiced date/i)).toHaveValue(
+      '2026-11-01',
+    );
+    expect(within(editForm).getByLabelText(/^Currency$/i)).toBeDisabled();
+    const rateInput = within(editForm).getByDisplayValue('2500');
+    await user.clear(rateInput);
+    await user.type(rateInput, '800');
+    await user.click(
+      within(editForm).getByRole('button', {
+        name: /Update Invoice & Refresh PDF/i,
+      }),
+    );
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      /cannot be lower than the amount already received/i,
+    );
+
+    // Record Payment on Invoices tab starts blank, supports Fill remaining and optional note
+    await user.click(
+      within(invRow).getByRole('button', { name: /Record Payment/i }),
+    );
+    const invAmountInput = screen.getByLabelText(/Amount received \(USD\)/i);
+    expect(invAmountInput).toHaveValue('');
+    await user.click(screen.getByRole('button', { name: /Fill remaining/i }));
+    expect(invAmountInput).toHaveValue('1500');
+    await user.clear(invAmountInput);
+    await user.type(invAmountInput, '500');
+    await user.type(
+      screen.getByLabelText(/Payment note \(optional\)/i),
+      'Installment 2',
+    );
+    await user.click(
+      screen.getByRole('button', { name: /Confirm Payment Received/i }),
+    );
+    expect(mockMutate).toHaveBeenCalledWith({
+      variables: {
+        input: expect.objectContaining({
+          action: 'recordInvoicePayment',
+          invoiceId: 'inv-part-1',
+          amountMicros: '500000000',
+          notes: 'Installment 2',
+        }),
+      },
+    });
+
+    // 2. Recurring Invoices tab shows Received This Month & Remaining This Month hero cards, Invoiced Date column, and direct payment/issue actions
+    await user.click(
+      screen.getByRole('button', { name: /Recurring Invoices \(2\)/i }),
+    );
+    expect(screen.getByText(/Received This Month \(AED\)/i)).toBeVisible();
+    expect(screen.getByText(/Remaining This Month \(AED\)/i)).toBeVisible();
+    expect(
+      screen.getByRole('columnheader', { name: /Invoiced Date/i }),
+    ).toBeVisible();
+    expect(screen.getByText('2026-11-01')).toBeVisible();
+    expect(screen.getByText(/1 prior month invoice\(s\) open/i)).toBeVisible();
+
+    // Applying a payment from Recurring Invoices lets user choose the older open invoice (Oct)
+    const orbitSchedRow = screen.getByText('Orbit Retail').closest('tr')!;
+    await user.click(
+      within(orbitSchedRow).getByRole('button', { name: /Record Payment/i }),
+    );
+    const invoicePicker = screen.getByLabelText(/Apply payment to invoice/i);
+    await user.selectOptions(invoicePicker, 'inv-oct-1');
+    const schedPayInput = screen.getByLabelText(/Amount received \(USD\)/i);
+    expect(schedPayInput).toHaveValue('');
+    await user.type(schedPayInput, '500');
+    await user.click(
+      screen.getByRole('button', { name: /Confirm Payment Received/i }),
+    );
+    expect(mockMutate).toHaveBeenLastCalledWith({
+      variables: {
+        input: expect.objectContaining({
+          action: 'recordInvoicePayment',
+          invoiceId: 'inv-oct-1',
+          amountMicros: '500000000',
+        }),
+      },
+    });
+
+    // Early payment on an un-invoiced recurring schedule (Solaris Media) calls issueInvoiceForSchedule with payment
+    const solarisRow = screen.getByText('Solaris Media').closest('tr')!;
+    await user.click(
+      within(solarisRow).getByRole('button', { name: /Record Payment/i }),
+    );
+    const solarisAmt = screen.getByLabelText(/Amount received \(AED\)/i);
+    expect(solarisAmt).toHaveValue('');
+    await user.type(solarisAmt, '2000');
+    await user.type(
+      screen.getByLabelText(/Payment note \(optional\)/i),
+      'Advance installment',
+    );
+    await user.click(
+      screen.getByRole('button', { name: /Issue Invoice & Record Payment/i }),
+    );
+    expect(mockMutate).toHaveBeenLastCalledWith({
+      variables: {
+        input: expect.objectContaining({
+          action: 'issueInvoiceForSchedule',
+          scheduleId: 'sched-unbilled-2',
+          month: '2026-11',
+          payment: expect.objectContaining({
+            amountMicros: '2000000000',
+            notes: 'Advance installment',
+          }),
+        }),
+      },
+    });
+
+    // Issue Early on an un-invoiced schedule calls issueInvoiceForSchedule without payment
+    await user.click(
+      within(solarisRow).getByRole('button', { name: /Issue Early/i }),
+    );
+    await user.click(screen.getByRole('button', { name: /^Issue Invoice$/i }));
+    expect(mockMutate).toHaveBeenLastCalledWith({
+      variables: {
+        input: expect.objectContaining({
+          action: 'issueInvoiceForSchedule',
+          scheduleId: 'sched-unbilled-2',
+          month: '2026-11',
+        }),
+      },
+    });
+    const lastCallInput =
+      mockMutate.mock.calls[mockMutate.mock.calls.length - 1][0].variables
+        .input;
+    expect(lastCallInput.payment).toBeUndefined();
+  });
+
+  it('M13 rework (H1, H2, H4): uses currentMonthCurrency on currency-edited schedules, protects open payment panels across 30s polls, and locks client/project/currency on PARTIALLY_PAID edits', async () => {
+    const user = userEvent.setup();
+    const initialSnap: FinanceV2Snapshot = {
+      ...sampleSnapshot,
+      projects: [
+        { id: 'proj-a', name: 'Project Alpha' },
+        { id: 'proj-b', name: 'Project Beta' },
+      ],
+      clients: [
+        {
+          companyId: 'comp-a',
+          companyName: 'Orbit Retail',
+          defaultProjectId: 'proj-a',
+          defaultProjectName: 'Project Alpha',
+          fee: {
+            amountMinor: 500000,
+            amountMicros: '5000000000',
+            currency: 'AED',
+            cadence: 'MONTHLY',
+            monthlyEquivalentMicros: '5000000000',
+            notes: '',
+          },
+          hasActiveRecurringSchedule: true,
+          recurringScheduleCount: 1,
+          openInvoicesCount: 1,
+        },
+      ],
+      profile: {
+        ...sampleSnapshot.profile,
+        rateCard: [
+          {
+            id: 'rc-aed',
+            name: 'AED Audit',
+            description: '',
+            defaultRateMicros: '1000000000',
+            currency: 'AED',
+          },
+        ],
+      },
+      invoices: [
+        {
+          id: 'inv-usd-part',
+          companyId: 'comp-a',
+          invoiceNumber: 'INV-2026-0021',
+          scheduleId: null,
+          scheduleMonth: null,
+          sourceQuoteId: null,
+          clientName: 'Orbit Retail',
+          clientEmail: '',
+          clientAddress: '',
+          projectId: 'proj-a',
+          currency: 'USD',
+          issueDate: '2026-11-01',
+          dueDate: '2026-11-17',
+          lineItems: [
+            {
+              id: 'li-u1',
+              label: 'Retainer',
+              description: '',
+              quantity: '1',
+              unitPriceMicros: '2000000000',
+              discountPercent: '0',
+              lineTotalMicros: '2000000000',
+            },
+          ],
+          subtotalMicros: '2000000000',
+          discountTotalMicros: '0',
+          totalMicros: '2000000000',
+          paidMicros: '500000000',
+          outstandingMicros: '1500000000',
+          overdueDays: 7,
+          status: 'PARTIALLY_PAID',
+          pdfStoragePath: null,
+          sentAt: null,
+          sentVia: null,
+          notes: '',
+          voidReason: null,
+          payments: [],
+        },
+      ],
+      invoiceSchedules: [
+        {
+          id: 'sched-fx-edit',
+          companyId: 'comp-a',
+          clientName: 'Currency Edited Client',
+          clientEmail: '',
+          clientAddress: '',
+          projectId: null,
+          // Schedule was edited to USD for future months, while Nov's invoice is still AED 5,000 (2,000 paid, 3,000 left)
+          currency: 'USD',
+          lineItems: [],
+          totalMicros: '1500000000',
+          billingDayOfMonth: 1,
+          dueDayOfMonth: 17,
+          notes: '',
+          startMonth: '2026-10',
+          endMonth: null,
+          status: 'ACTIVE',
+          currentMonth: '2026-11',
+          currentMonthInvoiceId: 'inv-nov-aed',
+          currentMonthInvoiceNumber: 'INV-2026-0050',
+          currentMonthCurrency: 'AED',
+          currentMonthIssueDate: '2026-11-01',
+          currentMonthDueDate: '2026-11-17',
+          currentMonthStatus: 'PARTIALLY_PAID',
+          currentMonthTotalMicros: '5000000000',
+          currentMonthPaidMicros: '2000000000',
+          currentMonthOutstandingMicros: '3000000000',
+          currentMonthOverdueDays: 7,
+          currentMonthPayments: [
+            {
+              journalId: 'j-aed-1',
+              paymentDate: '2026-11-05',
+              amountMicros: '2000000000',
+              aedAmountMicros: '2000000000',
+              currency: 'AED',
+              status: 'POSTED',
+              reversed: false,
+            },
+          ],
+          latestInvoiceDate: '2026-11-01',
+          latestInvoiceNumber: 'INV-2026-0050',
+          openInvoices: [
+            {
+              id: 'inv-nov-aed',
+              invoiceNumber: 'INV-2026-0050',
+              scheduleMonth: '2026-11',
+              issueDate: '2026-11-01',
+              dueDate: '2026-11-17',
+              currency: 'AED',
+              totalMicros: '5000000000',
+              paidMicros: '2000000000',
+              outstandingMicros: '3000000000',
+              overdueDays: 7,
+              status: 'PARTIALLY_PAID',
+            },
+            {
+              id: 'inv-oct-usd',
+              invoiceNumber: 'INV-2026-0030',
+              scheduleMonth: '2026-10',
+              issueDate: '2026-10-01',
+              dueDate: '2026-10-17',
+              currency: 'USD',
+              totalMicros: '1500000000',
+              paidMicros: '0',
+              outstandingMicros: '1500000000',
+              overdueDays: 38,
+              status: 'SENT',
+            },
+          ],
+        },
+      ],
+    };
+
+    let currentSnap = initialSnap;
+    mockUseQuery.mockImplementation(() => ({
+      data: { deliveryFinanceV2: currentSnap },
+      loading: false,
+      error: undefined,
+      refetch: jest.fn(async () => undefined),
+    }));
+
+    const onChanged = jest.fn(async () => undefined);
+    let triggerPoll: (() => void) | null = null;
+    const PollHarness = () => {
+      const [, setPollTick] = useState(0);
+      triggerPoll = () => setPollTick((tick) => tick + 1);
+      return <DeliveryFinanceV2Workspace onChanged={onChanged} />;
+    };
+
+    const router = createMemoryRouter(
+      [{ path: '/delivery', element: <PollHarness /> }],
+      { initialEntries: ['/delivery?view=finance&financeView=documents'] },
+    );
+    render(
+      <I18nProvider i18n={i18n}>
+        <RouterProvider router={router} />
+      </I18nProvider>,
+    );
+
+    // H4: PARTIALLY_PAID edit locks client link, project, and currency even if rate card item in another currency is inserted
+    const partRow = screen.getByText('INV-2026-0021').closest('tr')!;
+    await user.click(within(partRow).getByRole('button', { name: /^Edit$/i }));
+    const editForm = screen.getByText('Edit Invoice').closest('form')!;
+    expect(
+      within(editForm).getByLabelText(/Select existing client/i),
+    ).toBeDisabled();
+    expect(
+      within(editForm).getByLabelText(/Project \(optional\)/i),
+    ).toBeDisabled();
+    expect(within(editForm).getByLabelText(/^Currency$/i)).toBeDisabled();
+    await user.selectOptions(
+      within(editForm).getByLabelText(/Insert from rate card/i),
+      'rc-aed',
+    );
+    expect(within(editForm).getByLabelText(/^Currency$/i)).toHaveValue('USD');
+
+    // H1: Recurring tab formats Received/Remaining in AED (currentMonthCurrency) and sums Remaining as AED 3,000 (not 3,000 USD * 3.6725!)
+    await user.click(
+      screen.getByRole('button', { name: /Recurring Invoices \(1\)/i }),
+    );
+    const schedRow = screen.getByText('Currency Edited Client').closest('tr')!;
+    expect(
+      within(schedRow).getByText(/Received: AED\s*2,000\.00/i),
+    ).toBeVisible();
+    expect(
+      within(schedRow).getByText(/Remaining: AED\s*3,000\.00/i),
+    ).toBeVisible();
+    const remainingCard = screen
+      .getByText(/Remaining This Month \(AED\)/i)
+      .closest('article')!;
+    expect(within(remainingCard).getByText(/AED\s*3,000\.00/)).toBeVisible();
+
+    // H2: Open Record Payment for inv-nov-aed, then simulate 30s poll where inv-nov-aed is paid in another tab
+    await user.click(
+      within(schedRow).getByRole('button', { name: /Record Payment/i }),
+    );
+    expect(
+      screen.getByText(
+        /Record Payment — Currency Edited Client \(INV-2026-0050\)/i,
+      ),
+    ).toBeVisible();
+
+    currentSnap = {
+      ...initialSnap,
+      invoiceSchedules: [
+        {
+          ...initialSnap.invoiceSchedules[0],
+          currentMonthStatus: 'PAID',
+          currentMonthPaidMicros: '5000000000',
+          currentMonthOutstandingMicros: '0',
+          // inv-nov-aed removed; only inv-oct-usd remains open
+          openInvoices: [initialSnap.invoiceSchedules[0].openInvoices![1]],
+        },
+      ],
+    };
+    act(() => {
+      triggerPoll?.();
+    });
+
+    // Must show stale notice instead of silently snapping to inv-oct-usd or Early Issue+Pay!
+    expect(
+      screen.getByText(
+        /The selected invoice was already paid, voided, or updated in another session/i,
+      ),
+    ).toBeVisible();
+    expect(
+      screen.queryByRole('button', { name: /Confirm Payment Received/i }),
+    ).not.toBeInTheDocument();
   });
 });

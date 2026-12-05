@@ -778,6 +778,32 @@ it('directs open client invoices and recurring schedules to Finance for collecti
       status: 'ACTIVE',
       notes: '',
       lineItemsSummary: 'Monthly Growth Retainer',
+      currentMonthIssueDate: '2026-11-01',
+      currentMonthCurrency: 'AED',
+      currentMonthStatus: 'PARTIALLY_PAID',
+      currentMonthPaidMicros: '1000000000',
+      latestInvoiceDate: '2026-11-01',
+    },
+    {
+      id: 'sched-void-2',
+      clientName: 'Current client company',
+      clientEmail: 'billing@acme.com',
+      projectId: SETUP_PROJECT,
+      projectName: 'Acme Retainer',
+      currency: 'USD',
+      totalMicros: '1500000000',
+      billingDayOfMonth: 1,
+      dueDayOfMonth: 15,
+      startMonth: '2026-11',
+      endMonth: null,
+      status: 'ACTIVE',
+      notes: '',
+      lineItemsSummary: 'Paused Add-on Retainer',
+      currentMonthIssueDate: '2026-11-01',
+      currentMonthCurrency: 'USD',
+      currentMonthStatus: 'VOID',
+      currentMonthPaidMicros: '0',
+      latestInvoiceDate: null,
     },
   ];
   mockHubData = fixture;
@@ -794,8 +820,14 @@ it('directs open client invoices and recurring schedules to Finance for collecti
   );
   expect(screen.getByText('Create one-off invoice')).toBeVisible();
 
-  // Recurring schedule is listed with Manage in Finance -> link
+  // Recurring schedule shows its current-month invoiced date, currentMonthCurrency badge (AED even when schedule is USD), and Voided status cleanly
   expect(screen.getByText('Monthly Growth Retainer')).toBeVisible();
+  expect(screen.getByText(/Invoiced .*Nov 1/i)).toBeVisible();
+  expect(screen.getByText(/Received AED\s*1,000\.00/i)).toBeVisible();
+  expect(screen.getByText('Voided this month')).toBeVisible();
+  expect(screen.getByText(/Nov 1.*invoice voided/i)).toBeVisible();
+  // Open invoice entry also displays its invoiced date clearly
+  expect(screen.getByText(/Invoiced .*Nov 20/i)).toBeVisible();
   const manageLinks = screen.getAllByRole('link', {
     name: /Manage in Finance →/i,
   });
