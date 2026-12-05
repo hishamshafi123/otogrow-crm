@@ -106,6 +106,14 @@ export type StudioGeminiConfigSetting = {
   lastError: string | null;
   updatedAt: string;
 };
+export type ClientBrandLogoSetting = {
+  storageKey: string;
+  mimeType: string;
+  sha256: string;
+  fileName: string;
+  sizeBytes: number;
+  updatedAt: string;
+};
 export type DeliveryOperations = {
   serviceCatalog?: string[];
   clientRoster?: {
@@ -114,6 +122,7 @@ export type DeliveryOperations = {
   };
   clientFees?: Record<string, ClientFeeSetting>;
   clientTags?: Record<string, string[]>;
+  clientBrandLogos?: Record<string, ClientBrandLogoSetting>;
   studioHookDefaults?: Record<string, StudioHookDefaultSetting>;
   studioGeminiConfig?: StudioGeminiConfigSetting;
   founderEscalationRouting?: {

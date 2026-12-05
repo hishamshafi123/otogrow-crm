@@ -303,6 +303,8 @@ const roleLabel = (role: string): string => {
       return 'Avatar';
     case 'ENVIRONMENT':
       return 'Environment';
+    case 'BRAND_LOGO':
+      return 'Brand Logo';
     default:
       return role;
   }

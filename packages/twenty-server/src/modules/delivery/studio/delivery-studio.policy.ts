@@ -448,6 +448,49 @@ export const appendEndScreenToVideoSchema = z
   })
   .strict();
 
+export const generateEndScreenVideoSchema = z
+  .object({
+    companyId: z.string().uuid(),
+    projectId: z.string().uuid().nullable().optional(),
+    useBrandLogo: z.boolean().optional(),
+    sampleVideoId: z.string().uuid().nullable().optional(),
+    stylePresetId: z.string().uuid().nullable().optional(),
+    productKitId: z.string().uuid().nullable().optional(),
+    productAssetIds: z.array(z.string().uuid()).max(16).optional(),
+    promoPrompt: z.string().trim().max(4000).optional(),
+    compiledPromptOverride: z.string().trim().max(12000).optional(),
+    modelKey: z
+      .string()
+      .refine((v) => MODEL_KEYS.includes(v), 'Unsupported video model'),
+    routingMode: z
+      .enum(['AUTO_FAILOVER', 'WAVESPEED_ONLY', 'KIE_ONLY'])
+      .optional(),
+    durationSec: z.number().min(2).max(15).optional(),
+    aspectRatio: z.string().trim().max(16).optional(),
+    resolution: z.string().trim().max(16).optional(),
+    generateAudio: z.boolean().optional(),
+    title: z.string().trim().max(200).optional(),
+  })
+  .strict();
+
+export const draftEndScreenPromptSchema = z
+  .object({
+    companyId: z.string().uuid(),
+    projectId: z.string().uuid().nullable().optional(),
+    useBrandLogo: z.boolean().optional(),
+    sampleVideoId: z.string().uuid().nullable().optional(),
+    stylePresetId: z.string().uuid().nullable().optional(),
+    productKitId: z.string().uuid().nullable().optional(),
+    productAssetIds: z.array(z.string().uuid()).max(16).optional(),
+    promoPrompt: z.string().trim().max(4000).optional(),
+    durationSec: z.number().min(2).max(15).optional(),
+    modelKey: z
+      .string()
+      .refine((v) => MODEL_KEYS.includes(v), 'Unsupported video model')
+      .optional(),
+  })
+  .strict();
+
 export const createAutomatedAvatarSchema = z
   .object({
     companyId: z.string().uuid().nullable().optional(),
@@ -506,6 +549,7 @@ export type StudioMediaTokenPayload = {
     | 'studio-asset'
     | 'studio-thumb'
     | 'preset-thumb'
+    | 'brand-logo'
     | 'studio-font';
   id: string;
   subId?: string;

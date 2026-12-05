@@ -992,21 +992,67 @@ export const STARTER_STUDIO_PRESETS: readonly StarterStudioPresetSeed[] = [
     tagsJson: ['environment', 'outdoor', 'lifestyle'],
     isDefault: false,
   },
+  // ===================== STARTER END SCREEN STYLES (END_SCREEN) =====================
   {
     kind: 'END_SCREEN',
-    name: 'Brand Outro / CTA End Card',
+    name: 'Clean Luxury Reveal',
     description:
-      'High-converting vertical outro card with brand logo space, headline, offer badge, and clean CTA button.',
+      'Minimalist studio gradient backdrop, gentle slow-zoom product hero, brand logo lockup at top, crisp promo & CTA pill below.',
     masterPrompt:
-      'Design a crisp, luxury 9:16 vertical social ad end-screen card for {{brand_name}}. Match the brand aesthetic, color palette, and typography cues from any attached reference image. Feature clean, perfectly legible centered typography: headline "{{headline}}", subheadline "{{subheadline}}", offer badge "{{offer_text}}", and a bold call-to-action pill reading "{{cta_text}}". Keep generous breathing room inside mobile safe zones, subtle studio lighting gradient background, sharp graphic polish, zero gibberish or extra watermark text. {{brand_notes}} {{custom_notes}}',
-    configJson: { category: 'Outro', visualAccent: 'amber' },
+      'Ultra-clean minimalist luxury commercial end-screen video. Smooth soft studio backdrop with subtle drifting light sheen. Hero product sits centered in sharp focus with a gentle slow push-in, the exact brand logo locks cleanly in the upper safe zone, and razor-sharp promotional offer and CTA text animate smoothly into the lower third with generous mobile safe-zone margins.',
+    configJson: { category: 'Luxury', visualAccent: 'slate', durationSec: 4 },
     examplesJson: [
-      'Shop the Drop Now',
-      'Limited Restock — Tap Link in Bio',
-      'Free Shipping Today Only',
+      '20% OFF · Code VIP20 · Shop Now',
+      'New Collection Live · Free Shipping',
     ],
-    tagsJson: ['end-screen', 'outro', 'cta'],
+    tagsJson: ['end-screen', 'luxury', 'clean'],
     isDefault: true,
   },
+  {
+    kind: 'END_SCREEN',
+    name: 'Bold Drop / Promo',
+    description:
+      'High-contrast streetwear drop outro with punchy zoom-in on the product, bold discount number callout, and high-impact CTA.',
+    masterPrompt:
+      'Punchy, high-converting streetwear drop end-screen video. Clean dark matte or crisp off-white editorial backdrop with a dynamic snap zoom-in revealing the exact product, crisp brand logo lockup anchored above, bold oversized promo number / offer badge popping cleanly into place, and a high-contrast CTA pill pulsing subtly.',
+    configJson: { category: 'Promo', visualAccent: 'amber', durationSec: 4 },
+    examplesJson: [
+      '30% OFF TODAY ONLY · Code DROP30',
+      'BUY 2 GET 1 FREE · Tap Shop Now',
+    ],
+    tagsJson: ['end-screen', 'promo', 'drop'],
+    isDefault: false,
+  },
+  {
+    kind: 'END_SCREEN',
+    name: 'Editorial Showcase',
+    description:
+      'Warm magazine-style frame with soft drifting studio shadows, refined typography, and calm premium pacing.',
+    masterPrompt:
+      'Refined fashion editorial end-screen video. Warm neutral architectural backdrop with soft natural window light and subtle floating shadow movement. The exact product is presented cleanly like a luxury lookbook still-in-motion while the brand logo and clean promo/CTA typography fade in with effortless editorial restraint.',
+    configJson: { category: 'Editorial', visualAccent: 'iris', durationSec: 5 },
+    examplesJson: [
+      'Autumn Capsule · Limited Stock',
+      'Worldwide Express Shipping · Shop Now',
+    ],
+    tagsJson: ['end-screen', 'editorial', 'fashion'],
+    isDefault: false,
+  },
+  {
+    kind: 'END_SCREEN',
+    name: 'Kinetic Flash Offer',
+    description:
+      'Fast, energetic motion-graphics outro built for paid social — crisp kinetic text reveal for codes, timers, and offers.',
+    masterPrompt:
+      'Fast, ultra-sharp performance ad end-screen video. Sleek modern motion graphics with crisp sliding transitions, hero product framed prominently beside or above a bold promotional discount/code callout, official brand logo locked razor-sharp, and a clean high-visibility CTA button that lands decisively within the first second.',
+    configJson: { category: 'Performance', visualAccent: 'blue', durationSec: 3 },
+    examplesJson: [
+      'FLASH SALE · 25% OFF · Code FLASH25',
+      '48 HOURS ONLY · Free Shipping Over $75',
+    ],
+    tagsJson: ['end-screen', 'kinetic', 'ads'],
+    isDefault: false,
+  },
 ];
+
 

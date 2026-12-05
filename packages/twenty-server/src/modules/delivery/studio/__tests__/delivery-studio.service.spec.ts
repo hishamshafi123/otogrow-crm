@@ -1,4 +1,6 @@
 import * as fs from 'node:fs/promises';
+import * as os from 'node:os';
+import * as path from 'node:path';
 import { Readable } from 'node:stream';
 import { ForbiddenException } from '@nestjs/common';
 import { type DataSource, type EntityManager } from 'typeorm';
@@ -1095,5 +1097,201 @@ describe('DeliveryStudioService', () => {
       }),
     );
   });
+
+  it('manages brand logos per company, drafts end screen prompts with logo/product/sample video tokens, and queues end screen videos with exact-length trim metadata', async () => {
+    const { service, repos, storageDriver, promptAi } = buildHarness();
+
+    const generateEndScreenPromptFromMedia = jest.fn().mockResolvedValue({
+      prompt:
+        '3-second luxury end screen following @video1: reveal @image2 jacket with @image1 Hokuro logo and "20% OFF · CODE DROP20 · hokuro.com" CTA.',
+      source: 'GEMINI' as const,
+      modelId: 'gemini-2.5-flash',
+      summary: 'Drafted end screen prompt with @image1, @image2, and @video1.',
+    });
+    Object.assign(promptAi, { generateEndScreenPromptFromMedia });
+
+    const PROD_IMG_1 = 'cccccccc-cccc-4ccc-8ccc-ccccccccccc1';
+    const PROD_IMG_2 = 'cccccccc-cccc-4ccc-8ccc-ccccccccccc2';
+
+    // Attach two product images to the seeded product kit
+    const kitRepo = repos.get(DeliveryStudioProductKitEntity)!;
+    (kitRepo.store[0] as { assetsJson: unknown[] }).assetsJson = [
+      {
+        id: PROD_IMG_1,
+        label: 'Front View',
+        storageKey: 'kit/front.png',
+        mimeType: 'image/png',
+        sizeBytes: 1024,
+        sha256: 'sha-front',
+        createdAt: '2026-11-27T00:00:00.000Z',
+      },
+      {
+        id: PROD_IMG_2,
+        label: 'Back Detail',
+        storageKey: 'kit/back.png',
+        mimeType: 'image/png',
+        sizeBytes: 1024,
+        sha256: 'sha-back',
+        createdAt: '2026-11-27T00:00:00.000Z',
+      },
+    ];
+
+    // Configure provider key so video job queueing succeeds
+    await service.saveProviderConfig(makeAuth(), {
+      wavespeedApiKey: 'ws_test_1234567890abcdef',
+    });
+
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'studio-logo-test-'));
+    try {
+      const logoV1Path = path.join(tmpDir, 'hokuro-logo.png');
+      const logoV2Path = path.join(tmpDir, 'hokuro-logo-v2.png');
+      const v1Bytes = Buffer.from('fake-png-logo-v1');
+      const v2Bytes = Buffer.from('fake-png-logo-v2');
+      await fs.writeFile(logoV1Path, v1Bytes);
+      await fs.writeFile(logoV2Path, v2Bytes);
+
+      // 1. Upload brand logo for selected company
+      const uploadedLogo = await service.saveClientBrandLogo(makeAuth(), {
+        companyId: COMPANY_ID,
+        tempFilePath: logoV1Path,
+        originalFileName: 'hokuro-logo.png',
+        mimeType: 'image/png',
+        sizeBytes: v1Bytes.length,
+      });
+      expect(uploadedLogo.companyId).toBe(COMPANY_ID);
+      expect(uploadedLogo.fileName).toBe('hokuro-logo.png');
+      expect(uploadedLogo.logoPath).toContain(
+        `/delivery-studio/media/brand-logo/${COMPANY_ID}`,
+      );
+
+      // 2. Replace brand logo -> deletes previous file safely
+      const replacedLogo = await service.saveClientBrandLogo(makeAuth(), {
+        companyId: COMPANY_ID,
+        tempFilePath: logoV2Path,
+        originalFileName: 'hokuro-logo-v2.png',
+        mimeType: 'image/png',
+        sizeBytes: v2Bytes.length,
+      });
+      expect(replacedLogo.fileName).toBe('hokuro-logo-v2.png');
+      expect(storageDriver.delete).toHaveBeenCalledTimes(1);
+    } finally {
+      await fs.rm(tmpDir, { recursive: true, force: true });
+    }
+
+    // 3. Draft end screen prompt with Brand Logo (@image1) + Product (@image2) + Sample Video (@video1)
+    const drafted = await service.draftEndScreenPrompt(makeAuth(), {
+      companyId: COMPANY_ID,
+      projectId: PROJECT_ID,
+      useBrandLogo: true,
+      sampleVideoId: REF_VIDEO_ID,
+      productKitId: KIT_ID,
+      productAssetIds: [PROD_IMG_1],
+      promoPrompt: '20% OFF · Code DROP20 · hokuro.com',
+      durationSec: 3,
+      modelKey: 'seedance-2.5',
+    });
+
+    expect(drafted.source).toBe('GEMINI');
+    expect(drafted.prompt).toContain('@image1');
+    expect(drafted.prompt).toContain('@image2');
+    expect(drafted.prompt).toContain('@video1');
+    expect(generateEndScreenPromptFromMedia).toHaveBeenCalledWith(
+      expect.objectContaining({
+        usesAtMentionTokens: true,
+        brandName: 'Hokuro Apparel',
+        logoToken: '@image1',
+        productTokens: [{ token: '@image2', label: 'Front View' }],
+        videoToken: '@video1',
+        promoPrompt: '20% OFF · Code DROP20 · hokuro.com',
+        durationSec: 3,
+      }),
+    );
+
+    // 4. Queue 3s End Screen video on seedance-2.5 (API min 4s -> sets trimOutputToSec: 3)
+    const queuedShort = await service.queueEndScreenVideoGeneration(makeAuth(), {
+      companyId: COMPANY_ID,
+      projectId: PROJECT_ID,
+      useBrandLogo: true,
+      sampleVideoId: REF_VIDEO_ID,
+      productKitId: KIT_ID,
+      productAssetIds: [PROD_IMG_1],
+      promoPrompt: '20% OFF · Code DROP20 · hokuro.com',
+      durationSec: 3,
+      modelKey: 'seedance-2.5',
+      aspectRatio: '9:16',
+      resolution: '1080p',
+      generateAudio: false,
+    });
+
+    const jobRepo = repos.get(DeliveryStudioJobEntity)!;
+    const shortJob = jobRepo.store.find(
+      (j) => (j as { id: string }).id === queuedShort.job.id,
+    ) as {
+      jobKind: string;
+      inputPayloadJson: {
+        durationSec: number;
+        requestedDurationSec: number;
+        trimOutputToSec: number | null;
+        brandLogoStorageKey: string | null;
+        referenceVideoId: string | null;
+        productAssetIds: string[] | null;
+        compiledPrompt: string;
+      };
+    };
+
+    expect(shortJob.jobKind).toBe('END_SCREEN_VIDEO');
+    expect(shortJob.inputPayloadJson.requestedDurationSec).toBe(3);
+    expect(shortJob.inputPayloadJson.durationSec).toBe(4);
+    expect(shortJob.inputPayloadJson.trimOutputToSec).toBe(3);
+    expect(shortJob.inputPayloadJson.brandLogoStorageKey).toBeTruthy();
+    expect(shortJob.inputPayloadJson.referenceVideoId).toBe(REF_VIDEO_ID);
+    expect(shortJob.inputPayloadJson.productAssetIds).toEqual([PROD_IMG_1]);
+    expect(shortJob.inputPayloadJson.compiledPrompt).toContain('@image1');
+    expect(shortJob.inputPayloadJson.compiledPrompt).toContain('@image2');
+    expect(shortJob.inputPayloadJson.compiledPrompt).toContain('@video1');
+    expect(shortJob.inputPayloadJson.compiledPrompt).toContain(
+      '20% OFF · Code DROP20 · hokuro.com',
+    );
+
+    // 5. Queue 5s End Screen video on seedance-2.5 -> no trimming needed
+    const queuedExact = await service.queueEndScreenVideoGeneration(makeAuth(), {
+      companyId: COMPANY_ID,
+      projectId: PROJECT_ID,
+      useBrandLogo: false,
+      productKitId: KIT_ID,
+      productAssetIds: [PROD_IMG_1],
+      promoPrompt: 'Shop now at hokuro.com',
+      durationSec: 5,
+      modelKey: 'seedance-2.5',
+      aspectRatio: '9:16',
+      resolution: '720p',
+      generateAudio: false,
+    });
+
+    const exactJob = jobRepo.store.find(
+      (j) => (j as { id: string }).id === queuedExact.job.id,
+    ) as {
+      inputPayloadJson: {
+        durationSec: number;
+        requestedDurationSec: number;
+        trimOutputToSec: number | null;
+        brandLogoStorageKey: string | null;
+        compiledPrompt: string;
+      };
+    };
+    expect(exactJob.inputPayloadJson.requestedDurationSec).toBe(5);
+    expect(exactJob.inputPayloadJson.durationSec).toBe(5);
+    expect(exactJob.inputPayloadJson.trimOutputToSec).toBeNull();
+    expect(exactJob.inputPayloadJson.brandLogoStorageKey).toBeNull();
+    // Without brand logo, product image shifts cleanly to @image1
+    expect(exactJob.inputPayloadJson.compiledPrompt).toContain('@image1');
+    expect(exactJob.inputPayloadJson.compiledPrompt).not.toContain('@image2');
+
+    // 6. Remove brand logo -> deletes file and returns removed: true
+    const removed = await service.removeClientBrandLogo(makeAuth(), COMPANY_ID);
+    expect(removed).toEqual({ removed: true, companyId: COMPANY_ID });
+    expect(storageDriver.delete).toHaveBeenCalledTimes(2);
+  });
 });
+
 

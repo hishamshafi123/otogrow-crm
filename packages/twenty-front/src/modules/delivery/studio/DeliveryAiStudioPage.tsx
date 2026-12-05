@@ -1665,8 +1665,18 @@ export const DeliveryAiStudioPage = () => {
     });
   };
 
+  const endScreenSampleVideos = useMemo(
+    () =>
+      (workspace?.referenceVideos ?? []).filter((v) =>
+        (v.tags ?? []).includes('end-screen-sample'),
+      ),
+    [workspace?.referenceVideos],
+  );
   const referenceVideos = useMemo(
-    () => workspace?.referenceVideos ?? [],
+    () =>
+      (workspace?.referenceVideos ?? []).filter(
+        (v) => !(v.tags ?? []).includes('end-screen-sample'),
+      ),
     [workspace?.referenceVideos],
   );
   const selectedRefVideo = useMemo(
@@ -5247,23 +5257,32 @@ export const DeliveryAiStudioPage = () => {
               </StyledSlotCard>
             </StyledBuilderStack>
           ) : activeTab.stage === 'END_SCREENS' ? (
-            /* ================= END SCREENS BUILDER (IMAGE -> ANIMATE -> APPEND) ================= */
+            /* ================= END SCREENS STUDIO (LOGO + SAMPLE STYLE + PRODUCT -> VIDEO) ================= */
             <DeliveryStudioEndScreensStage
               companyId={activeTab.companyId}
               companyName={selectedClient?.name ?? ''}
               projectId={activeTab.projectId}
-              imageModels={imageModels}
+              brandLogo={workspace?.selectedClientLogo ?? null}
               videoModels={videoModels}
-              defaultImageModel={activeTab.imageModelKey}
               defaultVideoModel={activeTab.videoModelKey}
               routingMode={activeTab.routingMode}
               presets={workspace?.presets ?? []}
+              sampleVideos={endScreenSampleVideos}
+              productKits={garments}
+              activeProductKitId={activeTab.selectedProductKitId}
+              activeProductAssetIds={activeTab.selectedProductAssetIds}
               endScreenImages={workspace?.endScreenImages ?? []}
               endScreenVideos={workspace?.endScreenVideos ?? []}
               generatedVideos={generatedVideos}
               activeJobs={activeJobs}
               selectedVideoAssetId={activeTab.selectedVideoAssetId}
               onRefetch={() => workspaceQuery.refetch()}
+              onSelectProductKit={(kitId, assetIds) => {
+                patchActiveTab({
+                  selectedProductKitId: kitId,
+                  selectedProductAssetIds: assetIds,
+                });
+              }}
               onCreatedAppendedVideo={(assetId) => {
                 patchActiveTab({
                   selectedVideoAssetId: assetId,

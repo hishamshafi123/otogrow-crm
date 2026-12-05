@@ -62,7 +62,7 @@ const compactImageForGemini = async (
 
 export type StudioPromptImageInput = {
   token: string;
-  role: 'CHARACTER_SHEET' | 'PRODUCT' | 'AVATAR' | 'ENVIRONMENT';
+  role: 'CHARACTER_SHEET' | 'PRODUCT' | 'AVATAR' | 'ENVIRONMENT' | 'BRAND_LOGO';
   label: string;
   mimeType: string;
   bytes?: Buffer;
@@ -1402,5 +1402,240 @@ export class DeliveryStudioPromptAiService {
       source: 'FALLBACK',
     };
   }
+
+  async generateEndScreenPromptFromMedia(params: {
+    usesAtMentionTokens: boolean;
+    brandName: string;
+    logoToken: string | null;
+    productTokens: Array<{ token: string; label: string }>;
+    productName: string;
+    videoToken: string | null;
+    sampleVideoAnalysis?: string | null;
+    styleDirection?: string | null;
+    promoPrompt?: string | null;
+    durationSec: number;
+    brandNotes?: string | null;
+    images: StudioPromptImageInput[];
+    overrideApiKey?: string | null;
+    preferredModelId?: string | null;
+  }): Promise<StudioGeneratedVideoPromptResult> {
+    const fallback = buildStructuredFallbackEndScreenPrompt({
+      usesAtMentionTokens: params.usesAtMentionTokens,
+      brandName: params.brandName,
+      logoToken: params.logoToken,
+      productTokens: params.productTokens,
+      productName: params.productName,
+      videoToken: params.videoToken,
+      styleDirection: params.styleDirection,
+      promoPrompt: params.promoPrompt,
+      durationSec: params.durationSec,
+      brandNotes: params.brandNotes,
+    });
+
+    const gemini = this.pickGeminiModel(
+      params.overrideApiKey,
+      params.preferredModelId,
+    );
+    if (!gemini) {
+      return {
+        prompt: fallback,
+        source: 'FALLBACK',
+        modelId: null,
+        summary: 'Structured end-screen prompt built from your selected inputs.',
+      };
+    }
+
+    try {
+      const userParts: Array<
+        | { type: 'text'; text: string }
+        | { type: 'image'; image: Buffer; mediaType: string }
+      > = [];
+
+      let totalInlineBytes = 0;
+      for (const img of params.images) {
+        if (img.bytes && totalInlineBytes + img.bytes.length < MAX_TOTAL_INLINE_BYTES) {
+          const compacted = await compactImageForGemini(img.bytes, img.mimeType);
+          totalInlineBytes += compacted.bytes.length;
+          userParts.push({
+            type: 'text',
+            text: `Asset ${img.token} (${img.role}): ${img.label}`,
+          });
+          userParts.push({
+            type: 'image',
+            image: compacted.bytes,
+            mediaType: compacted.mimeType,
+          });
+        } else if (img.cachedAnalysis) {
+          userParts.push({
+            type: 'text',
+            text: `Asset ${img.token} (${img.role} - ${img.label}): ${img.cachedAnalysis}`,
+          });
+        }
+      }
+
+      const contextLines: string[] = [
+        `Brand: ${params.brandName}`,
+        `Target End Screen Length: ${params.durationSec}s`,
+        params.logoToken
+          ? `Brand Logo Token: ${params.logoToken} (MUST preserve exact logo shape, typography, and color cleanly without redrawing or distorting)`
+          : 'Brand Logo: None attached (display brand name cleanly in typography if needed)',
+        params.productTokens.length > 0
+          ? `Product "${params.productName}" Tokens: ${params.productTokens.map((p) => `${p.token} (${p.label})`).join(', ')}`
+          : 'Product: None attached',
+        params.videoToken
+          ? `Sample Reference End Screen Video Token: ${params.videoToken}`
+          : 'Sample Reference Video: None (generate original clean motion graphics matching the chosen style)',
+      ];
+      if (params.sampleVideoAnalysis?.trim()) {
+        contextLines.push(
+          `Sample Video Motion & Layout Breakdown:\n${params.sampleVideoAnalysis.trim()}`,
+        );
+      }
+      if (params.styleDirection?.trim()) {
+        contextLines.push(`Visual & Motion Style Direction: ${params.styleDirection.trim()}`);
+      }
+      if (params.promoPrompt?.trim()) {
+        contextLines.push(
+          `Exact Promo / Offer / CTA Requested by Operator (preserve EVERY number, code, URL, and CTA word faithfully):\n${params.promoPrompt.trim()}`,
+        );
+      }
+      if (params.brandNotes?.trim()) {
+        contextLines.push(`Brand Notes: ${params.brandNotes.trim()}`);
+      }
+
+      userParts.push({
+        type: 'text',
+        text: `${contextLines.join('\n\n')}\n\nWrite the final plain-text video generation prompt now:`,
+      });
+
+      const response = await generateText({
+        model: gemini.model,
+        system: [
+          'You are an elite commercial motion-graphics director writing prompts for reference-to-video AI models (Seedance 2.5 / Kling / Wan) to create high-converting ecommerce social ad END SCREENS.',
+          'Rules:',
+          '- Start with concise 1-line declarations mapping EVERY provided token accurately (@image1, @image2, @video1, etc.).',
+          '- If a sample video token (@video1) is provided, instruct the model to recreate the exact motion choreography, transitions, layout composition, pacing, and energy of @video1 while completely replacing any old brand, old logo, old product, and old text with the new brand logo, new product images, and new promo/CTA copy.',
+          '- Lock exact fidelity on the brand logo and exact product graphics/colors/silhouette. Never redraw, mirror, or distort the logo or product.',
+          '- Render every promotion number, discount percentage, promo code, website URL, and CTA phrase from the operator cleanly, razor-sharp, centered inside vertical 9:16 mobile safe zones, with zero spelling mistakes, zero extra gibberish text, and rock-steady legibility.',
+          `- Pace the reveal, hero hold, and CTA lockup cleanly to fit ${params.durationSec} seconds.`,
+          '- Keep it crisp and actionable (3–4 short paragraphs max). Output ONLY the plain-text prompt (no markdown headings, no code fences, no preamble).',
+        ].join('\n'),
+        messages: [{ role: 'user', content: userParts }],
+        maxOutputTokens: 900,
+        maxRetries: 0,
+        abortSignal: AbortSignal.timeout(25_000),
+      });
+
+      const cleaned = response.text
+        .trim()
+        .replace(/^```(?:text|markdown)?\s*/i, '')
+        .replace(/\s*```$/, '')
+        .trim();
+
+      if (cleaned.length >= 60) {
+        return {
+          prompt: cleaned,
+          source: 'GEMINI',
+          modelId: gemini.modelId,
+          summary: `Drafted with ${gemini.modelId} using your logo, product, style & promo.`,
+        };
+      }
+    } catch (error) {
+      this.logger.warn(
+        `Gemini end screen prompt drafting failed: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+
+    return {
+      prompt: fallback,
+      source: 'FALLBACK',
+      modelId: gemini.modelId,
+      summary: 'Used structured end-screen prompt template.',
+    };
+  }
 }
+
+export const buildStructuredFallbackEndScreenPrompt = (params: {
+  usesAtMentionTokens: boolean;
+  brandName: string;
+  logoToken: string | null;
+  productTokens: Array<{ token: string; label: string }>;
+  productName: string;
+  videoToken: string | null;
+  styleDirection?: string | null;
+  promoPrompt?: string | null;
+  durationSec: number;
+  brandNotes?: string | null;
+}): string => {
+  const declarations: string[] = [];
+  if (params.logoToken) {
+    declarations.push(
+      `${params.logoToken} is the exact official brand logo of ${params.brandName}.`,
+    );
+  }
+  for (const prod of params.productTokens) {
+    declarations.push(
+      `${prod.token} is the ${prod.label || 'product photo'} of "${params.productName}".`,
+    );
+  }
+  if (params.videoToken) {
+    declarations.push(
+      `${params.videoToken} is the sample end-screen reference video.`,
+    );
+  }
+
+  const prodRefText =
+    params.productTokens.length > 0
+      ? params.productTokens.map((p) => p.token).join(' and ')
+      : null;
+
+  const paragraphs: string[] = [];
+  if (declarations.length > 0) {
+    paragraphs.push(declarations.join(' '));
+  }
+
+  if (params.videoToken) {
+    paragraphs.push(
+      `Create a sleek ${params.durationSec}-second commercial ad end-screen video for ${params.brandName} that faithfully recreates the layout structure, camera moves, animation timing, transitions, and motion-graphics energy of ${params.videoToken}. Completely replace any original brand, logo, product, and text from ${params.videoToken} — do not leave any old logos or old text behind.`,
+    );
+  } else {
+    const styleCopy =
+      params.styleDirection?.trim() ||
+      `Create a sleek, studio-polished ${params.durationSec}-second commercial ad end-screen video for ${params.brandName} with smooth luxury motion graphics, soft studio lighting, subtle drifting sheen, and clean modern pacing.`;
+    paragraphs.push(styleCopy);
+  }
+
+  const visualLocks: string[] = [];
+  if (params.logoToken) {
+    visualLocks.push(
+      `Feature the exact ${params.brandName} logo from ${params.logoToken} locked crisp and legible in the brand header area with zero distortion, warping, or redrawing.`,
+    );
+  }
+  if (prodRefText) {
+    visualLocks.push(
+      `Showcase the exact ${params.productName} from ${prodRefText} as the hero visual — preserve 100% of its true colors, fabric/material texture, silhouette, and graphic print placement without altering or redrawing any details.`,
+    );
+  }
+  if (visualLocks.length > 0) {
+    paragraphs.push(visualLocks.join(' '));
+  }
+
+  const promoCopy = params.promoPrompt?.trim();
+  if (promoCopy) {
+    paragraphs.push(
+      `Display the following promotional offer and call-to-action cleanly and legibly inside mobile safe zones: ${promoCopy}. Render every number, discount percentage, promo code, URL, and CTA word razor-sharp, rock-steady, and accurately spelled with zero gibberish or extra watermark text.`,
+    );
+  } else {
+    paragraphs.push(
+      `Display a crisp, minimal "${params.brandName}" brand lockup and clean "Shop Now" call-to-action pill centered inside mobile safe zones, razor-sharp and completely legible with zero gibberish text.`,
+    );
+  }
+
+  if (params.brandNotes?.trim()) {
+    paragraphs.push(`Brand aesthetic notes: ${params.brandNotes.trim()}`);
+  }
+
+  return paragraphs.join('\n\n');
+};
+
 

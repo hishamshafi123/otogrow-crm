@@ -364,6 +364,33 @@ export class DeliveryStudioResolver {
   }
 
   @Mutation(() => GraphQLJSON)
+  removeDeliveryStudioBrandLogo(
+    @Args('companyId', { type: () => String }) companyId: string,
+  ) {
+    return this.studio.removeClientBrandLogo(
+      getWorkspaceAuthContext(),
+      companyId,
+    );
+  }
+
+  @Mutation(() => GraphQLJSON)
+  draftDeliveryStudioEndScreenPrompt(
+    @Args('input', { type: () => GraphQLJSON }) input: unknown,
+  ) {
+    return this.studio.draftEndScreenPrompt(getWorkspaceAuthContext(), input);
+  }
+
+  @Mutation(() => GraphQLJSON)
+  generateDeliveryStudioEndScreenVideo(
+    @Args('input', { type: () => GraphQLJSON }) input: unknown,
+  ) {
+    return this.studio.queueEndScreenVideoGeneration(
+      getWorkspaceAuthContext(),
+      input,
+    );
+  }
+
+  @Mutation(() => GraphQLJSON)
   generateDeliveryStudioEndScreenImage(
     @Args('input', { type: () => GraphQLJSON }) input: unknown,
   ) {

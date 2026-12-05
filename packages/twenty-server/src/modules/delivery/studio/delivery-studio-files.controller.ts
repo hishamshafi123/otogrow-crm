@@ -465,6 +465,51 @@ export class DeliveryStudioFilesController {
     }
   }
 
+  @Post('brand-logo/upload')
+  @UseInterceptors(
+    FileInterceptor('file', {
+      dest: STUDIO_UPLOAD_TMP,
+      limits: {
+        fileSize: STUDIO_MAX_IMAGE_UPLOAD_BYTES,
+        files: 1,
+        fields: 4,
+      },
+    }),
+  )
+  async uploadBrandLogo(
+    @UploadedFile() file: StudioUploadedFile | undefined,
+    @Body() body: Record<string, string | undefined>,
+  ) {
+    if (!file) {
+      throw new BadRequestException(
+        'Attach a brand logo image (PNG, JPG, or WebP).',
+      );
+    }
+    try {
+      const companyId = body.companyId?.trim() || '';
+      if (!companyId) {
+        throw new BadRequestException('Select a brand before uploading a logo.');
+      }
+      const detected = normalizeImageMime(
+        (await detectFileMime(file.path)) ?? file.mimetype,
+      );
+      if (!STUDIO_ALLOWED_IMAGE_MIMES.has(detected)) {
+        throw new BadRequestException(
+          `Unsupported image format "${detected}". Upload PNG, JPG, or WebP.`,
+        );
+      }
+      return await this.studio.saveClientBrandLogo(getWorkspaceAuthContext(), {
+        companyId,
+        tempFilePath: file.path,
+        originalFileName: file.originalname,
+        mimeType: detected,
+        sizeBytes: file.size,
+      });
+    } finally {
+      await fs.rm(file.path, { force: true }).catch(() => undefined);
+    }
+  }
+
   @Post('fonts/upload')
   @UseInterceptors(
     FileInterceptor('file', {

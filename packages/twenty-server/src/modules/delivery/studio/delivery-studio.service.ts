@@ -64,6 +64,7 @@ import { DeliveryProjectEntity } from 'src/modules/delivery/entities/delivery-pr
 import { readDeliveryKnowledgeContext } from 'src/modules/delivery/knowledge/delivery-knowledge-context';
 import { DeliveryClientSetupSourceService } from 'src/modules/delivery/onboarding/delivery-client-setup-source.service';
 import {
+  type ClientBrandLogoSetting,
   newDeliveryOperations,
   type StudioGeminiConfigSetting,
   type StudioHookDefaultSetting,
@@ -87,8 +88,10 @@ import {
   batchGenerateVideosSchema,
   createAutomatedAvatarSchema,
   createAutomatedEnvironmentSchema,
+  draftEndScreenPromptSchema,
   generateCharacterSheetSchema,
   generateEndScreenImageSchema,
+  generateEndScreenVideoSchema,
   generateVideoSchema,
   importProductFromUrlSchema,
   importProductsFromUrlsSchema,
@@ -108,6 +111,7 @@ import {
 } from 'src/modules/delivery/studio/delivery-studio.policy';
 import { scrapeProductImagesFromUrl } from 'src/modules/delivery/studio/studio-product-url-scraper';
 import {
+  buildStructuredFallbackEndScreenPrompt,
   buildStructuredFallbackVideoPrompt,
   CURATED_GEMINI_PROMPT_MODELS,
   DeliveryStudioPromptAiService,
@@ -200,7 +204,8 @@ export type StudioApiInputMediaRef = {
     | 'product-asset'
     | 'studio-asset'
     | 'studio-thumb'
-    | 'preset-thumb';
+    | 'preset-thumb'
+    | 'brand-logo';
   id: string;
   subId?: string;
 };
@@ -208,7 +213,7 @@ export type StudioApiInputMediaRef = {
 export type StudioApiInputImageRef = {
   index: number;
   token: string;
-  role: 'CHARACTER_SHEET' | 'PRODUCT' | 'AVATAR' | 'ENVIRONMENT';
+  role: 'CHARACTER_SHEET' | 'PRODUCT' | 'AVATAR' | 'ENVIRONMENT' | 'BRAND_LOGO';
   label: string;
   fileName: string;
   mimeType: string;
@@ -400,7 +405,8 @@ export class DeliveryStudioService {
       | 'product-asset'
       | 'studio-asset'
       | 'studio-thumb'
-      | 'preset-thumb',
+      | 'preset-thumb'
+      | 'brand-logo',
     id: string,
     subId?: string,
     cacheVersion?: string | null,
@@ -850,6 +856,13 @@ export class DeliveryStudioService {
       if (
         seed.kind === 'CASTING_PERSONA' &&
         existing.filter((r) => r.kind === 'CASTING_PERSONA').length <= 1 &&
+        !existingNamesByKind.has(`${seed.kind}::${seed.name.toLowerCase()}`)
+      ) {
+        return true;
+      }
+      if (
+        seed.kind === 'END_SCREEN' &&
+        existing.filter((r) => r.kind === 'END_SCREEN').length < 4 &&
         !existingNamesByKind.has(`${seed.kind}::${seed.name.toLowerCase()}`)
       ) {
         return true;
@@ -1559,6 +1572,26 @@ export class DeliveryStudioService {
       ? await this.credits.getMyCredits(auth).catch(() => null)
       : null;
 
+    const brandLogosMap = operations?.state.clientBrandLogos ?? {};
+    const rawSelectedLogo = companyId ? (brandLogosMap[companyId] ?? null) : null;
+    const selectedClientLogo =
+      companyId && rawSelectedLogo?.storageKey
+        ? {
+            companyId,
+            fileName: rawSelectedLogo.fileName,
+            mimeType: rawSelectedLogo.mimeType,
+            sizeBytes: rawSelectedLogo.sizeBytes,
+            updatedAt: rawSelectedLogo.updatedAt,
+            logoPath: this.signedMediaPath(
+              id.workspaceId,
+              'brand-logo',
+              companyId,
+              undefined,
+              rawSelectedLogo.updatedAt,
+            ),
+          }
+        : null;
+
     return {
       isAdmin: actor.isAdmin,
       canManageProviders: actor.isAdmin,
@@ -1576,6 +1609,7 @@ export class DeliveryStudioService {
       selectedClientIsClothingBrand: Boolean(
         selectedClientInfo?.isClothingBrand,
       ),
+      selectedClientLogo,
       presets: scopedPresets.map((p) => this.mapPreset(p)),
       referenceVideos: refVideos.map((rv) =>
         this.mapReferenceVideo(rv, refUsageMap.get(rv.id)),
@@ -5702,6 +5736,61 @@ export class DeliveryStudioService {
             }
           }
 
+          // 1b) Attach connected Brand Logo (@image1 for End Screens) before product images
+          const brandLogoKey =
+            typeof payload.brandLogoStorageKey === 'string'
+              ? payload.brandLogoStorageKey
+              : null;
+          const brandLogoMime =
+            typeof payload.brandLogoMimeType === 'string'
+              ? payload.brandLogoMimeType
+              : 'image/png';
+          const brandLogoSha =
+            typeof payload.brandLogoSha256 === 'string'
+              ? payload.brandLogoSha256
+              : null;
+          const brandLogoFileName =
+            typeof payload.brandLogoFileName === 'string' &&
+            payload.brandLogoFileName.trim()
+              ? payload.brandLogoFileName.trim()
+              : `brand-logo.${extensionForMime(brandLogoMime)}`;
+          if (
+            brandLogoKey &&
+            referenceImages.length < maxRefImages &&
+            (!brandLogoSha || !seenImageShas.has(brandLogoSha))
+          ) {
+            if (brandLogoSha) seenImageShas.add(brandLogoSha);
+            referenceImages.push({
+              sha256:
+                brandLogoSha ??
+                createHash('sha256').update(brandLogoKey).digest('hex'),
+              fileName: brandLogoFileName,
+              mimeType: brandLogoMime,
+              kind: 'IMAGE',
+              readBytes: async () =>
+                readStreamToBuffer(
+                  await driver.readFile({ filePath: brandLogoKey }),
+                ),
+              onStagedUrl: async () => undefined,
+            });
+            const idx = imageRefsMeta.length + 1;
+            imageRefsMeta.push({
+              index: idx,
+              token: `${imgPrefix}${idx}`,
+              role: 'BRAND_LOGO',
+              label:
+                typeof payload.brandName === 'string' &&
+                payload.brandName.trim()
+                  ? `${payload.brandName.trim()} Logo`
+                  : 'Brand Logo',
+              fileName: brandLogoFileName,
+              mimeType: brandLogoMime,
+              mediaPath: null,
+              stagedUrl: null,
+              sourceRef: { mediaKind: 'brand-logo', id: job.companyId },
+            });
+          }
+
           // 2) Attach Product Kit images across ALL selected product kits (front, back, detail, etc.)
           if (productKitIds.length > 0 && referenceImages.length < maxRefImages) {
             const kitRepo = this.dataSource.getRepository(
@@ -6129,20 +6218,18 @@ export class DeliveryStudioService {
             expectedKind,
           );
           const assetId = v4();
-          const ext = extensionForMime(downloaded.mimeType);
-          const storageKey = `delivery-studio/${workspaceId}/outputs/${assetId}.${ext}`;
-          const sha256 = createHash('sha256')
-            .update(downloaded.bytes)
-            .digest('hex');
-
-          await driver.writeFileStream({
-            filePath: storageKey,
-            stream: Readable.from(downloaded.bytes),
-            mimeType: downloaded.mimeType,
-          });
-
+          let finalBytes = downloaded.bytes;
+          let finalMimeType = downloaded.mimeType;
+          let ext = extensionForMime(finalMimeType);
           let thumbnailKey: string | null = null;
           let mediaMeta: DeliverableMediaMeta = {};
+
+          const trimOutputToSec =
+            typeof payload.trimOutputToSec === 'number' &&
+            Number.isFinite(payload.trimOutputToSec) &&
+            payload.trimOutputToSec >= 1
+              ? payload.trimOutputToSec
+              : null;
 
           if (expectedKind === 'VIDEO') {
             const tempDir = await fs.mkdtemp(
@@ -6151,10 +6238,37 @@ export class DeliveryStudioService {
             try {
               const tempVid = path.join(tempDir, `out.${ext}`);
               const tempThumb = path.join(tempDir, 'thumb.jpg');
-              await fs.writeFile(tempVid, downloaded.bytes);
+              await fs.writeFile(tempVid, finalBytes);
               mediaMeta = await this.probe.probeMedia(tempVid);
+
+              let finalVidPath = tempVid;
+              if (
+                trimOutputToSec &&
+                typeof mediaMeta.durationSec === 'number' &&
+                mediaMeta.durationSec > trimOutputToSec + 0.15
+              ) {
+                const trimmedVid = path.join(tempDir, 'trimmed.mp4');
+                try {
+                  await this.probe.trimVideo(
+                    tempVid,
+                    trimmedVid,
+                    0,
+                    trimOutputToSec,
+                  );
+                  finalBytes = await fs.readFile(trimmedVid);
+                  finalMimeType = 'video/mp4';
+                  ext = 'mp4';
+                  finalVidPath = trimmedVid;
+                  mediaMeta = await this.probe.probeMedia(trimmedVid);
+                } catch (trimErr) {
+                  this.logger.warn(
+                    `End screen exact-length trim skipped for job ${job.id}: ${trimErr instanceof Error ? trimErr.message : String(trimErr)}`,
+                  );
+                }
+              }
+
               const okThumb = await this.probe.extractVideoThumbnail(
-                tempVid,
+                finalVidPath,
                 tempThumb,
                 mediaMeta.durationSec,
               );
@@ -6172,6 +6286,17 @@ export class DeliveryStudioService {
                 .catch(() => undefined);
             }
           }
+
+          const storageKey = `delivery-studio/${workspaceId}/outputs/${assetId}.${ext}`;
+          const sha256 = createHash('sha256')
+            .update(finalBytes)
+            .digest('hex');
+
+          await driver.writeFileStream({
+            filePath: storageKey,
+            stream: Readable.from(finalBytes),
+            mimeType: finalMimeType,
+          });
 
           const savedAsset = await assetRepo.save(
             assetRepo.create({
@@ -6195,8 +6320,8 @@ export class DeliveryStudioService {
               providerUsed: execResult.providerUsed,
               storageKey,
               thumbnailKey,
-              mimeType: downloaded.mimeType,
-              sizeBytes: String(downloaded.bytes.length),
+              mimeType: finalMimeType,
+              sizeBytes: String(finalBytes.length),
               sha256,
               mediaMeta,
               stagedUrlsJson: {},
@@ -6378,11 +6503,25 @@ export class DeliveryStudioService {
       | 'product-asset'
       | 'studio-asset'
       | 'studio-thumb'
-      | 'preset-thumb',
+      | 'preset-thumb'
+      | 'brand-logo',
     id: string,
     subId?: string,
   ): Promise<{ storageKey: string; mimeType: string; sizeBytes: number } | null> {
     if (!isUuidString(id)) return null;
+
+    if (kind === 'brand-logo') {
+      const ops = await this.dataSource
+        .getRepository(DeliveryOperationsEntity)
+        .findOne({ where: { workspaceId } });
+      const logo = ops?.state?.clientBrandLogos?.[id];
+      if (!logo?.storageKey) return null;
+      return {
+        storageKey: logo.storageKey,
+        mimeType: logo.mimeType || 'image/png',
+        sizeBytes: Number(logo.sizeBytes ?? 0),
+      };
+    }
 
     if (kind === 'preset-thumb') {
       const preset = await this.dataSource
@@ -6560,8 +6699,556 @@ export class DeliveryStudioService {
   }
 
   // =========================================================================
-  // 10. End Screens Builder (Image Generation -> Animate -> Append to Video)
+  // 10. End Screens Studio (Brand Logo + Sample Style + Product -> Video)
   // =========================================================================
+
+  async saveClientBrandLogo(
+    auth: WorkspaceAuthContext,
+    params: {
+      companyId: string;
+      tempFilePath: string;
+      originalFileName: string;
+      mimeType: string;
+      sizeBytes: number;
+    },
+  ) {
+    if (!isUuidString(params.companyId)) {
+      throw new BadRequestException('Select a valid brand first.');
+    }
+    const id = this.identity(auth);
+    const bytes = await fs.readFile(params.tempFilePath);
+    if (bytes.length === 0) {
+      throw new BadRequestException('Logo image file is empty.');
+    }
+    const sha256 = createHash('sha256').update(bytes).digest('hex');
+    const ext = extensionForMime(params.mimeType);
+    const storageKey = `delivery-studio/${id.workspaceId}/brand-logos/${params.companyId}-${v4()}.${ext}`;
+
+    const driver = this.storage.getCurrentDriver();
+    await driver.writeFileStream({
+      filePath: storageKey,
+      stream: Readable.from(bytes),
+      mimeType: params.mimeType,
+    });
+
+    const setting: ClientBrandLogoSetting = {
+      storageKey,
+      mimeType: params.mimeType,
+      sha256,
+      fileName: params.originalFileName || `logo.${ext}`,
+      sizeBytes: bytes.length,
+      updatedAt: new Date().toISOString(),
+    };
+
+    let previousKey: string | null = null;
+    await this.dataSource.transaction(async (manager) => {
+      await this.resolveActor(manager, id);
+      const opsRepo = manager.getRepository(DeliveryOperationsEntity);
+      let ops = await opsRepo.findOne({
+        where: { workspaceId: id.workspaceId },
+      });
+      if (!ops) {
+        ops = opsRepo.create({
+          workspaceId: id.workspaceId,
+          state: newDeliveryOperations(),
+        });
+      }
+      previousKey = ops.state?.clientBrandLogos?.[params.companyId]?.storageKey ?? null;
+      ops.state = {
+        ...newDeliveryOperations(),
+        ...(ops.state ?? {}),
+        clientBrandLogos: {
+          ...(ops.state?.clientBrandLogos ?? {}),
+          [params.companyId]: setting,
+        },
+      };
+      await opsRepo.save(ops);
+    });
+
+    if (previousKey && previousKey !== storageKey) {
+      await this.deleteStorageKeySafely(previousKey);
+    }
+
+    return {
+      companyId: params.companyId,
+      fileName: setting.fileName,
+      mimeType: setting.mimeType,
+      sizeBytes: setting.sizeBytes,
+      updatedAt: setting.updatedAt,
+      logoPath: this.signedMediaPath(
+        id.workspaceId,
+        'brand-logo',
+        params.companyId,
+        undefined,
+        setting.updatedAt,
+      ),
+    };
+  }
+
+  async removeClientBrandLogo(auth: WorkspaceAuthContext, companyId: string) {
+    if (!isUuidString(companyId)) {
+      throw new BadRequestException('Invalid brand id.');
+    }
+    const id = this.identity(auth);
+    let previousKey: string | null = null;
+    await this.dataSource.transaction(async (manager) => {
+      await this.resolveActor(manager, id);
+      const opsRepo = manager.getRepository(DeliveryOperationsEntity);
+      const ops = await opsRepo.findOne({
+        where: { workspaceId: id.workspaceId },
+      });
+      if (!ops?.state?.clientBrandLogos?.[companyId]) return;
+      previousKey = ops.state.clientBrandLogos[companyId].storageKey;
+      const nextLogos = { ...(ops.state.clientBrandLogos ?? {}) };
+      delete nextLogos[companyId];
+      ops.state = {
+        ...newDeliveryOperations(),
+        ...(ops.state ?? {}),
+        clientBrandLogos: nextLogos,
+      };
+      await opsRepo.save(ops);
+    });
+
+    if (previousKey) {
+      await this.deleteStorageKeySafely(previousKey);
+    }
+    return { removed: true, companyId };
+  }
+
+  private async resolveEndScreenInputs(
+    auth: WorkspaceAuthContext,
+    input: {
+      companyId: string;
+      projectId?: string | null;
+      useBrandLogo?: boolean;
+      sampleVideoId?: string | null;
+      stylePresetId?: string | null;
+      productKitId?: string | null;
+      productAssetIds?: string[];
+      modelKey?: string;
+    },
+  ) {
+    const id = this.identity(auth);
+    const companies = await this.companies
+      .listByIds(auth, [input.companyId])
+      .catch(() => []);
+    const brandName = companies[0]?.name?.trim() || 'the brand';
+
+    const loaded = await this.dataSource.transaction(async (manager) => {
+      await this.resolveActor(manager, id);
+      const [ops, providerCfg, sampleVideo, stylePreset, productKit, brandNotes] =
+        await Promise.all([
+          manager
+            .getRepository(DeliveryOperationsEntity)
+            .findOne({ where: { workspaceId: id.workspaceId } }),
+          manager
+            .getRepository(DeliveryStudioProviderConfigEntity)
+            .findOne({ where: { workspaceId: id.workspaceId } }),
+          input.sampleVideoId
+            ? manager.getRepository(DeliveryStudioReferenceVideoEntity).findOne({
+                where: {
+                  id: input.sampleVideoId,
+                  workspaceId: id.workspaceId,
+                  archived: false,
+                },
+              })
+            : Promise.resolve(null),
+          input.stylePresetId
+            ? manager.getRepository(DeliveryStudioPresetEntity).findOne({
+                where: {
+                  id: input.stylePresetId,
+                  workspaceId: id.workspaceId,
+                  archived: false,
+                },
+              })
+            : Promise.resolve(null),
+          input.productKitId
+            ? manager.getRepository(DeliveryStudioProductKitEntity).findOne({
+                where: {
+                  id: input.productKitId,
+                  workspaceId: id.workspaceId,
+                  archived: false,
+                },
+              })
+            : Promise.resolve(null),
+          this.readBrandNotesSnippet(
+            manager,
+            id.workspaceId,
+            input.projectId ?? null,
+          ),
+        ]);
+
+      const geminiCfg = ops?.state?.studioGeminiConfig ?? null;
+      const brandLogo =
+        input.useBrandLogo === false
+          ? null
+          : (ops?.state?.clientBrandLogos?.[input.companyId] ?? null);
+
+      return {
+        providerCfg,
+        sampleVideo,
+        stylePreset,
+        productKit,
+        brandNotes,
+        brandLogo,
+        overrideGeminiApiKey: this.readDecryptedGeminiKeyFromConfig(
+          id.workspaceId,
+          geminiCfg,
+        ),
+        preferredGeminiModelId: geminiCfg?.modelId ?? null,
+      };
+    });
+
+    const spec =
+      getStudioModelSpec(
+        input.modelKey ||
+          loaded.providerCfg?.defaultVideoModel ||
+          'seedance-2.5',
+      ) ?? STUDIO_MODEL_CATALOG.find((m) => m.kind === 'VIDEO')!;
+    const usesAtTokens = Boolean(spec.capabilities.usesAtMentionTokens);
+    const imgPrefix = usesAtTokens ? '@image' : 'Image ';
+    const vidPrefix = usesAtTokens ? '@video' : 'Video ';
+
+    const maxRefImages = Math.max(1, spec.capabilities.maxReferenceImages || 8);
+    const logoToken = loaded.brandLogo ? `${imgPrefix}1` : null;
+    const prodStartIndex = loaded.brandLogo ? 2 : 1;
+
+    const allKitAssets = loaded.productKit?.assetsJson ?? [];
+    const requestedIds =
+      input.productAssetIds && input.productAssetIds.length > 0
+        ? input.productAssetIds
+        : null;
+    const chosenKitAssets = (
+      requestedIds
+        ? allKitAssets.filter((a) => requestedIds.includes(a.id))
+        : allKitAssets
+    ).slice(0, Math.max(0, maxRefImages - (loaded.brandLogo ? 1 : 0)));
+
+    const productTokens = chosenKitAssets.map((item, idx) => ({
+      token: `${imgPrefix}${prodStartIndex + idx}`,
+      label: item.label || item.role || `Product Image ${idx + 1}`,
+      item,
+    }));
+    const videoToken = loaded.sampleVideo ? `${vidPrefix}1` : null;
+
+    return {
+      id,
+      brandName,
+      spec,
+      usesAtTokens,
+      logoToken,
+      productTokens,
+      chosenKitAssets,
+      videoToken,
+      ...loaded,
+    };
+  }
+
+  async draftEndScreenPrompt(auth: WorkspaceAuthContext, rawInput: unknown) {
+    const parsed = draftEndScreenPromptSchema.safeParse(rawInput);
+    if (!parsed.success) {
+      throw new BadRequestException(
+        parsed.error.issues[0]?.message ?? 'Invalid end screen prompt request.',
+      );
+    }
+    const input = parsed.data;
+    const resolved = await this.resolveEndScreenInputs(auth, input);
+    const durationSec = Math.round((input.durationSec ?? 4) * 10) / 10;
+
+    const driver = this.storage.getCurrentDriver();
+    const images: StudioPromptImageInput[] = [];
+
+    if (resolved.brandLogo && resolved.logoToken) {
+      try {
+        const bytes = await readStreamToBuffer(
+          await driver.readFile({ filePath: resolved.brandLogo.storageKey }),
+        );
+        images.push({
+          token: resolved.logoToken,
+          role: 'BRAND_LOGO',
+          label: `${resolved.brandName} Brand Logo`,
+          mimeType: resolved.brandLogo.mimeType,
+          bytes,
+        });
+      } catch {
+        // Non-fatal
+      }
+    }
+
+    for (const prod of resolved.productTokens) {
+      const cached = prod.item.aiVisualAnalysis;
+      if (
+        cached?.description &&
+        (!prod.item.sha256 || cached.sha256 === prod.item.sha256)
+      ) {
+        images.push({
+          token: prod.token,
+          role: 'PRODUCT',
+          label: prod.label,
+          mimeType: prod.item.mimeType,
+          cachedAnalysis: cached.description,
+        });
+      } else {
+        try {
+          const bytes = await readStreamToBuffer(
+            await driver.readFile({ filePath: prod.item.storageKey }),
+          );
+          images.push({
+            token: prod.token,
+            role: 'PRODUCT',
+            label: prod.label,
+            mimeType: prod.item.mimeType,
+            bytes,
+          });
+        } catch {
+          // Non-fatal
+        }
+      }
+    }
+
+    let sampleVideoAnalysisText: string | null = null;
+    if (resolved.sampleVideo) {
+      const existingAnalysis = resolved.sampleVideo.mediaMeta?.aiVideoAnalysis;
+      if (
+        existingAnalysis?.analysisText &&
+        (!resolved.sampleVideo.sha256 ||
+          existingAnalysis.sha256 === resolved.sampleVideo.sha256)
+      ) {
+        sampleVideoAnalysisText = existingAnalysis.analysisText;
+      } else if (typeof this.promptAi?.analyzeReferenceVideo === 'function') {
+        const workDir = await fs.mkdtemp(
+          path.join(os.tmpdir(), 'otogrow-endscreen-analyze-'),
+        );
+        try {
+          const ext = extensionForMime(resolved.sampleVideo.mimeType);
+          const localPath = path.join(workDir, `sample.${ext}`);
+          const stream = await driver.readFile({
+            filePath: resolved.sampleVideo.storageKey,
+          });
+          await pipeline(stream, createWriteStream(localPath));
+          const analyzed = await this.promptAi.analyzeReferenceVideo({
+            label: resolved.sampleVideo.title || 'Sample End Screen Video',
+            mimeType: resolved.sampleVideo.mimeType,
+            durationSec: resolved.sampleVideo.mediaMeta?.durationSec ?? null,
+            filePath: localPath,
+            overrideApiKey: resolved.overrideGeminiApiKey,
+            preferredModelId: resolved.preferredGeminiModelId,
+          });
+          if (analyzed) {
+            sampleVideoAnalysisText = analyzed.analysisText;
+            const refRepo = this.dataSource.getRepository(
+              DeliveryStudioReferenceVideoEntity,
+            );
+            const freshRef = await refRepo.findOne({
+              where: {
+                id: resolved.sampleVideo.id,
+                workspaceId: resolved.id.workspaceId,
+              },
+            });
+            if (freshRef) {
+              freshRef.mediaMeta = {
+                ...(freshRef.mediaMeta ?? {}),
+                aiVideoAnalysis: {
+                  sha256: resolved.sampleVideo.sha256 ?? '',
+                  analysisText: analyzed.analysisText,
+                  modelId: analyzed.modelId,
+                  analyzedAt: new Date().toISOString(),
+                  mode: analyzed.mode,
+                },
+              };
+              await refRepo.save(freshRef).catch(() => undefined);
+            }
+          }
+        } catch (err) {
+          this.logger.warn(
+            `Sample end screen video analysis skipped: ${err instanceof Error ? err.message : String(err)}`,
+          );
+        } finally {
+          await fs
+            .rm(workDir, { recursive: true, force: true })
+            .catch(() => undefined);
+        }
+      }
+    }
+
+    const promptInput = {
+      usesAtMentionTokens: resolved.usesAtTokens,
+      brandName: resolved.brandName,
+      logoToken: resolved.logoToken,
+      productTokens: resolved.productTokens.map((p) => ({
+        token: p.token,
+        label: p.label,
+      })),
+      productName: resolved.productKit?.name || 'the product',
+      videoToken: resolved.videoToken,
+      sampleVideoAnalysis: sampleVideoAnalysisText,
+      styleDirection: resolved.stylePreset?.masterPrompt ?? null,
+      promoPrompt: input.promoPrompt?.trim() || null,
+      durationSec,
+      brandNotes: resolved.brandNotes,
+      images,
+      overrideApiKey: resolved.overrideGeminiApiKey,
+      preferredModelId: resolved.preferredGeminiModelId,
+    };
+
+    if (!this.promptAi) {
+      return {
+        prompt: buildStructuredFallbackEndScreenPrompt(promptInput),
+        source: 'FALLBACK' as const,
+        modelId: null,
+        summary: 'Drafted structured end screen prompt from your brand logo, product, sample style, and offer.',
+      };
+    }
+
+    const generated =
+      await this.promptAi.generateEndScreenPromptFromMedia(promptInput);
+
+    return {
+      prompt: generated.prompt,
+      source: generated.source,
+      modelId: generated.modelId,
+      summary: generated.summary,
+    };
+  }
+
+  async queueEndScreenVideoGeneration(
+    auth: WorkspaceAuthContext,
+    rawInput: unknown,
+  ) {
+    const parsed = generateEndScreenVideoSchema.safeParse(rawInput);
+    if (!parsed.success) {
+      throw new BadRequestException(
+        parsed.error.issues[0]?.message ??
+          'Invalid end screen video generation request.',
+      );
+    }
+    const input = parsed.data;
+    const resolved = await this.resolveEndScreenInputs(auth, input);
+
+    if (!resolved.spec || resolved.spec.kind !== 'VIDEO') {
+      throw new BadRequestException(
+        `Model "${input.modelKey}" is not a video generation model.`,
+      );
+    }
+
+    const requestedDurationSec = Math.max(
+      2,
+      Math.min(15, Math.round((input.durationSec ?? 4) * 10) / 10),
+    );
+    const minModelDur = resolved.spec.capabilities.minDurationSec ?? 4;
+    const maxModelDur = resolved.spec.capabilities.maxDurationSec ?? 15;
+    const providerDurationSec = Math.max(
+      minModelDur,
+      Math.min(maxModelDur, Math.ceil(requestedDurationSec)),
+    );
+    const trimOutputToSec =
+      requestedDurationSec < providerDurationSec - 0.05
+        ? requestedDurationSec
+        : null;
+
+    const compiledPrompt =
+      input.compiledPromptOverride?.trim() ||
+      buildStructuredFallbackEndScreenPrompt({
+        usesAtMentionTokens: resolved.usesAtTokens,
+        brandName: resolved.brandName,
+        logoToken: resolved.logoToken,
+        productTokens: resolved.productTokens.map((p) => ({
+          token: p.token,
+          label: p.label,
+        })),
+        productName: resolved.productKit?.name || 'the product',
+        videoToken: resolved.videoToken,
+        styleDirection: resolved.stylePreset?.masterPrompt ?? null,
+        promoPrompt: input.promoPrompt?.trim() || null,
+        durationSec: requestedDurationSec,
+        brandNotes: resolved.brandNotes,
+      });
+
+    const aspectRatio = input.aspectRatio || '9:16';
+    const resolution =
+      input.resolution || resolved.spec.capabilities.defaultResolution || '720p';
+    const routingMode: StudioRoutingMode =
+      input.routingMode ??
+      resolved.providerCfg?.defaultRoutingMode ??
+      'AUTO_FAILOVER';
+
+    const referenceVideoDurationSec =
+      resolved.sampleVideo?.mediaMeta?.durationSec ?? null;
+    const estimatedCost = estimateStudioJobCostUsd({
+      modelKey: resolved.spec.key,
+      resolution,
+      durationSec: providerDurationSec,
+      referenceVideoDurationSec,
+    });
+
+    const promoShort = (input.promoPrompt ?? '')
+      .trim()
+      .split(/[\n·•]+/)[0]
+      ?.trim()
+      .slice(0, 48);
+    const defaultTitle = [
+      'End Screen',
+      resolved.productKit?.name || resolved.brandName,
+      promoShort || resolved.stylePreset?.name || resolved.sampleVideo?.title,
+    ]
+      .filter(Boolean)
+      .join(' · ')
+      .slice(0, 200);
+
+    const job = await this.dataSource.transaction(async (manager) => {
+      await this.resolveActor(manager, resolved.id);
+      const jobRepo = manager.getRepository(DeliveryStudioJobEntity);
+      return jobRepo.save(
+        jobRepo.create({
+          workspaceId: resolved.id.workspaceId,
+          batchId: v4(),
+          companyId: input.companyId,
+          projectId: input.projectId ?? null,
+          jobKind: 'END_SCREEN_VIDEO',
+          title: input.title?.trim().slice(0, 200) || defaultTitle,
+          modelKey: resolved.spec.key,
+          routingMode,
+          status: 'QUEUED',
+          progress: 0,
+          estimatedCostUsd: estimatedCost,
+          inputPayloadJson: {
+            brandName: resolved.brandName,
+            brandLogoStorageKey: resolved.brandLogo?.storageKey ?? null,
+            brandLogoMimeType: resolved.brandLogo?.mimeType ?? null,
+            brandLogoSha256: resolved.brandLogo?.sha256 ?? null,
+            brandLogoFileName: resolved.brandLogo?.fileName ?? null,
+            productKitId: resolved.productKit?.id ?? null,
+            productAssetIds:
+              resolved.chosenKitAssets.length > 0
+                ? resolved.chosenKitAssets.map((a) => a.id)
+                : null,
+            productName: resolved.productKit?.name ?? null,
+            referenceVideoId: resolved.sampleVideo?.id ?? null,
+            referenceVideoDurationSec,
+            presetId: resolved.stylePreset?.id ?? null,
+            promoPrompt: input.promoPrompt?.trim() || null,
+            compiledPrompt,
+            durationSec: providerDurationSec,
+            requestedDurationSec,
+            trimOutputToSec,
+            aspectRatio,
+            resolution,
+            generateAudio: Boolean(input.generateAudio),
+          },
+          attemptsJson: [],
+          outputAssetIdsJson: [],
+          createdById: resolved.id.memberId,
+        }),
+      );
+    });
+
+    await this.aiQueue.add(DELIVERY_STUDIO_JOB, {
+      workspaceId: resolved.id.workspaceId,
+      jobId: job.id,
+    });
+
+    return { job: this.mapJob(job) };
+  }
 
   async queueEndScreenImageGeneration(
     auth: WorkspaceAuthContext,

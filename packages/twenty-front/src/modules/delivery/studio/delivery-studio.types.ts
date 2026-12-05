@@ -248,7 +248,7 @@ export type StudioAssetDTO = {
 export type StudioApiInputImageRefDTO = {
   index: number;
   token: string;
-  role: 'CHARACTER_SHEET' | 'PRODUCT' | 'AVATAR' | 'ENVIRONMENT';
+  role: 'CHARACTER_SHEET' | 'PRODUCT' | 'AVATAR' | 'ENVIRONMENT' | 'BRAND_LOGO';
   label: string;
   fileName: string;
   mimeType: string;
@@ -465,6 +465,15 @@ export type StudioDriveFoldersResponseDTO = {
   folders?: StudioDriveFolderOptionDTO[];
 };
 
+export type StudioBrandLogoDTO = {
+  companyId: string;
+  fileName: string;
+  mimeType: string;
+  sizeBytes: number;
+  updatedAt: string;
+  logoPath: string;
+};
+
 export type StudioWorkspacePayload = {
   isAdmin?: boolean;
   canManageProviders: boolean;
@@ -475,6 +484,7 @@ export type StudioWorkspacePayload = {
   clients: StudioClientOption[];
   selectedClientTags?: string[];
   selectedClientIsClothingBrand?: boolean;
+  selectedClientLogo?: StudioBrandLogoDTO | null;
   hookDefault?: StudioHookDefaultSettingDTO | null;
   hasClientHookDefault?: boolean;
   presets: StudioPresetDTO[];

@@ -259,6 +259,24 @@ export const ARCHIVE_DELIVERY_STUDIO_FONT = gql`
   }
 `;
 
+export const REMOVE_DELIVERY_STUDIO_BRAND_LOGO = gql`
+  mutation RemoveDeliveryStudioBrandLogo($companyId: String!) {
+    removeDeliveryStudioBrandLogo(companyId: $companyId)
+  }
+`;
+
+export const DRAFT_DELIVERY_STUDIO_END_SCREEN_PROMPT = gql`
+  mutation DraftDeliveryStudioEndScreenPrompt($input: JSON!) {
+    draftDeliveryStudioEndScreenPrompt(input: $input)
+  }
+`;
+
+export const GENERATE_DELIVERY_STUDIO_END_SCREEN_VIDEO = gql`
+  mutation GenerateDeliveryStudioEndScreenVideo($input: JSON!) {
+    generateDeliveryStudioEndScreenVideo(input: $input)
+  }
+`;
+
 export const GENERATE_DELIVERY_STUDIO_END_SCREEN_IMAGE = gql`
   mutation GenerateDeliveryStudioEndScreenImage($input: JSON!) {
     generateDeliveryStudioEndScreenImage(input: $input)
@@ -288,6 +306,7 @@ export const CREATE_DELIVERY_STUDIO_AUTOMATED_ENVIRONMENT = gql`
     createDeliveryStudioAutomatedEnvironment(input: $input)
   }
 `;
+
 
 
 
