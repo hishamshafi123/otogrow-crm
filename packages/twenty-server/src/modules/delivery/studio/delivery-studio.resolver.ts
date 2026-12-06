@@ -100,9 +100,7 @@ export class DeliveryStudioResolver {
   }
 
   @Mutation(() => GraphQLJSON)
-  archiveDeliveryStudioPreset(
-    @Args('id', { type: () => String }) id: string,
-  ) {
+  archiveDeliveryStudioPreset(@Args('id', { type: () => String }) id: string) {
     return this.studio.archivePreset(getWorkspaceAuthContext(), id);
   }
 
@@ -216,11 +214,7 @@ export class DeliveryStudioResolver {
     @Args('routingMode', { type: () => String, nullable: true })
     routingMode?: StudioRoutingMode,
   ) {
-    return this.studio.retryJob(
-      getWorkspaceAuthContext(),
-      jobId,
-      routingMode,
-    );
+    return this.studio.retryJob(getWorkspaceAuthContext(), jobId, routingMode);
   }
 
   @Mutation(() => GraphQLJSON)
@@ -272,6 +266,8 @@ export class DeliveryStudioResolver {
     rootFolderId?: string | null,
     @Args('folderId', { type: () => String, nullable: true })
     folderId?: string | null,
+    @Args('projectId', { type: () => String, nullable: true })
+    projectId?: string | null,
   ) {
     return this.studio.getClientDriveFolders(
       getWorkspaceAuthContext(),
@@ -279,6 +275,24 @@ export class DeliveryStudioResolver {
       search,
       rootFolderId,
       folderId,
+      projectId,
+    );
+  }
+
+  @Mutation(() => GraphQLJSON)
+  linkDeliveryStudioClientDriveFolder(
+    @Args('input', { type: () => GraphQLJSON }) input: unknown,
+  ) {
+    return this.studio.linkClientDriveFolder(getWorkspaceAuthContext(), input);
+  }
+
+  @Mutation(() => GraphQLJSON)
+  removeDeliveryStudioClientDriveFolder(
+    @Args('input', { type: () => GraphQLJSON }) input: unknown,
+  ) {
+    return this.studio.removeClientDriveFolder(
+      getWorkspaceAuthContext(),
+      input,
     );
   }
 
@@ -414,10 +428,7 @@ export class DeliveryStudioResolver {
   appendDeliveryStudioEndScreenToVideo(
     @Args('input', { type: () => GraphQLJSON }) input: unknown,
   ) {
-    return this.studio.appendEndScreenToVideo(
-      getWorkspaceAuthContext(),
-      input,
-    );
+    return this.studio.appendEndScreenToVideo(getWorkspaceAuthContext(), input);
   }
 
   @Mutation(() => GraphQLJSON)
@@ -437,4 +448,3 @@ export class DeliveryStudioResolver {
     );
   }
 }
-

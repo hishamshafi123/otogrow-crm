@@ -283,7 +283,9 @@ const StyledSuggestionCard = styled.div`
   padding: ${themeCssVariables.spacing[2]};
 `;
 
-const StyledNotice = styled.div<{ tone: 'info' | 'warning' | 'error' | 'success' }>`
+const StyledNotice = styled.div<{
+  tone: 'info' | 'warning' | 'error' | 'success';
+}>`
   background: ${themeCssVariables.background.tertiary};
   border: 1px solid
     ${({ tone }) =>
@@ -440,13 +442,12 @@ export const DeliveryHookStudioPage = () => {
 
   const [project, setProject] = useState<HookProjectData | null>(null);
   const [websiteUrl, setWebsiteUrl] = useState('');
-  const [creativeInput, setCreativeInput] = useState<CreativeHookDirectionInput>(
-    {
+  const [creativeInput, setCreativeInput] =
+    useState<CreativeHookDirectionInput>({
       platform: 'TIKTOK',
       funnelStage: 'COLD',
       variationCount: 10,
-    },
-  );
+    });
   const [defaultStyle, setDefaultStyle] = useState<HookStyleConfig>(
     DEFAULT_HOOK_STYLE_CLIENT,
   );
@@ -708,10 +709,8 @@ export const DeliveryHookStudioPage = () => {
       return;
     }
     const nextNum =
-      draftVariations.reduce(
-        (max, v) => Math.max(max, v.variationNumber),
-        0,
-      ) + 1;
+      draftVariations.reduce((max, v) => Math.max(max, v.variationNumber), 0) +
+      1;
     const localKey = `draft-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
     const newVar: DraftVariation = {
       localKey,
@@ -967,7 +966,8 @@ export const DeliveryHookStudioPage = () => {
     } catch (error) {
       setStatusMessage({
         tone: 'error',
-        text: error instanceof Error ? error.message : 'Failed to queue render.',
+        text:
+          error instanceof Error ? error.message : 'Failed to queue render.',
       });
     } finally {
       setIsPreparingRender(false);
@@ -1199,7 +1199,11 @@ export const DeliveryHookStudioPage = () => {
       {!deliverableId ? (
         <StyledPanelCard>
           <StyledDeliveryRow
-            style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: 10 }}
+            style={{
+              justifyContent: 'space-between',
+              flexWrap: 'wrap',
+              gap: 10,
+            }}
           >
             <StyledSectionTitle style={{ margin: 0 }}>
               Choose or Upload a Video to Create Hook Variations
@@ -1270,7 +1274,8 @@ export const DeliveryHookStudioPage = () => {
             <StyledNotice tone="info">
               No video deliverables uploaded yet. Use{' '}
               <strong>+ Upload Video</strong> above (or upload in the
-              Deliverable Hub) to start building text-hook variations right away.
+              Deliverable Hub) to start building text-hook variations right
+              away.
             </StyledNotice>
           ) : (
             <StyledVideoPickerGrid>
@@ -1291,7 +1296,8 @@ export const DeliveryHookStudioPage = () => {
                     <div
                       style={{
                         aspectRatio: '16 / 9',
-                        background: themeCssVariables.background.invertedPrimary,
+                        background:
+                          themeCssVariables.background.invertedPrimary,
                         display: 'flex',
                         alignItems: 'center',
                         justifyContent: 'center',
@@ -1459,7 +1465,12 @@ export const DeliveryHookStudioPage = () => {
                   </div>
                   {currentProject.videoAnalysis.spokenTranscript && (
                     <div style={{ marginTop: 4, opacity: 0.85 }}>
-                      “{currentProject.videoAnalysis.spokenTranscript.slice(0, 140)}”
+                      “
+                      {currentProject.videoAnalysis.spokenTranscript.slice(
+                        0,
+                        140,
+                      )}
+                      ”
                     </div>
                   )}
                   <div style={{ marginTop: 6 }}>
@@ -1467,11 +1478,13 @@ export const DeliveryHookStudioPage = () => {
                       type="button"
                       onClick={() =>
                         updateActiveStyle({
-                          yPct: currentProject.videoAnalysis?.suggestedYPct ?? 22,
+                          yPct:
+                            currentProject.videoAnalysis?.suggestedYPct ?? 22,
                         })
                       }
                     >
-                      Apply Safe Y ({currentProject.videoAnalysis.suggestedYPct}%)
+                      Apply Safe Y ({currentProject.videoAnalysis.suggestedYPct}
+                      %)
                     </StyledDeliveryButton>
                   </div>
                 </StyledNotice>
@@ -1566,7 +1579,9 @@ export const DeliveryHookStudioPage = () => {
               </StyledDeliveryRow>
 
               {currentProject.aiSuggestions.length > 0 && (
-                <StyledDeliveryStack style={{ maxHeight: 360, overflowY: 'auto' }}>
+                <StyledDeliveryStack
+                  style={{ maxHeight: 360, overflowY: 'auto' }}
+                >
                   {currentProject.aiSuggestions[0]?.source === 'FALLBACK' && (
                     <StyledNotice tone="warning">
                       Showing template fallback hooks (AI model unavailable).
@@ -1646,7 +1661,9 @@ export const DeliveryHookStudioPage = () => {
                     <StyledDeliveryButton
                       key={guide}
                       type="button"
-                      onClick={() => updateActiveStyle({ safeZoneGuide: guide })}
+                      onClick={() =>
+                        updateActiveStyle({ safeZoneGuide: guide })
+                      }
                     >
                       {effectiveStyle.safeZoneGuide === guide ? '✓ ' : ''}
                       {SAFE_ZONE_SPECS[guide].label}
@@ -1762,7 +1779,11 @@ export const DeliveryHookStudioPage = () => {
                       style={{
                         left: `${Math.min(97, Math.max(3, effectiveStyle.xPct))}%`,
                         top: `${Math.min(97, Math.max(3, effectiveStyle.yPct))}%`,
-                        maxWidth: `${Math.min(94, effectiveStyle.maxWidthPct)}%`,
+                        width:
+                          effectiveStyle.boxWidthMode === 'FIXED'
+                            ? `${Math.min(96, effectiveStyle.maxWidthPct)}%`
+                            : 'max-content',
+                        maxWidth: `${Math.min(96, effectiveStyle.maxWidthPct)}%`,
                         opacity: previewOverlayOpacity,
                         fontFamily: effectiveStyle.fontFamily,
                         fontSize: `${previewFontSizePx}px`,
@@ -1810,7 +1831,10 @@ export const DeliveryHookStudioPage = () => {
                 {previewMode === 'editor' && (
                   <div style={{ width: '100%' }}>
                     <StyledDeliveryRow
-                      style={{ justifyContent: 'space-between', marginBottom: 6 }}
+                      style={{
+                        justifyContent: 'space-between',
+                        marginBottom: 6,
+                      }}
                     >
                       <StyledDeliveryRow>
                         <StyledDeliveryButton
@@ -1830,7 +1854,8 @@ export const DeliveryHookStudioPage = () => {
                           type="button"
                           onClick={() => {
                             if (!videoEl) return;
-                            videoEl.currentTime = activeVariation?.startSec ?? 0;
+                            videoEl.currentTime =
+                              activeVariation?.startSec ?? 0;
                             setCurrentTime(videoEl.currentTime);
                           }}
                         >
@@ -1867,7 +1892,10 @@ export const DeliveryHookStudioPage = () => {
 
               {/* Variation Switcher Strip */}
               <StyledDeliveryRow
-                style={{ justifyContent: 'space-between', alignItems: 'center' }}
+                style={{
+                  justifyContent: 'space-between',
+                  alignItems: 'center',
+                }}
               >
                 <StyledSectionTitle>
                   Variations ({draftVariations.length})
@@ -1886,7 +1914,9 @@ export const DeliveryHookStudioPage = () => {
                   Variation” to start creating v1, v2, v3…
                 </StyledNotice>
               ) : (
-                <StyledDeliveryRow style={{ overflowX: 'auto', paddingBottom: 4 }}>
+                <StyledDeliveryRow
+                  style={{ overflowX: 'auto', paddingBottom: 4 }}
+                >
                   {draftVariations.map((v, idx) => (
                     <StyledVariationPill
                       key={v.localKey}
@@ -1994,7 +2024,9 @@ export const DeliveryHookStudioPage = () => {
                       type="button"
                       onClick={() => setStyleScope('default')}
                     >
-                      {styleScope === 'default' ? '● All Variations' : 'All Variations'}
+                      {styleScope === 'default'
+                        ? '● All Variations'
+                        : 'All Variations'}
                     </StyledDeliveryButton>
                     <StyledDeliveryButton
                       type="button"
@@ -2034,7 +2066,9 @@ export const DeliveryHookStudioPage = () => {
                     onClick={() => {
                       const presetValues = currentProject.presets?.[preset.id];
                       if (presetValues) {
-                        updateActiveStyle(presetValues as Partial<HookStyleConfig>);
+                        updateActiveStyle(
+                          presetValues as Partial<HookStyleConfig>,
+                        );
                       }
                     }}
                   >
@@ -2071,17 +2105,35 @@ export const DeliveryHookStudioPage = () => {
                   />
                 </StyledField>
                 <StyledField style={{ flex: 1 }}>
-                  Max Width ({effectiveStyle.maxWidthPct}%)
+                  Box Width ({effectiveStyle.maxWidthPct}%)
                   <input
                     type="range"
-                    min={40}
-                    max={94}
+                    min={25}
+                    max={96}
                     step={1}
                     value={effectiveStyle.maxWidthPct}
                     onChange={(e) =>
                       updateActiveStyle({ maxWidthPct: Number(e.target.value) })
                     }
                   />
+                </StyledField>
+              </StyledDeliveryRow>
+
+              <StyledDeliveryRow>
+                <StyledField style={{ flex: 1 }}>
+                  Box Sizing
+                  <select
+                    value={effectiveStyle.boxWidthMode ?? 'FIT'}
+                    onChange={(e) =>
+                      updateActiveStyle({
+                        boxWidthMode:
+                          e.target.value === 'FIXED' ? 'FIXED' : 'FIT',
+                      })
+                    }
+                  >
+                    <option value="FIXED">Fixed Width</option>
+                    <option value="FIT">Fit to Text</option>
+                  </select>
                 </StyledField>
               </StyledDeliveryRow>
 
@@ -2136,7 +2188,8 @@ export const DeliveryHookStudioPage = () => {
                   />
                 </StyledField>
                 <StyledField style={{ flex: 1 }}>
-                  Box Opacity ({Math.round(effectiveStyle.backgroundOpacity * 100)}%)
+                  Box Opacity (
+                  {Math.round(effectiveStyle.backgroundOpacity * 100)}%)
                   <input
                     type="range"
                     min={0}

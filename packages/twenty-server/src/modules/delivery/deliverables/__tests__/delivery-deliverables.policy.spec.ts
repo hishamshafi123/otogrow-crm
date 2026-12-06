@@ -2,14 +2,20 @@ import {
   assetKindForMime,
   bindClientDriveFolderSchema,
   buildPortalSlug,
+  extractGoogleDriveFolderId,
   formatDriveDeliverableFilename,
   formatDriveMonthFolder,
   formatDriveVariationFilename,
+  formatNextDriveFolderName,
   generateClientAccessCode,
   hashClientAccessCode,
+  isCalendarMonthFolderName,
+  linkClientDriveFolderSchema,
   matchExistingMonthSubfolder,
   normalizeServiceScope,
   parseByteRangeHeader,
+  parseDriveNumberedItemName,
+  removeClientDriveFolderSchema,
   resolveClientBillingCycle,
   sanitizeSafeReturnPath,
   signDeliverableMediaToken,
@@ -36,7 +42,9 @@ describe('delivery-deliverables.policy', () => {
       expect(formatDriveMonthFolder('2026-01', 'Month {M} ({YYYY})')).toBe(
         'Month 1 (2026)',
       );
-      expect(() => formatDriveMonthFolder('0000-01', '{Month} {YYYY}')).toThrow();
+      expect(() =>
+        formatDriveMonthFolder('0000-01', '{Month} {YYYY}'),
+      ).toThrow();
     });
 
     it('rejects patterns missing month or year tokens or containing path separators', () => {
@@ -82,7 +90,8 @@ describe('delivery-deliverables.policy', () => {
       expect(formatDriveDeliverableFilename(4, 'video/quicktime')).toBe(
         '4.mov',
       );
-      expect(formatDriveVariationFilename(2, 'video/mp4')).toBe('v2.mp4');
+      expect(formatDriveVariationFilename(2, 'video/mp4')).toBe('2.mp4');
+      expect(formatDriveVariationFilename(1, 'video/quicktime')).toBe('1.mov');
       expect(assetKindForMime('video/mp4')).toBe('VIDEO');
       expect(assetKindForMime('image/png')).toBe('IMAGE');
       expect(assetKindForMime('application/pdf')).toBe('DOCUMENT');
@@ -279,8 +288,18 @@ describe('delivery-deliverables.policy', () => {
         companyId: '11111111-1111-4111-8111-111111111111',
         companyName: 'Acme Apparel',
         rootFolders: [
-          { id: 'folder-reels', name: 'Acme Reels', label: 'Reels', isDefault: true },
-          { id: 'folder-ads', name: 'Acme Paid Ads', label: 'Paid Ads', isDefault: false },
+          {
+            id: 'folder-reels',
+            name: 'Acme Reels',
+            label: 'Reels',
+            isDefault: true,
+          },
+          {
+            id: 'folder-ads',
+            name: 'Acme Paid Ads',
+            label: 'Paid Ads',
+            isDefault: false,
+          },
           { id: 'folder-ugc', name: 'Acme UGC', label: null, isDefault: false },
         ],
         monthStartDay: 10,
@@ -299,6 +318,122 @@ describe('delivery-deliverables.policy', () => {
         })),
       });
       expect(tooMany.success).toBe(false);
+    });
+  });
+
+  describe('Google Drive folder URL parsing & numbered folder auto-detection', () => {
+    it('extracts Google Drive folder IDs from URLs and raw IDs while rejecting file links', () => {
+      expect(
+        extractGoogleDriveFolderId(
+          'https://drive.google.com/drive/folders/1AbC_DefGhIjKlMnOpQrStUvWxYz?usp=sharing',
+        ),
+      ).toBe('1AbC_DefGhIjKlMnOpQrStUvWxYz');
+      expect(
+        extractGoogleDriveFolderId(
+          'https://drive.google.com/drive/u/2/folders/1AbC_DefGhIjKlMnOpQrStUvWxYz',
+        ),
+      ).toBe('1AbC_DefGhIjKlMnOpQrStUvWxYz');
+      expect(
+        extractGoogleDriveFolderId(
+          'https://drive.google.com/open?id=1AbC_DefGhIjKlMnOpQrStUvWxYz',
+        ),
+      ).toBe('1AbC_DefGhIjKlMnOpQrStUvWxYz');
+      expect(extractGoogleDriveFolderId('1AbC_DefGhIjKlMnOpQrStUvWxYz')).toBe(
+        '1AbC_DefGhIjKlMnOpQrStUvWxYz',
+      );
+      expect(
+        extractGoogleDriveFolderId(
+          'https://drive.google.com/file/d/1AbC_DefGhIjKlMnOpQrStUvWxYz/view',
+        ),
+      ).toBeNull();
+      expect(extractGoogleDriveFolderId('not a link!')).toBeNull();
+    });
+
+    it('detects numbered folder prefixes like video35 and ignores calendar month folders', () => {
+      expect(parseDriveNumberedItemName('video35')).toEqual({
+        sequenceNumber: 35,
+        prefix: 'video',
+        zeroPad: 0,
+      });
+      expect(parseDriveNumberedItemName('video 35')).toEqual({
+        sequenceNumber: 35,
+        prefix: 'video',
+        zeroPad: 0,
+      });
+      expect(parseDriveNumberedItemName('Video_09')).toEqual({
+        sequenceNumber: 9,
+        prefix: 'Video',
+        zeroPad: 2,
+      });
+      expect(parseDriveNumberedItemName('35')).toEqual({
+        sequenceNumber: 35,
+        prefix: '',
+        zeroPad: 0,
+      });
+      expect(parseDriveNumberedItemName('December 2026')).toBeNull();
+      expect(parseDriveNumberedItemName('2026-12')).toBeNull();
+      expect(parseDriveNumberedItemName('2026-11 - November 2026')).toBeNull();
+      expect(parseDriveNumberedItemName('Nov 15 - Dec 14')).toBeNull();
+      expect(parseDriveNumberedItemName('Month 1 (2026)')).toBeNull();
+      expect(parseDriveNumberedItemName('original.mp4')).toBeNull();
+      expect(isCalendarMonthFolderName('2026-11 - November 2026')).toBe(true);
+      expect(isCalendarMonthFolderName('Nov 15 - Dec 14')).toBe(true);
+      expect(isCalendarMonthFolderName('video35')).toBe(false);
+    });
+
+    it('formats the next suggested folder name cleanly', () => {
+      expect(
+        formatNextDriveFolderName({
+          nextSequenceNumber: 36,
+          prefix: 'video',
+          zeroPad: 0,
+          hasExistingNumberedItems: true,
+        }),
+      ).toBe('video 36');
+      expect(
+        formatNextDriveFolderName({
+          nextSequenceNumber: 36,
+          prefix: '',
+          zeroPad: 0,
+          hasExistingNumberedItems: true,
+        }),
+      ).toBe('36');
+      expect(
+        formatNextDriveFolderName({
+          nextSequenceNumber: 1,
+          prefix: '',
+          zeroPad: 0,
+          defaultPrefixWhenEmpty: 'video',
+          hasExistingNumberedItems: false,
+        }),
+      ).toBe('video 1');
+      expect(
+        formatNextDriveFolderName({
+          nextSequenceNumber: 10,
+          prefix: 'video',
+          zeroPad: 2,
+          hasExistingNumberedItems: true,
+        }),
+      ).toBe('video 10');
+    });
+
+    it('validates inline Drive link & remove schemas', () => {
+      expect(
+        linkClientDriveFolderSchema.safeParse({
+          companyId: '11111111-1111-4111-8111-111111111111',
+          projectId: '22222222-2222-4222-8222-222222222222',
+          folderUrlOrId:
+            'https://drive.google.com/drive/folders/1AbC_DefGhIjKlMnOpQr',
+          label: 'Paid Ads',
+          setAsDefault: true,
+        }).success,
+      ).toBe(true);
+      expect(
+        removeClientDriveFolderSchema.safeParse({
+          companyId: '11111111-1111-4111-8111-111111111111',
+          folderId: '1AbC_DefGhIjKlMnOpQr',
+        }).success,
+      ).toBe(true);
     });
   });
 });

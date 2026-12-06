@@ -17,12 +17,7 @@ export type HookProjectStatus =
   | 'FAILED';
 
 export type HookStyleConfig = {
-  preset:
-    | 'TIKTOK_PILL'
-    | 'IG_SHADOW'
-    | 'AD_BOX'
-    | 'EDITORIAL'
-    | 'BRAND_KIT';
+  preset: 'TIKTOK_PILL' | 'IG_SHADOW' | 'AD_BOX' | 'EDITORIAL' | 'BRAND_KIT';
   fontFamily: string;
   fontSizePct: number;
   fontWeight: number;
@@ -41,6 +36,7 @@ export type HookStyleConfig = {
   xPct: number;
   yPct: number;
   maxWidthPct: number;
+  boxWidthMode?: 'FIXED' | 'FIT';
   fadeInSec: number;
   fadeOutSec: number;
   safeZoneGuide?: 'NONE' | 'TIKTOK' | 'INSTAGRAM_REELS' | 'META_ADS' | 'SHORTS';

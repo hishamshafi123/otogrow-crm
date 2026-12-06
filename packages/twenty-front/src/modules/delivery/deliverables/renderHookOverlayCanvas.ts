@@ -85,13 +85,17 @@ export const checkSafeZoneOverlap = (
   const textLen = (options?.hookText ?? '').trim().length;
   const avgCharsPerLine = Math.max(
     10,
-    Math.floor((width * (style.maxWidthPct / 100)) / (refDim * (style.fontSizePct / 100) * 0.58)),
+    Math.floor(
+      (width * (style.maxWidthPct / 100)) /
+        (refDim * (style.fontSizePct / 100) * 0.58),
+    ),
   );
   const estimatedLines = Math.min(
     6,
     Math.max(1, Math.ceil(Math.max(1, textLen) / avgCharsPerLine)),
   );
-  const lineHeightPct = ((refDim * (style.fontSizePct / 100) * style.lineHeight) / height) * 100;
+  const lineHeightPct =
+    ((refDim * (style.fontSizePct / 100) * style.lineHeight) / height) * 100;
   const padYPct = ((style.paddingYPx * (refDim / 1080) * 2) / height) * 100;
   const halfHeight = (estimatedLines * lineHeightPct + padYPct) / 2;
 
@@ -199,7 +203,10 @@ export const renderHookOverlayToPngBlob = async (params: {
   const style = params.style;
   const refDim = Math.min(width, height);
   const scaleFactor = refDim / 1080;
-  const fontSizePx = Math.max(18, Math.round((refDim * style.fontSizePct) / 100));
+  const fontSizePx = Math.max(
+    18,
+    Math.round((refDim * style.fontSizePct) / 100),
+  );
   const maxBoxWidth = Math.round((width * style.maxWidthPct) / 100);
   const padX = Math.round(style.paddingXPx * scaleFactor);
   const padY = Math.round(style.paddingYPx * scaleFactor);
@@ -219,24 +226,38 @@ export const renderHookOverlayToPngBlob = async (params: {
     ...lines.map((line) => ctx.measureText(line).width),
     fontSizePx * 2,
   );
-  const boxWidth = Math.min(
+  const fittedBoxWidth = Math.min(
     maxBoxWidth,
     Math.ceil(widestLine) + padX * 2,
   );
+  const boxWidth =
+    style.boxWidthMode === 'FIXED' ? maxBoxWidth : fittedBoxWidth;
   const boxHeight = lines.length * lineHeightPx + padY * 2;
 
   const centerX = Math.round((width * style.xPct) / 100);
   const centerY = Math.round((height * style.yPct) / 100);
   const marginX = Math.round(width * 0.03);
   const marginY = Math.round(height * 0.03);
-  const clampedX = Math.max(
-    marginX,
-    Math.min(width - boxWidth - marginX, Math.round(centerX - boxWidth / 2)),
-  );
-  const clampedY = Math.max(
-    marginY,
-    Math.min(height - boxHeight - marginY, Math.round(centerY - boxHeight / 2)),
-  );
+  const clampedX =
+    boxWidth >= width - marginX * 2
+      ? Math.round((width - boxWidth) / 2)
+      : Math.max(
+          marginX,
+          Math.min(
+            width - boxWidth - marginX,
+            Math.round(centerX - boxWidth / 2),
+          ),
+        );
+  const clampedY =
+    boxHeight >= height - marginY * 2
+      ? Math.round((height - boxHeight) / 2)
+      : Math.max(
+          marginY,
+          Math.min(
+            height - boxHeight - marginY,
+            Math.round(centerY - boxHeight / 2),
+          ),
+        );
 
   // Draw pill/box background if opaque
   if (style.backgroundOpacity > 0.01) {

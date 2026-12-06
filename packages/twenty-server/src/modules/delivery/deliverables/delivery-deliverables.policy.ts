@@ -41,7 +41,10 @@ const MONTH_SHORT_NAMES = [
 export const MONTH_FOLDER_PRESETS = [
   { pattern: '{Month} {YYYY}', example: 'November 2026' },
   { pattern: '{YYYY}-{MM}', example: '2026-11' },
-  { pattern: '{YYYY}-{MM} - {Month} {YYYY}', example: '2026-11 - November 2026' },
+  {
+    pattern: '{YYYY}-{MM} - {Month} {YYYY}',
+    example: '2026-11 - November 2026',
+  },
   { pattern: '{Mon} {YYYY}', example: 'Nov 2026' },
   { pattern: '{Month} {YY}', example: 'November 26' },
 ] as const;
@@ -159,10 +162,7 @@ export const resolveClientBillingCycle = (
   if (day < currentMonthStartDay) {
     startYear = month === 1 ? year - 1 : year;
     startMonth = month === 1 ? 12 : month - 1;
-    startDay = Math.min(
-      clampedStartDay,
-      daysInUtcMonth(startYear, startMonth),
-    );
+    startDay = Math.min(clampedStartDay, daysInUtcMonth(startYear, startMonth));
   }
 
   const nextStartYear = startMonth === 12 ? startYear + 1 : startYear;
@@ -285,9 +285,9 @@ export const matchExistingMonthSubfolder = <
     }
 
     // Reject folders explicitly tagged with a different 4-digit year
-    const explicitYears = Array.from(lower.matchAll(/\b((?:19|20)\d{2})\b/g)).map(
-      (m) => Number(m[1]),
-    );
+    const explicitYears = Array.from(
+      lower.matchAll(/\b((?:19|20)\d{2})\b/g),
+    ).map((m) => Number(m[1]));
     if (
       explicitYears.length > 0 &&
       !explicitYears.some((y) => allowedYears.has(y))
@@ -457,7 +457,9 @@ export const normalizeServiceScope = (
   return normalized || 'general';
 };
 
-export const extensionForMime = (mimeType: string | null | undefined): string => {
+export const extensionForMime = (
+  mimeType: string | null | undefined,
+): string => {
   switch (mimeType) {
     case 'video/mp4':
       return 'mp4';
@@ -492,7 +494,173 @@ export const formatDriveDeliverableFilename = (
 export const formatDriveVariationFilename = (
   variationNumber: number,
   mimeType: string | null | undefined = 'video/mp4',
-): string => `v${variationNumber}.${extensionForMime(mimeType)}`;
+): string => `${variationNumber}.${extensionForMime(mimeType)}`;
+
+const DRIVE_FOLDER_ID_REGEX = /^[A-Za-z0-9_-]{10,120}$/;
+
+export const extractGoogleDriveFolderId = (
+  raw: string | null | undefined,
+): string | null => {
+  const trimmed = (raw ?? '').trim();
+  if (!trimmed) return null;
+
+  // Reject single-file Google Drive / Docs links so users don't accidentally bind a file as a folder
+  if (
+    /\/(?:file|document|spreadsheets|presentation|forms)\/d\//i.test(trimmed)
+  ) {
+    return null;
+  }
+
+  if (
+    trimmed.includes('://') ||
+    /^(?:drive|docs)\.google\.com\//i.test(trimmed)
+  ) {
+    try {
+      const normalized = trimmed.includes('://')
+        ? trimmed
+        : `https://${trimmed}`;
+      const parsed = new URL(normalized);
+      const host = parsed.hostname.toLowerCase();
+      if (host !== 'drive.google.com' && host !== 'docs.google.com') {
+        return null;
+      }
+      const folderMatch = /\/folders\/([A-Za-z0-9_-]{10,120})/i.exec(
+        parsed.pathname,
+      );
+      if (folderMatch?.[1]) {
+        return folderMatch[1];
+      }
+      const queryId = parsed.searchParams.get('id')?.trim();
+      if (queryId && DRIVE_FOLDER_ID_REGEX.test(queryId)) {
+        return queryId;
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  }
+
+  if (DRIVE_FOLDER_ID_REGEX.test(trimmed)) {
+    return trimmed;
+  }
+
+  return null;
+};
+
+export type ParsedDriveSequenceEntry = {
+  sequenceNumber: number;
+  prefix: string;
+  zeroPad: number;
+};
+
+const MONTH_TOKEN_PATTERN =
+  '(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)';
+const CALENDAR_MONTH_YEAR_REGEX = new RegExp(
+  `^${MONTH_TOKEN_PATTERN}(?:[\\s._-]*(?:20\\d{2}|\\d{2}))?$`,
+  'i',
+);
+const ISO_MONTH_PREFIX_REGEX =
+  /^20\d{2}[\s._-](?:0?[1-9]|1[0-2])(?:\b|[\s._-]|$)/;
+const BILLING_CYCLE_RANGE_REGEX = new RegExp(
+  `^${MONTH_TOKEN_PATTERN}\\s+\\d{1,2}(?:,?\\s*20\\d{2})?\\s*(?:-|–|—|to)\\s*${MONTH_TOKEN_PATTERN}\\s+\\d{1,2}(?:,?\\s*20\\d{2})?$`,
+  'i',
+);
+const NUMBERED_MONTH_LABEL_REGEX =
+  /^month\s+(?:0?[1-9]|1[0-2])(?:\s*\(?\s*20\d{2}\s*\)?)?$/i;
+const QUARTER_YEAR_REGEX = /^q[1-4][\s._-]*20\d{2}$/i;
+const MEDIA_PREFIX_HINT_REGEX =
+  /\b(?:video|vid|reel|clip|hook|ad|post|short|creative|asset|ugc|cut)\b/i;
+
+export const isCalendarMonthFolderName = (name: string): boolean => {
+  const trimmed = name.trim();
+  if (!trimmed) return false;
+  return (
+    CALENDAR_MONTH_YEAR_REGEX.test(trimmed) ||
+    ISO_MONTH_PREFIX_REGEX.test(trimmed) ||
+    BILLING_CYCLE_RANGE_REGEX.test(trimmed) ||
+    NUMBERED_MONTH_LABEL_REGEX.test(trimmed) ||
+    QUARTER_YEAR_REGEX.test(trimmed)
+  );
+};
+
+export const parseDriveNumberedItemName = (
+  name: string,
+): ParsedDriveSequenceEntry | null => {
+  const trimmed = name.trim();
+  if (!trimmed) return null;
+  const base = trimmed.replace(/\.[a-z0-9]{1,5}$/i, '').trim();
+  if (!base) return null;
+
+  if (isCalendarMonthFolderName(base)) {
+    return null;
+  }
+
+  // Pure integer ("1", "35", "035") or leading integer with separator ("35 - Jacket")
+  const leadingMatch = /^(\d{1,5})(?:\s*[-_.\s].*)?$/.exec(base);
+  if (leadingMatch) {
+    const digits = leadingMatch[1];
+    const parsed = Number.parseInt(digits, 10);
+    if (!Number.isFinite(parsed) || parsed <= 0 || parsed > 99999) return null;
+    if (digits.length === 4 && parsed >= 2000 && parsed <= 2099) {
+      return null;
+    }
+    return {
+      sequenceNumber: parsed,
+      prefix: '',
+      zeroPad: digits.length > 1 && digits.startsWith('0') ? digits.length : 0,
+    };
+  }
+
+  // Prefixed trailing integer ("video35", "video 35", "Video_35", "Reel 09")
+  const trailingMatch = /^(.+?[^\d])(\d{1,5})$/.exec(base);
+  if (trailingMatch) {
+    const rawPrefix = trailingMatch[1];
+    const digits = trailingMatch[2];
+    const parsed = Number.parseInt(digits, 10);
+    const cleanPrefix = rawPrefix.replace(/[\s._#-]+$/g, '').trim();
+    if (
+      !cleanPrefix ||
+      !/[A-Za-z]/.test(cleanPrefix) ||
+      !Number.isFinite(parsed) ||
+      parsed <= 0 ||
+      parsed > 99999
+    ) {
+      return null;
+    }
+    if (
+      digits.length === 4 &&
+      parsed >= 2000 &&
+      parsed <= 2099 &&
+      !MEDIA_PREFIX_HINT_REGEX.test(cleanPrefix)
+    ) {
+      return null;
+    }
+    return {
+      sequenceNumber: parsed,
+      prefix: cleanPrefix,
+      zeroPad: digits.length > 1 && digits.startsWith('0') ? digits.length : 0,
+    };
+  }
+
+  return null;
+};
+
+export const formatNextDriveFolderName = (params: {
+  nextSequenceNumber: number;
+  prefix: string;
+  zeroPad?: number;
+  defaultPrefixWhenEmpty?: string;
+  hasExistingNumberedItems: boolean;
+}): string => {
+  const numStr =
+    params.zeroPad && params.zeroPad > 1
+      ? String(params.nextSequenceNumber).padStart(params.zeroPad, '0')
+      : String(params.nextSequenceNumber);
+  const effectivePrefix = params.hasExistingNumberedItems
+    ? params.prefix.trim()
+    : (params.defaultPrefixWhenEmpty ?? '').trim();
+  return effectivePrefix ? `${effectivePrefix} ${numStr}` : numStr;
+};
 
 export type ByteRange = {
   start: number;
@@ -859,9 +1027,10 @@ export const updateDriveSettingsSchema = z
 
 export const clientDriveRootFolderInputSchema = z
   .object({
-    id: z.string().trim().min(1).max(200),
+    id: z.string().trim().min(1).max(400),
     name: z.string().trim().min(1).max(200).optional(),
     label: z.string().trim().max(80).nullable().optional(),
+    projectId: z.uuid().nullable().optional(),
     isDefault: z.boolean().optional(),
   })
   .strict();
@@ -871,7 +1040,7 @@ export const bindClientDriveFolderSchema = z
     companyId: z.uuid(),
     companyName: z.string().trim().min(1).max(200).optional(),
     autoCreate: z.boolean().optional(),
-    rootFolderId: z.string().trim().min(1).max(200).optional(),
+    rootFolderId: z.string().trim().min(1).max(400).optional(),
     rootFolderName: z.string().trim().min(1).max(200).optional(),
     rootFolders: z.array(clientDriveRootFolderInputSchema).max(15).optional(),
     monthStartDay: z.number().int().min(1).max(31).nullable().optional(),
@@ -882,6 +1051,24 @@ export const bindClientDriveFolderSchema = z
       .max(80)
       .nullable()
       .optional(),
+  })
+  .strict();
+
+export const linkClientDriveFolderSchema = z
+  .object({
+    companyId: z.uuid(),
+    companyName: z.string().trim().min(1).max(200).optional(),
+    projectId: z.uuid().nullable().optional(),
+    folderUrlOrId: z.string().trim().min(1).max(500),
+    label: z.string().trim().max(80).nullable().optional(),
+    setAsDefault: z.boolean().optional(),
+  })
+  .strict();
+
+export const removeClientDriveFolderSchema = z
+  .object({
+    companyId: z.uuid(),
+    folderId: z.string().trim().min(1).max(200),
   })
   .strict();
 

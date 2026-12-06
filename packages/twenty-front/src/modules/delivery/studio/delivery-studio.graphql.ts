@@ -165,13 +165,27 @@ export const GET_DELIVERY_STUDIO_CLIENT_DRIVE_FOLDERS = gql`
     $search: String
     $rootFolderId: String
     $folderId: String
+    $projectId: String
   ) {
     deliveryStudioClientDriveFolders(
       companyId: $companyId
       search: $search
       rootFolderId: $rootFolderId
       folderId: $folderId
+      projectId: $projectId
     )
+  }
+`;
+
+export const LINK_DELIVERY_STUDIO_CLIENT_DRIVE_FOLDER = gql`
+  mutation LinkDeliveryStudioClientDriveFolder($input: JSON!) {
+    linkDeliveryStudioClientDriveFolder(input: $input)
+  }
+`;
+
+export const REMOVE_DELIVERY_STUDIO_CLIENT_DRIVE_FOLDER = gql`
+  mutation RemoveDeliveryStudioClientDriveFolder($input: JSON!) {
+    removeDeliveryStudioClientDriveFolder(input: $input)
   }
 `;
 
@@ -306,7 +320,3 @@ export const CREATE_DELIVERY_STUDIO_AUTOMATED_ENVIRONMENT = gql`
     createDeliveryStudioAutomatedEnvironment(input: $input)
   }
 `;
-
-
-
-

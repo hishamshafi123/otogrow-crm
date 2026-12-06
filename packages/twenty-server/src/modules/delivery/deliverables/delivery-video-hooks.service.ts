@@ -70,7 +70,9 @@ export const DELIVERY_HOOK_RENDER_JOB = 'delivery-video-hook-render';
 const MAX_OVERLAY_PNG_BYTES = 20 * 1024 * 1024; // 20 MiB ceiling for 4K transparent PNG
 const MAX_OVERLAY_PNG_DIMENSION = 8192;
 
-const safeNormalizeWebsiteUrlOrRaw = (raw: string | null | undefined): string | null => {
+const safeNormalizeWebsiteUrlOrRaw = (
+  raw: string | null | undefined,
+): string | null => {
   const trimmed = raw?.trim();
   if (!trimmed) return null;
   try {
@@ -121,6 +123,7 @@ export type HookVariationDTO = {
   driveWebUrl: string | null;
   driveSyncStatus: string;
   driveSyncedAt: string | null;
+  driveSyncError: string | null;
   storageState: string;
   clientVisibility: string;
   clientApprovalStatus: string;
@@ -146,6 +149,7 @@ export type HookProjectDTO = {
     thumbnailPath: string | null;
     driveWebUrl: string | null;
     driveSyncStatus: string;
+    driveSyncError: string | null;
   };
   websiteUrl: string | null;
   websiteProfileSnapshot: WebsiteProfileSnapshot | null;
@@ -321,7 +325,11 @@ export class DeliveryVideoHooksService {
     );
     if (!projectId) return null;
     try {
-      return await readDeliveryKnowledgeContext(manager, workspaceId, projectId);
+      return await readDeliveryKnowledgeContext(
+        manager,
+        workspaceId,
+        projectId,
+      );
     } catch {
       return null;
     }
@@ -353,8 +361,13 @@ export class DeliveryVideoHooksService {
     companyName: string | null;
     brandKnowledgeCount: number;
   }): HookProjectDTO {
-    const { project, deliverable, variations, companyName, brandKnowledgeCount } =
-      params;
+    const {
+      project,
+      deliverable,
+      variations,
+      companyName,
+      brandKnowledgeCount,
+    } = params;
     const defaultStyle = resolveEffectiveHookStyle(project.defaultStyleConfig);
     const hasDeliverableMedia = Boolean(
       deliverable.storageKey || deliverable.driveFileId,
@@ -392,13 +405,15 @@ export class DeliveryVideoHooksService {
           : null,
         driveWebUrl: deliverable.driveWebUrl,
         driveSyncStatus: deliverable.driveSyncStatus,
+        driveSyncError: deliverable.driveSyncError ?? null,
       },
       websiteUrl: project.websiteUrl,
       websiteProfileSnapshot: project.websiteProfileSnapshot,
       knowledgeFingerprint: project.knowledgeFingerprint,
       brandKnowledgeCount,
       videoAnalysis: project.videoAnalysis,
-      creativeInput: (project.creativeInput ?? {}) as CreativeHookDirectionInput,
+      creativeInput: (project.creativeInput ??
+        {}) as CreativeHookDirectionInput,
       aiSuggestions: Array.isArray(project.aiSuggestions)
         ? project.aiSuggestions
         : [],
@@ -448,6 +463,7 @@ export class DeliveryVideoHooksService {
             driveSyncedAt: v.driveSyncedAt
               ? v.driveSyncedAt.toISOString()
               : null,
+            driveSyncError: v.driveSyncError ?? null,
             storageState: v.storageState,
             clientVisibility: v.clientVisibility,
             clientApprovalStatus: v.clientApprovalStatus,
@@ -587,7 +603,10 @@ export class DeliveryVideoHooksService {
         const vars = await manager
           .getRepository(DeliveryVideoHookVariationEntity)
           .find({
-            where: { workspaceId: identity.workspaceId, hookProjectId: proj.id },
+            where: {
+              workspaceId: identity.workspaceId,
+              hookProjectId: proj.id,
+            },
             order: { variationNumber: 'ASC' },
           });
         return {
@@ -598,7 +617,10 @@ export class DeliveryVideoHooksService {
         };
       });
 
-    const companyMeta = await this.resolveCompanyMeta(auth, deliverable.companyId);
+    const companyMeta = await this.resolveCompanyMeta(
+      auth,
+      deliverable.companyId,
+    );
     return this.mapProjectDto({
       project,
       deliverable,
@@ -1215,10 +1237,7 @@ export class DeliveryVideoHooksService {
           'Overlay upload must be a valid transparent PNG image.',
         );
       }
-      if (
-        bytesRead < 24 ||
-        buf.subarray(12, 16).toString('ascii') !== 'IHDR'
-      ) {
+      if (bytesRead < 24 || buf.subarray(12, 16).toString('ascii') !== 'IHDR') {
         throw new BadRequestException('Malformed PNG header.');
       }
       const pngWidth = buf.readUInt32BE(16);
@@ -1320,7 +1339,10 @@ export class DeliveryVideoHooksService {
       );
       const projectRepo = manager.getRepository(DeliveryVideoHookProjectEntity);
       const project = await projectRepo.findOne({
-        where: { workspaceId: identity.workspaceId, deliverableId: deliverable.id },
+        where: {
+          workspaceId: identity.workspaceId,
+          deliverableId: deliverable.id,
+        },
       });
       if (!project) {
         throw new NotFoundException(
@@ -1420,7 +1442,11 @@ export class DeliveryVideoHooksService {
             );
             for (const id of failedIds) {
               await varRepo.update(
-                { id, workspaceId: identity.workspaceId, renderStatus: 'QUEUED' },
+                {
+                  id,
+                  workspaceId: identity.workspaceId,
+                  renderStatus: 'QUEUED',
+                },
                 {
                   renderStatus: 'FAILED',
                   renderError: `Queue dispatch failed: ${errMessage}`,
@@ -1433,15 +1459,13 @@ export class DeliveryVideoHooksService {
                 hookProjectId: queued.project.id,
               },
             });
-            await manager
-              .getRepository(DeliveryVideoHookProjectEntity)
-              .update(
-                { id: queued.project.id, workspaceId: identity.workspaceId },
-                {
-                  status: this.computeProjectStatus(siblings, true),
-                  lastError: `Queue dispatch failed: ${errMessage}`,
-                },
-              );
+            await manager.getRepository(DeliveryVideoHookProjectEntity).update(
+              { id: queued.project.id, workspaceId: identity.workspaceId },
+              {
+                status: this.computeProjectStatus(siblings, true),
+                lastError: `Queue dispatch failed: ${errMessage}`,
+              },
+            );
           })
           .catch(() => undefined);
       }
@@ -1518,8 +1542,13 @@ export class DeliveryVideoHooksService {
       return;
     }
 
-    const { variation, project, deliverable, effectiveStyle, inputFingerprint } =
-      loaded;
+    const {
+      variation,
+      project,
+      deliverable,
+      effectiveStyle,
+      inputFingerprint,
+    } = loaded;
     const tempDir = await fs.mkdtemp(
       path.join(os.tmpdir(), 'otogrow-hook-render-'),
     );
@@ -1534,7 +1563,11 @@ export class DeliveryVideoHooksService {
       const outputVideoPath = path.join(tempDir, 'rendered.mp4');
       const outputThumbPath = path.join(tempDir, 'thumb.jpg');
 
-      await this.rehydrateMasterVideoToPath(workspaceId, deliverable, sourcePath);
+      await this.rehydrateMasterVideoToPath(
+        workspaceId,
+        deliverable,
+        sourcePath,
+      );
 
       let hasOverlayPng = false;
       if (variation.overlayPngStorageKey) {
@@ -1605,17 +1638,60 @@ export class DeliveryVideoHooksService {
         }
       }
 
-      let committed = false;
+      let commitResult: {
+        committed: boolean;
+        shouldTriggerDriveSync: boolean;
+      } = { committed: false, shouldTriggerDriveSync: false };
       try {
-        committed = await this.dataSource.transaction(async (manager) => {
+        commitResult = await this.dataSource.transaction(async (manager) => {
+          await manager.query(
+            'SELECT pg_advisory_xact_lock(hashtextextended($1, 0))',
+            [`delivery-hook-project:${workspaceId}:${project.id}`],
+          );
           const varRepo = manager.getRepository(
             DeliveryVideoHookVariationEntity,
           );
+          const evaluateBatchSyncForSurvivingSiblings = async () => {
+            const siblings = await varRepo.find({
+              where: { workspaceId, hookProjectId: project.id },
+            });
+            const stillRenderingAny = siblings.some(
+              (s) =>
+                s.renderStatus === 'QUEUED' || s.renderStatus === 'RENDERING',
+            );
+            if (stillRenderingAny) return false;
+            const hasAnyReady = siblings.some(
+              (s) => s.renderStatus === 'READY',
+            );
+            const liveDeliverable = await manager
+              .getRepository(DeliveryDeliverableEntity)
+              .findOne({ where: { id: deliverable.id, workspaceId } });
+            if (
+              hasAnyReady &&
+              liveDeliverable?.mediaMeta?.syncToDriveRequested !== false
+            ) {
+              return true;
+            }
+            if (!hasAnyReady && liveDeliverable?.driveSyncStatus === 'QUEUED') {
+              await manager
+                .getRepository(DeliveryDeliverableEntity)
+                .update(
+                  { id: deliverable.id, workspaceId },
+                  { driveSyncStatus: 'NOT_SYNCED', driveSyncError: null },
+                );
+            }
+            return false;
+          };
+
           const current = await varRepo.findOne({
             where: { id: variation.id, workspaceId },
           });
           if (!current) {
-            return false;
+            return {
+              committed: false,
+              shouldTriggerDriveSync:
+                await evaluateBatchSyncForSurvivingSiblings(),
+            };
           }
           const currentProject = await manager
             .getRepository(DeliveryVideoHookProjectEntity)
@@ -1623,8 +1699,11 @@ export class DeliveryVideoHooksService {
               where: { id: project.id, workspaceId },
             });
           if (!currentProject) {
-            return false;
+            return { committed: false, shouldTriggerDriveSync: false };
           }
+          const liveDeliverable = await manager
+            .getRepository(DeliveryDeliverableEntity)
+            .findOne({ where: { id: deliverable.id, workspaceId } });
 
           // Guard against concurrent edits during render: discard stale MP4 if inputs changed
           const liveEffectiveStyle = resolveEffectiveHookStyle(
@@ -1639,7 +1718,11 @@ export class DeliveryVideoHooksService {
             effectiveStyle: liveEffectiveStyle,
           });
           if (liveFingerprint !== inputFingerprint) {
-            return false;
+            return {
+              committed: false,
+              shouldTriggerDriveSync:
+                await evaluateBatchSyncForSurvivingSiblings(),
+            };
           }
 
           current.renderStatus = 'READY';
@@ -1665,16 +1748,23 @@ export class DeliveryVideoHooksService {
           const siblings = await varRepo.find({
             where: { workspaceId, hookProjectId: project.id },
           });
-          await manager
-            .getRepository(DeliveryVideoHookProjectEntity)
-            .update(
-              { id: project.id, workspaceId },
-              {
-                status: this.computeProjectStatus(siblings, true),
-                lastError: null,
-              },
-            );
-          return true;
+          await manager.getRepository(DeliveryVideoHookProjectEntity).update(
+            { id: project.id, workspaceId },
+            {
+              status: this.computeProjectStatus(siblings, true),
+              lastError: null,
+            },
+          );
+          const stillRenderingAny = siblings.some(
+            (s) =>
+              s.renderStatus === 'QUEUED' || s.renderStatus === 'RENDERING',
+          );
+          const syncAllowed =
+            liveDeliverable?.mediaMeta?.syncToDriveRequested !== false;
+          return {
+            committed: true,
+            shouldTriggerDriveSync: !stillRenderingAny && syncAllowed,
+          };
         });
       } catch (dbErr) {
         await driver.delete({ folderPath: outputKey }).catch(() => undefined);
@@ -1684,25 +1774,32 @@ export class DeliveryVideoHooksService {
         throw dbErr;
       }
 
-      if (!committed) {
+      if (!commitResult.committed) {
         // Variation was deleted or edited while FFmpeg was running — remove newly uploaded stale artifacts
         await driver.delete({ folderPath: outputKey }).catch(() => undefined);
         if (thumbKey) {
           await driver.delete({ folderPath: thumbKey }).catch(() => undefined);
+        }
+        if (commitResult.shouldTriggerDriveSync && this.driveService) {
+          await this.driveService
+            .enqueueDeliverableSyncIfConnected(workspaceId, deliverable.id)
+            .catch(() => undefined);
         }
         return;
       }
 
       // Clean up replaced output files best-effort
       if (oldOutputKey && oldOutputKey !== outputKey) {
-        await driver.delete({ folderPath: oldOutputKey }).catch(() => undefined);
+        await driver
+          .delete({ folderPath: oldOutputKey })
+          .catch(() => undefined);
       }
       if (oldThumbKey && oldThumbKey !== thumbKey) {
         await driver.delete({ folderPath: oldThumbKey }).catch(() => undefined);
       }
 
-      // Auto-trigger Google Drive sync so standalone 3.mp4 promotes to 3/v1.mp4, v2.mp4, v3.mp4
-      if (this.driveService) {
+      // Trigger ONE complete Drive sync once all variations in the batch finish rendering so 1.mp4, 2.mp4 + original.mp4 upload together
+      if (commitResult.shouldTriggerDriveSync && this.driveService) {
         await this.driveService
           .enqueueDeliverableSyncIfConnected(workspaceId, deliverable.id)
           .catch(() => undefined);
@@ -1713,8 +1810,13 @@ export class DeliveryVideoHooksService {
       this.logger.error(
         `Hook variation render failed for variation ${variationId}: ${message}`,
       );
+      let shouldSyncSucceededSiblings = false;
       await this.dataSource
         .transaction(async (manager) => {
+          await manager.query(
+            'SELECT pg_advisory_xact_lock(hashtextextended($1, 0))',
+            [`delivery-hook-project:${workspaceId}:${project.id}`],
+          );
           const varRepo = manager.getRepository(
             DeliveryVideoHookVariationEntity,
           );
@@ -1728,17 +1830,53 @@ export class DeliveryVideoHooksService {
           const siblings = await varRepo.find({
             where: { workspaceId, hookProjectId: project.id },
           });
-          await manager
-            .getRepository(DeliveryVideoHookProjectEntity)
-            .update(
-              { id: project.id, workspaceId },
-              {
-                status: this.computeProjectStatus(siblings, true),
-                lastError: message,
-              },
+          await manager.getRepository(DeliveryVideoHookProjectEntity).update(
+            { id: project.id, workspaceId },
+            {
+              status: this.computeProjectStatus(siblings, true),
+              lastError: message,
+            },
+          );
+          const stillRenderingAny = siblings.some(
+            (s) =>
+              s.renderStatus === 'QUEUED' || s.renderStatus === 'RENDERING',
+          );
+          if (!stillRenderingAny) {
+            const hasAnyReady = siblings.some(
+              (s) => s.renderStatus === 'READY',
             );
+            const liveDeliverable = await manager
+              .getRepository(DeliveryDeliverableEntity)
+              .findOne({ where: { id: deliverable.id, workspaceId } });
+            if (
+              hasAnyReady &&
+              liveDeliverable?.mediaMeta?.syncToDriveRequested !== false
+            ) {
+              shouldSyncSucceededSiblings = true;
+            } else if (
+              !hasAnyReady &&
+              liveDeliverable?.driveSyncStatus === 'QUEUED'
+            ) {
+              await manager.getRepository(DeliveryDeliverableEntity).update(
+                { id: deliverable.id, workspaceId },
+                {
+                  driveSyncStatus: 'FAILED',
+                  driveSyncError:
+                    `Hook render failed before Drive upload: ${message}`.slice(
+                      0,
+                      500,
+                    ),
+                },
+              );
+            }
+          }
         })
         .catch(() => undefined);
+      if (shouldSyncSucceededSiblings && this.driveService) {
+        await this.driveService
+          .enqueueDeliverableSyncIfConnected(workspaceId, deliverable.id)
+          .catch(() => undefined);
+      }
     } finally {
       await fs
         .rm(tempDir, { recursive: true, force: true })
@@ -1797,8 +1935,7 @@ export class DeliveryVideoHooksService {
           : null;
       const readyToPublish = variations.filter(
         (v) =>
-          v.renderStatus === 'READY' &&
-          (!selectedSet || selectedSet.has(v.id)),
+          v.renderStatus === 'READY' && (!selectedSet || selectedSet.has(v.id)),
       );
       if (readyToPublish.length === 0) {
         throw new BadRequestException(
@@ -1817,11 +1954,16 @@ export class DeliveryVideoHooksService {
         if (!deliverable.publishedAt) {
           deliverable.publishedAt = new Date();
         }
-        if (deliverable.status === 'PENDING_REVIEW' || deliverable.status === 'DRAFT') {
+        if (
+          deliverable.status === 'PENDING_REVIEW' ||
+          deliverable.status === 'DRAFT'
+        ) {
           deliverable.status = 'APPROVED';
           deliverable.approvedById = identity.memberId;
         }
-        await manager.getRepository(DeliveryDeliverableEntity).save(deliverable);
+        await manager
+          .getRepository(DeliveryDeliverableEntity)
+          .save(deliverable);
       }
 
       await recordOtogrowActivity(manager, {

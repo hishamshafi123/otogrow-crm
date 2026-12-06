@@ -5,6 +5,7 @@ import {
   Logger,
   NotFoundException,
   Optional,
+  ServiceUnavailableException,
 } from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { createHash } from 'node:crypto';
@@ -159,7 +160,9 @@ export const DELIVERY_STUDIO_JOB = 'delivery-ai-studio-generation';
 const readStreamToBuffer = async (stream: Readable): Promise<Buffer> => {
   const chunks: Buffer[] = [];
   for await (const chunk of stream) {
-    chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk as Uint8Array));
+    chunks.push(
+      Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk as Uint8Array),
+    );
   }
   return Buffer.concat(chunks);
 };
@@ -362,7 +365,7 @@ export class DeliveryStudioService {
     if (routingMode === 'WAVESPEED_ONLY') return 'wavespeed';
     const hasWaveSpeed = Boolean(
       (providerConfig?.wavespeedEnabled ?? true) &&
-        providerConfig?.wavespeedKeyLast4,
+      providerConfig?.wavespeedKeyLast4,
     );
     const hasKie = Boolean(
       (providerConfig?.kieEnabled ?? true) && providerConfig?.kieKeyLast4,
@@ -451,7 +454,9 @@ export class DeliveryStudioService {
   ): Promise<StudioGeminiModelOption[]> {
     if (typeof this.promptAi?.listAvailableGeminiModels === 'function') {
       try {
-        return await this.promptAi.listAvailableGeminiModels(decryptedGeminiKey);
+        return await this.promptAi.listAvailableGeminiModels(
+          decryptedGeminiKey,
+        );
       } catch {
         // fall back to curated list
       }
@@ -466,8 +471,7 @@ export class DeliveryStudioService {
     geminiAvailableModels?: StudioGeminiModelOption[] | null,
   ): StudioProviderConfigDTO {
     const preferredModelId = normalizeGeminiModelId(geminiCfg?.modelId);
-    const status =
-      geminiStatus ??
+    const status = geminiStatus ??
       this.promptAi?.getGeminiStatus(
         geminiCfg?.encryptedApiKey ? '__configured__' : null,
         preferredModelId,
@@ -489,7 +493,9 @@ export class DeliveryStudioService {
       kieConfigured: Boolean(row?.kieKeyLast4),
       kieKeyLast4: row?.kieKeyLast4 ?? null,
       kieEnabled: row?.kieEnabled ?? true,
-      kieVerifiedAt: row?.kieVerifiedAt ? row.kieVerifiedAt.toISOString() : null,
+      kieVerifiedAt: row?.kieVerifiedAt
+        ? row.kieVerifiedAt.toISOString()
+        : null,
       kieLastError: row?.kieLastError ?? null,
       geminiConfigured: status.configured,
       geminiKeyLast4: geminiCfg?.keyLast4 ?? null,
@@ -729,13 +735,11 @@ export class DeliveryStudioService {
     };
   }
 
-  private mapProviderRatesToCredits(
-    rates?: {
-      perImage?: Record<string, number>;
-      perSecWithoutRefVideo?: Record<string, number>;
-      perSecWithRefVideo?: Record<string, number>;
-    },
-  ) {
+  private mapProviderRatesToCredits(rates?: {
+    perImage?: Record<string, number>;
+    perSecWithoutRefVideo?: Record<string, number>;
+    perSecWithRefVideo?: Record<string, number>;
+  }) {
     if (!rates) return undefined;
     const convertMap = (m?: Record<string, number>) => {
       if (!m) return undefined;
@@ -884,8 +888,7 @@ export class DeliveryStudioService {
         configJson: seed.configJson,
         examplesJson: seed.examplesJson,
         tagsJson: seed.tagsJson,
-        isDefault:
-          seed.isDefault && !existingKinds.has(seed.kind),
+        isDefault: seed.isDefault && !existingKinds.has(seed.kind),
         archived: false,
         createdById: memberId,
       }),
@@ -1153,9 +1156,17 @@ export class DeliveryStudioService {
     auth: WorkspaceAuthContext,
     provider: StudioProviderId | 'gemini',
     rawApiKey?: string | null,
-  ): Promise<{ ok: boolean; message: string; config: StudioProviderConfigDTO }> {
+  ): Promise<{
+    ok: boolean;
+    message: string;
+    config: StudioProviderConfigDTO;
+  }> {
     const id = this.identity(auth);
-    if (provider !== 'wavespeed' && provider !== 'kie' && provider !== 'gemini') {
+    if (
+      provider !== 'wavespeed' &&
+      provider !== 'kie' &&
+      provider !== 'gemini'
+    ) {
       throw new BadRequestException(
         'Provider must be "wavespeed", "kie", or "gemini".',
       );
@@ -1553,7 +1564,7 @@ export class DeliveryStudioService {
     const clientHookDefault: StudioHookDefaultSetting | null =
       (companyId ? hookDefaultsMap[companyId] : null) ?? null;
     const selectedClientInfo = companyId
-      ? clients.find((c) => c.id === companyId) ?? null
+      ? (clients.find((c) => c.id === companyId) ?? null)
       : null;
 
     const geminiCfg = operations?.state.studioGeminiConfig ?? null;
@@ -1573,7 +1584,9 @@ export class DeliveryStudioService {
       : null;
 
     const brandLogosMap = operations?.state.clientBrandLogos ?? {};
-    const rawSelectedLogo = companyId ? (brandLogosMap[companyId] ?? null) : null;
+    const rawSelectedLogo = companyId
+      ? (brandLogosMap[companyId] ?? null)
+      : null;
     const selectedClientLogo =
       companyId && rawSelectedLogo?.storageKey
         ? {
@@ -2271,7 +2284,9 @@ export class DeliveryStudioService {
           ...(spec.assetId ? { assetId: spec.assetId } : {}),
           fileName,
           trimStartSec: startSec,
-          trimEndSec: trimRange?.shouldTrim ? trimRange.endSec : (probed.durationSec ?? null),
+          trimEndSec: trimRange?.shouldTrim
+            ? trimRange.endSec
+            : (probed.durationSec ?? null),
           durationSec: durationSec ?? null,
           muted: Boolean(spec.muted),
         });
@@ -2315,7 +2330,9 @@ export class DeliveryStudioService {
         });
       }
     } finally {
-      await fs.rm(workDir, { recursive: true, force: true }).catch(() => undefined);
+      await fs
+        .rm(workDir, { recursive: true, force: true })
+        .catch(() => undefined);
     }
 
     const defaultSuffix = input.clips.length > 1 ? 'Edited Cut' : 'Trimmed';
@@ -2416,7 +2433,8 @@ export class DeliveryStudioService {
     const parsed = trimReferenceVideoSchema.safeParse(rawInput);
     if (!parsed.success) {
       throw new BadRequestException(
-        parsed.error.issues[0]?.message ?? 'Invalid reference video trim request.',
+        parsed.error.issues[0]?.message ??
+          'Invalid reference video trim request.',
       );
     }
     const input = parsed.data;
@@ -3257,7 +3275,9 @@ export class DeliveryStudioService {
         castingPresets.length > 1
           ? castingPresets.map((p) => p.name).join(' + ')
           : castingPreset?.name ||
-            (input.talentDescription?.trim() ? 'Custom Avatar' : 'Default Model');
+            (input.talentDescription?.trim()
+              ? 'Custom Avatar'
+              : 'Default Model');
 
       const combinedProductName =
         productKits.length > 1
@@ -3647,9 +3667,11 @@ export class DeliveryStudioService {
         prompt,
         source: 'FALLBACK' as const,
         modelId: null,
-        summary: 'Prompt AI service is unavailable; used structured recreation template.',
+        summary:
+          'Prompt AI service is unavailable; used structured recreation template.',
         analyzedImageCount: plannedCharAssets.length + plannedKitAssets.length,
-        referenceVideoDurationSec: loaded.refVideo.mediaMeta?.durationSec ?? null,
+        referenceVideoDurationSec:
+          loaded.refVideo.mediaMeta?.durationSec ?? null,
       };
     }
 
@@ -3658,7 +3680,12 @@ export class DeliveryStudioService {
     const imageMetaByToken = new Map<
       string,
       | { kind: 'CHARACTER_SHEET'; assetId: string; sha256: string }
-      | { kind: 'PRODUCT'; productKitId: string; itemId: string; sha256: string }
+      | {
+          kind: 'PRODUCT';
+          productKitId: string;
+          itemId: string;
+          sha256: string;
+        }
     >();
 
     for (const charAsset of plannedCharAssets) {
@@ -4076,8 +4103,7 @@ export class DeliveryStudioService {
     const parsed = refineVideoPromptSchema.safeParse(rawInput);
     if (!parsed.success) {
       throw new BadRequestException(
-        parsed.error.issues[0]?.message ??
-          'Invalid video prompt edit request.',
+        parsed.error.issues[0]?.message ?? 'Invalid video prompt edit request.',
       );
     }
     const input = parsed.data;
@@ -4318,11 +4344,11 @@ export class DeliveryStudioService {
         STARTER_STUDIO_PRESETS.find((p) => p.kind === 'VIDEO_GENERATION') ??
         STARTER_STUDIO_PRESETS[0];
       const defaultTemplate = resolvedEnvironmentPrompt
-        ? STARTER_STUDIO_PRESETS.find(
+        ? (STARTER_STUDIO_PRESETS.find(
             (p) =>
               p.kind === 'VIDEO_GENERATION' &&
               p.tagsJson.includes('environment-override'),
-          )?.masterPrompt ?? fallbackVideoPreset.masterPrompt
+          )?.masterPrompt ?? fallbackVideoPreset.masterPrompt)
         : fallbackVideoPreset.masterPrompt;
 
       const explicitMasterTemplate =
@@ -4364,7 +4390,9 @@ export class DeliveryStudioService {
           : productKit?.name || characterAsset?.title || 'featured garment';
       const combinedProductNotes = productKits
         .map((k) =>
-          productKits.length > 1 && k.notes ? `${k.name}: ${k.notes}` : k.notes || '',
+          productKits.length > 1 && k.notes
+            ? `${k.name}: ${k.notes}`
+            : k.notes || '',
         )
         .filter(Boolean)
         .join(' | ');
@@ -4386,25 +4414,29 @@ export class DeliveryStudioService {
         );
       }
 
-      const baseCompiledPrompt = explicitMasterTemplate || characterAsset
-        ? compileStudioPromptTemplate(
-            explicitMasterTemplate ?? defaultTemplate,
-            {
-              product_name: combinedProductName,
-              product_notes: combinedProductNotes,
-              brand_notes: brandNotes,
-              environment:
-                resolvedEnvironmentPrompt ||
-                (characterAsset
-                  ? 'the exact environment and lighting shown in the Character Sheet (@image1)'
-                  : 'the exact environment and lighting shown in the reference video'),
-              reference_notes: refVideo.notes || '',
-              custom_notes: [input.customNotes?.trim() || '', ...multiVideoHints]
-                .filter(Boolean)
-                .join('\n'),
-            },
-          )
-        : '';
+      const baseCompiledPrompt =
+        explicitMasterTemplate || characterAsset
+          ? compileStudioPromptTemplate(
+              explicitMasterTemplate ?? defaultTemplate,
+              {
+                product_name: combinedProductName,
+                product_notes: combinedProductNotes,
+                brand_notes: brandNotes,
+                environment:
+                  resolvedEnvironmentPrompt ||
+                  (characterAsset
+                    ? 'the exact environment and lighting shown in the Character Sheet (@image1)'
+                    : 'the exact environment and lighting shown in the reference video'),
+                reference_notes: refVideo.notes || '',
+                custom_notes: [
+                  input.customNotes?.trim() || '',
+                  ...multiVideoHints,
+                ]
+                  .filter(Boolean)
+                  .join('\n'),
+              },
+            )
+          : '';
 
       const refDuration = refVideo.mediaMeta?.durationSec;
       const repo = manager.getRepository(DeliveryStudioJobEntity);
@@ -4417,15 +4449,16 @@ export class DeliveryStudioService {
       for (const modelKey of input.modelKeys) {
         const spec = getStudioModelSpec(modelKey);
         if (!spec || spec.kind !== 'VIDEO') {
-          throw new BadRequestException(`Unsupported video model "${modelKey}".`);
+          throw new BadRequestException(
+            `Unsupported video model "${modelKey}".`,
+          );
         }
 
         const durationSec = Math.max(
           spec.capabilities.minDurationSec ?? 4,
           Math.min(
             spec.capabilities.maxDurationSec ?? 30,
-            input.durationSec ??
-              (refDuration ? Math.round(refDuration) : 8),
+            input.durationSec ?? (refDuration ? Math.round(refDuration) : 8),
           ),
         );
         const resolution =
@@ -4447,7 +4480,9 @@ export class DeliveryStudioService {
           input.title?.trim() ||
           `${combinedProductName || 'AI Video'} × ${refVideo.title}`;
         const title =
-          input.modelKeys.length > 1 ? `${baseTitle} [${spec.label}]` : baseTitle;
+          input.modelKeys.length > 1
+            ? `${baseTitle} [${spec.label}]`
+            : baseTitle;
 
         const maxRefImages = spec.capabilities.maxReferenceImages;
         const plannedChars = characterAssets.slice(0, maxRefImages);
@@ -4535,7 +4570,8 @@ export class DeliveryStudioService {
             index: 1,
             token: `${vidPrefix}1`,
             role: 'REFERENCE_VIDEO',
-            label: refVideo.title || refVideo.originalFileName || 'Reference Video',
+            label:
+              refVideo.title || refVideo.originalFileName || 'Reference Video',
             fileName:
               refVideo.originalFileName ||
               `ref-${refVideo.id}.${extensionForMime(refVideo.mimeType)}`,
@@ -4589,7 +4625,8 @@ export class DeliveryStudioService {
               productAssetIds: resolvedProductAssetIds,
               productName: combinedProductName,
               avatarPresetIds: castingPresets.map((p) => p.id),
-              environmentPresetId: environmentPreset?.id ?? inheritedEnvPresetId,
+              environmentPresetId:
+                environmentPreset?.id ?? inheritedEnvPresetId,
               environmentPresetIds: environmentPresets.map((p) => p.id),
               explicitEnvOverrideSelected,
               environmentName: resolvedEnvironmentName,
@@ -4641,7 +4678,9 @@ export class DeliveryStudioService {
     const input = parsed.data;
     const spec = getStudioModelSpec(input.modelKey);
     if (!spec || spec.kind !== 'VIDEO') {
-      throw new BadRequestException('Select a valid video model for the batch.');
+      throw new BadRequestException(
+        'Select a valid video model for the batch.',
+      );
     }
 
     const batchId = v4();
@@ -4674,10 +4713,7 @@ export class DeliveryStudioService {
         const jobIds = res.jobs.map((j) => j.id);
         await this.dataSource
           .getRepository(DeliveryStudioJobEntity)
-          .update(
-            { workspaceId: id.workspaceId, id: In(jobIds) },
-            { batchId },
-          );
+          .update({ workspaceId: id.workspaceId, id: In(jobIds) }, { batchId });
         for (const j of res.jobs) {
           j.batchId = batchId;
           totalEstimatedCredits += Number(j.estimatedCredits ?? 0);
@@ -4710,7 +4746,9 @@ export class DeliveryStudioService {
         where: { id: jobId, workspaceId: id.workspaceId },
       });
       if (!job) throw new NotFoundException('Studio job not found.');
-      if (['QUEUED', 'STAGING', 'PROCESSING', 'DOWNLOADING'].includes(job.status)) {
+      if (
+        ['QUEUED', 'STAGING', 'PROCESSING', 'DOWNLOADING'].includes(job.status)
+      ) {
         throw new BadRequestException('This job is still running.');
       }
       if (job.status === 'COMPLETED') {
@@ -4773,7 +4811,9 @@ export class DeliveryStudioService {
         where: { id: jobId, workspaceId: id.workspaceId },
       });
       if (!job) throw new NotFoundException('Studio job not found.');
-      if (['QUEUED', 'STAGING', 'PROCESSING', 'DOWNLOADING'].includes(job.status)) {
+      if (
+        ['QUEUED', 'STAGING', 'PROCESSING', 'DOWNLOADING'].includes(job.status)
+      ) {
         throw new BadRequestException(
           'Cancel the running job before deleting it.',
         );
@@ -4867,6 +4907,9 @@ export class DeliveryStudioService {
       driveItemFolderName?: string | null;
       driveFileBaseName?: string | null;
       includeOriginalInVariationFolder?: boolean;
+      syncToDriveRequested?: boolean;
+      skipAutoDriveSync?: boolean;
+      markHasVariations?: boolean;
     },
   ): Promise<{ asset: DeliveryStudioAssetEntity; deliverableId: string }> {
     const id = this.identity(auth);
@@ -4927,7 +4970,9 @@ export class DeliveryStudioService {
         options?.driveSequenceNumber !== undefined ||
         options?.driveItemFolderName !== undefined ||
         options?.driveFileBaseName !== undefined ||
-        options?.includeOriginalInVariationFolder !== undefined
+        options?.includeOriginalInVariationFolder !== undefined ||
+        options?.syncToDriveRequested !== undefined ||
+        options?.markHasVariations
       ) {
         const delivRepo = this.dataSource.getRepository(
           DeliveryDeliverableEntity,
@@ -4944,7 +4989,8 @@ export class DeliveryStudioService {
             ...(options?.driveTargetFolderId !== undefined
               ? { driveTargetFolderId: resolvedTargetFolderId ?? null }
               : {}),
-            ...(options?.driveSubfolderName !== undefined || hasExplicitDriveNaming
+            ...(options?.driveSubfolderName !== undefined ||
+            hasExplicitDriveNaming
               ? { driveSubfolderName: resolvedSubfolderName ?? null }
               : {}),
             ...(options?.driveSequenceNumber !== undefined
@@ -4962,7 +5008,13 @@ export class DeliveryStudioService {
                     options.includeOriginalInVariationFolder,
                 }
               : {}),
+            ...(options?.syncToDriveRequested !== undefined
+              ? { syncToDriveRequested: options.syncToDriveRequested }
+              : {}),
           };
+          if (options?.markHasVariations) {
+            existingDeliv.hasVariations = true;
+          }
           await delivRepo.save(existingDeliv);
         }
       }
@@ -5025,10 +5077,26 @@ export class DeliveryStudioService {
                   options.includeOriginalInVariationFolder,
               }
             : {}),
+          ...(options?.syncToDriveRequested !== undefined
+            ? { syncToDriveRequested: options.syncToDriveRequested }
+            : {}),
         },
         publishImmediately: false,
+        skipAutoDriveSync: options?.skipAutoDriveSync ?? true,
       },
     );
+
+    if (options?.markHasVariations) {
+      const delivRepo = this.dataSource.getRepository(
+        DeliveryDeliverableEntity,
+      );
+      await delivRepo
+        .update(
+          { id: created.id, workspaceId: id.workspaceId },
+          { hasVariations: true },
+        )
+        .catch(() => undefined);
+    }
 
     asset.deliverableId = created.id;
     asset.approved = true;
@@ -5043,6 +5111,7 @@ export class DeliveryStudioService {
     search?: string | null,
     rootFolderId?: string | null,
     folderId?: string | null,
+    projectId?: string | null,
   ) {
     if (!isUuidString(companyId)) {
       throw new BadRequestException('Invalid client company ID.');
@@ -5061,6 +5130,7 @@ export class DeliveryStudioService {
           name: string;
           webViewLink: string | null;
           label?: string | null;
+          projectId?: string | null;
           isDefault: boolean;
         }>,
         monthStartDay: 1,
@@ -5070,6 +5140,7 @@ export class DeliveryStudioService {
         expectedMonthFolderName: monthKey,
         matchedMonthFolder: null,
         selectedFolder: null,
+        isDirectRootContainer: false,
         monthSubfolders: [] as Array<{
           id: string;
           name: string;
@@ -5084,6 +5155,8 @@ export class DeliveryStudioService {
           sequenceNumber: number | null;
         }>,
         nextSequenceNumber: 1,
+        detectedFolderPrefix: '',
+        suggestedFolderName: 'video 1',
         monthFolderCount: 0,
         monthVideoCount: 0,
         suggestedSaveStyle: 'NUMBERED_FOLDER' as const,
@@ -5100,7 +5173,26 @@ export class DeliveryStudioService {
       search,
       rootFolderId,
       folderId,
+      projectId,
     );
+  }
+
+  async linkClientDriveFolder(auth: WorkspaceAuthContext, rawInput: unknown) {
+    if (!this.driveService) {
+      throw new ServiceUnavailableException(
+        'Google Drive integration is not available in this workspace.',
+      );
+    }
+    return this.driveService.linkClientFolderByUrl(auth, rawInput);
+  }
+
+  async removeClientDriveFolder(auth: WorkspaceAuthContext, rawInput: unknown) {
+    if (!this.driveService) {
+      throw new ServiceUnavailableException(
+        'Google Drive integration is not available in this workspace.',
+      );
+    }
+    return this.driveService.removeClientFolder(auth, rawInput);
   }
 
   async saveHookDefault(auth: WorkspaceAuthContext, rawInput: unknown) {
@@ -5188,7 +5280,9 @@ export class DeliveryStudioService {
 
     if (!asset.approved) {
       asset.approved = true;
-      await this.dataSource.getRepository(DeliveryStudioAssetEntity).save(asset);
+      await this.dataSource
+        .getRepository(DeliveryStudioAssetEntity)
+        .save(asset);
     }
 
     let queuedDriveSync = false;
@@ -5240,7 +5334,9 @@ export class DeliveryStudioService {
       | undefined;
     let presetFunnel: 'COLD' | 'WARM' | 'RETARGETING' | 'ORGANIC' | undefined;
 
-    const presetRepo = this.dataSource.getRepository(DeliveryStudioPresetEntity);
+    const presetRepo = this.dataSource.getRepository(
+      DeliveryStudioPresetEntity,
+    );
     let resolvedPreset: DeliveryStudioPresetEntity | null = null;
     if (input.hookPresetId) {
       resolvedPreset = await presetRepo.findOne({
@@ -5321,7 +5417,9 @@ export class DeliveryStudioService {
 
     if (asset.hookProjectId !== hookProject.id) {
       asset.hookProjectId = hookProject.id;
-      await this.dataSource.getRepository(DeliveryStudioAssetEntity).save(asset);
+      await this.dataSource
+        .getRepository(DeliveryStudioAssetEntity)
+        .save(asset);
     }
 
     await this.credits
@@ -5374,7 +5472,10 @@ export class DeliveryStudioService {
         driveSequenceNumber: input.driveSequenceNumber ?? undefined,
         driveItemFolderName: input.driveItemFolderName ?? undefined,
         includeOriginalInVariationFolder:
-          input.includeOriginalInVariationFolder,
+          input.includeOriginalInVariationFolder ?? true,
+        syncToDriveRequested: input.syncToDrive !== false,
+        skipAutoDriveSync: true,
+        markHasVariations: true,
       },
     );
 
@@ -5405,7 +5506,8 @@ export class DeliveryStudioService {
     const parsedStyle = hookStyleConfigSchema.safeParse(mergedStyleCandidate);
     if (!parsedStyle.success) {
       throw new BadRequestException(
-        parsedStyle.error.issues[0]?.message ?? 'Invalid hook text style configuration.',
+        parsedStyle.error.issues[0]?.message ??
+          'Invalid hook text style configuration.',
       );
     }
     const defaultStyleConfig: Partial<HookStyleConfig> = parsedStyle.data;
@@ -5438,7 +5540,10 @@ export class DeliveryStudioService {
         styleConfig: defaultStyleConfig as Record<string, unknown>,
         startSec: firstVar ? firstVar.startSec : 0,
         durationSec: firstVar
-          ? Math.max(0.5, Number((firstVar.endSec - firstVar.startSec).toFixed(2)))
+          ? Math.max(
+              0.5,
+              Number((firstVar.endSec - firstVar.startSec).toFixed(2)),
+            )
           : 3.5,
       }).catch(() => undefined);
     }
@@ -5490,21 +5595,46 @@ export class DeliveryStudioService {
       }
     }
 
-    // Queue FFmpeg renders (DeliveryVideoHooksService automatically enqueues Drive Sync for each rendered variation when Drive is connected!)
+    // Queue FFmpeg renders — DeliveryVideoHooksService triggers ONE complete Drive sync once all variations finish rendering
+    // so 1.mp4, 2.mp4, ..., and original.mp4 upload together into the target folder (never prematurely uploading original-only).
     const queuedProject = await this.videoHooks.queueRender(auth, {
       deliverableId,
       variationIds: savedProject.variations.map((v) => v.id),
     });
 
-    if (input.syncToDrive && this.driveService) {
-      await this.driveService
-        .enqueueDeliverableSyncIfConnected(asset.workspaceId, deliverableId)
-        .catch(() => false);
+    const allAlreadyReady =
+      queuedProject.variations.length > 0 &&
+      queuedProject.variations.every((v) => v.renderStatus === 'READY');
+    if (input.syncToDrive !== false && this.driveService) {
+      if (allAlreadyReady) {
+        await this.driveService
+          .enqueueDeliverableSyncIfConnected(asset.workspaceId, deliverableId)
+          .catch(() => false);
+      } else {
+        // Only mark QUEUED after queueRender has succeeded so a validation/queue error never strands the deliverable in QUEUED
+        const connected =
+          typeof this.driveService.isWorkspaceConnected === 'function'
+            ? await this.driveService
+                .isWorkspaceConnected(asset.workspaceId)
+                .catch(() => false)
+            : false;
+        if (connected) {
+          await this.dataSource
+            .getRepository(DeliveryDeliverableEntity)
+            .update(
+              { id: deliverableId, workspaceId: asset.workspaceId },
+              { driveSyncStatus: 'QUEUED', driveSyncError: null },
+            )
+            .catch(() => undefined);
+        }
+      }
     }
 
     if (asset.hookProjectId !== queuedProject.id) {
       asset.hookProjectId = queuedProject.id;
-      await this.dataSource.getRepository(DeliveryStudioAssetEntity).save(asset);
+      await this.dataSource
+        .getRepository(DeliveryStudioAssetEntity)
+        .save(asset);
     }
 
     return {
@@ -5562,8 +5692,8 @@ export class DeliveryStudioService {
 
       const isResumingInFlight = Boolean(
         job.externalTaskId &&
-          job.providerUsed &&
-          ['PROCESSING', 'DOWNLOADING'].includes(job.status),
+        job.providerUsed &&
+        ['PROCESSING', 'DOWNLOADING'].includes(job.status),
       );
 
       if (!isResumingInFlight) {
@@ -5595,7 +5725,9 @@ export class DeliveryStudioService {
         );
         const characterAssetId = characterAssetIds[0] ?? null;
         const productKitIds = this.mergeOrderedIds(
-          typeof payload.productKitId === 'string' ? payload.productKitId : null,
+          typeof payload.productKitId === 'string'
+            ? payload.productKitId
+            : null,
           Array.isArray(payload.productKitIds)
             ? (payload.productKitIds as string[])
             : null,
@@ -5792,7 +5924,10 @@ export class DeliveryStudioService {
           }
 
           // 2) Attach Product Kit images across ALL selected product kits (front, back, detail, etc.)
-          if (productKitIds.length > 0 && referenceImages.length < maxRefImages) {
+          if (
+            productKitIds.length > 0 &&
+            referenceImages.length < maxRefImages
+          ) {
             const kitRepo = this.dataSource.getRepository(
               DeliveryStudioProductKitEntity,
             );
@@ -5975,7 +6110,9 @@ export class DeliveryStudioService {
             if (endScreenRefSha) seenImageShas.add(endScreenRefSha);
             const fileName = `endscreen-ref.${extensionForMime(endScreenRefMime)}`;
             referenceImages.push({
-              sha256: endScreenRefSha ?? createHash('sha256').update(endScreenRefKey).digest('hex'),
+              sha256:
+                endScreenRefSha ??
+                createHash('sha256').update(endScreenRefKey).digest('hex'),
               fileName,
               mimeType: endScreenRefMime,
               kind: 'IMAGE',
@@ -6004,9 +6141,7 @@ export class DeliveryStudioService {
               .getRepository(DeliveryStudioReferenceVideoEntity)
               .findOne({ where: { id: referenceVideoId, workspaceId } });
             if (!refVideo) {
-              throw new Error(
-                'Reference video was removed before generation.',
-              );
+              throw new Error('Reference video was removed before generation.');
             }
             const fileName =
               refVideo.originalFileName ||
@@ -6288,9 +6423,7 @@ export class DeliveryStudioService {
           }
 
           const storageKey = `delivery-studio/${workspaceId}/outputs/${assetId}.${ext}`;
-          const sha256 = createHash('sha256')
-            .update(finalBytes)
-            .digest('hex');
+          const sha256 = createHash('sha256').update(finalBytes).digest('hex');
 
           await driver.writeFileStream({
             filePath: storageKey,
@@ -6392,7 +6525,9 @@ export class DeliveryStudioService {
         job.completedAt = new Date();
         await jobRepo.save(job);
 
-        const billedUsd = Number(job.actualCostUsd || job.estimatedCostUsd || 0);
+        const billedUsd = Number(
+          job.actualCostUsd || job.estimatedCostUsd || 0,
+        );
         const creditActionKind =
           job.jobKind === 'CHARACTER_SHEET'
             ? 'CHARACTER_SHEET'
@@ -6507,7 +6642,11 @@ export class DeliveryStudioService {
       | 'brand-logo',
     id: string,
     subId?: string,
-  ): Promise<{ storageKey: string; mimeType: string; sizeBytes: number } | null> {
+  ): Promise<{
+    storageKey: string;
+    mimeType: string;
+    sizeBytes: number;
+  } | null> {
     if (!isUuidString(id)) return null;
 
     if (kind === 'brand-logo') {
@@ -6575,7 +6714,9 @@ export class DeliveryStudioService {
       .findOne({ where: { id, workspaceId } });
     if (!asset) return null;
     if (kind === 'studio-thumb') {
-      const key = asset.thumbnailKey ?? (asset.kind === 'CHARACTER_SHEET' ? asset.storageKey : null);
+      const key =
+        asset.thumbnailKey ??
+        (asset.kind === 'CHARACTER_SHEET' ? asset.storageKey : null);
       if (!key) return null;
       return {
         storageKey: key,
@@ -6612,7 +6753,8 @@ export class DeliveryStudioService {
         {
           method: 'GET',
           path: '/portal/delivery-studio/agent/capabilities',
-          description: 'List all available models, pricing, and agent tool endpoints.',
+          description:
+            'List all available models, pricing, and agent tool endpoints.',
         },
         {
           method: 'GET',
@@ -6653,7 +6795,8 @@ export class DeliveryStudioService {
         {
           method: 'GET',
           path: '/portal/delivery-studio/agent/jobs/:jobId',
-          description: 'Poll generation job status, failover attempts, and output asset IDs.',
+          description:
+            'Poll generation job status, failover attempts, and output asset IDs.',
         },
         {
           method: 'POST',
@@ -6677,9 +6820,10 @@ export class DeliveryStudioService {
     sha256: string;
     ext: string;
   } {
-    const match = /^data:(image\/(?:png|jpeg|jpg|webp));base64,([A-Za-z0-9+/=\s]+)$/i.exec(
-      dataUrl.trim(),
-    );
+    const match =
+      /^data:(image\/(?:png|jpeg|jpg|webp));base64,([A-Za-z0-9+/=\s]+)$/i.exec(
+        dataUrl.trim(),
+      );
     if (!match) {
       throw new BadRequestException(
         'Invalid image format. Please upload a PNG, JPG, or WebP image.',
@@ -6753,7 +6897,8 @@ export class DeliveryStudioService {
           state: newDeliveryOperations(),
         });
       }
-      previousKey = ops.state?.clientBrandLogos?.[params.companyId]?.storageKey ?? null;
+      previousKey =
+        ops.state?.clientBrandLogos?.[params.companyId]?.storageKey ?? null;
       ops.state = {
         ...newDeliveryOperations(),
         ...(ops.state ?? {}),
@@ -6836,47 +6981,53 @@ export class DeliveryStudioService {
 
     const loaded = await this.dataSource.transaction(async (manager) => {
       await this.resolveActor(manager, id);
-      const [ops, providerCfg, sampleVideo, stylePreset, productKit, brandNotes] =
-        await Promise.all([
-          manager
-            .getRepository(DeliveryOperationsEntity)
-            .findOne({ where: { workspaceId: id.workspaceId } }),
-          manager
-            .getRepository(DeliveryStudioProviderConfigEntity)
-            .findOne({ where: { workspaceId: id.workspaceId } }),
-          input.sampleVideoId
-            ? manager.getRepository(DeliveryStudioReferenceVideoEntity).findOne({
-                where: {
-                  id: input.sampleVideoId,
-                  workspaceId: id.workspaceId,
-                  archived: false,
-                },
-              })
-            : Promise.resolve(null),
-          input.stylePresetId
-            ? manager.getRepository(DeliveryStudioPresetEntity).findOne({
-                where: {
-                  id: input.stylePresetId,
-                  workspaceId: id.workspaceId,
-                  archived: false,
-                },
-              })
-            : Promise.resolve(null),
-          input.productKitId
-            ? manager.getRepository(DeliveryStudioProductKitEntity).findOne({
-                where: {
-                  id: input.productKitId,
-                  workspaceId: id.workspaceId,
-                  archived: false,
-                },
-              })
-            : Promise.resolve(null),
-          this.readBrandNotesSnippet(
-            manager,
-            id.workspaceId,
-            input.projectId ?? null,
-          ),
-        ]);
+      const [
+        ops,
+        providerCfg,
+        sampleVideo,
+        stylePreset,
+        productKit,
+        brandNotes,
+      ] = await Promise.all([
+        manager
+          .getRepository(DeliveryOperationsEntity)
+          .findOne({ where: { workspaceId: id.workspaceId } }),
+        manager
+          .getRepository(DeliveryStudioProviderConfigEntity)
+          .findOne({ where: { workspaceId: id.workspaceId } }),
+        input.sampleVideoId
+          ? manager.getRepository(DeliveryStudioReferenceVideoEntity).findOne({
+              where: {
+                id: input.sampleVideoId,
+                workspaceId: id.workspaceId,
+                archived: false,
+              },
+            })
+          : Promise.resolve(null),
+        input.stylePresetId
+          ? manager.getRepository(DeliveryStudioPresetEntity).findOne({
+              where: {
+                id: input.stylePresetId,
+                workspaceId: id.workspaceId,
+                archived: false,
+              },
+            })
+          : Promise.resolve(null),
+        input.productKitId
+          ? manager.getRepository(DeliveryStudioProductKitEntity).findOne({
+              where: {
+                id: input.productKitId,
+                workspaceId: id.workspaceId,
+                archived: false,
+              },
+            })
+          : Promise.resolve(null),
+        this.readBrandNotesSnippet(
+          manager,
+          id.workspaceId,
+          input.projectId ?? null,
+        ),
+      ]);
 
       const geminiCfg = ops?.state?.studioGeminiConfig ?? null;
       const brandLogo =
@@ -7096,7 +7247,8 @@ export class DeliveryStudioService {
         prompt: buildStructuredFallbackEndScreenPrompt(promptInput),
         source: 'FALLBACK' as const,
         modelId: null,
-        summary: 'Drafted structured end screen prompt from your brand logo, product, sample style, and offer.',
+        summary:
+          'Drafted structured end screen prompt from your brand logo, product, sample style, and offer.',
       };
     }
 
@@ -7166,7 +7318,9 @@ export class DeliveryStudioService {
 
     const aspectRatio = input.aspectRatio || '9:16';
     const resolution =
-      input.resolution || resolved.spec.capabilities.defaultResolution || '720p';
+      input.resolution ||
+      resolved.spec.capabilities.defaultResolution ||
+      '720p';
     const routingMode: StudioRoutingMode =
       input.routingMode ??
       resolved.providerCfg?.defaultRoutingMode ??
@@ -7500,15 +7654,11 @@ export class DeliveryStudioService {
     return { job: this.mapJob(job) };
   }
 
-  async appendEndScreenToVideo(
-    auth: WorkspaceAuthContext,
-    rawInput: unknown,
-  ) {
+  async appendEndScreenToVideo(auth: WorkspaceAuthContext, rawInput: unknown) {
     const parsed = appendEndScreenToVideoSchema.safeParse(rawInput);
     if (!parsed.success) {
       throw new BadRequestException(
-        parsed.error.issues[0]?.message ??
-          'Invalid append end screen request.',
+        parsed.error.issues[0]?.message ?? 'Invalid append end screen request.',
       );
     }
     const input = parsed.data;
@@ -7565,7 +7715,9 @@ export class DeliveryStudioService {
         {
           sourceType: 'ASSET',
           assetId: endScreenAsset.id,
-          ...(isStill ? { trimStartSec: 0, trimEndSec: holdSec, muted: true } : {}),
+          ...(isStill
+            ? { trimStartSec: 0, trimEndSec: holdSec, muted: true }
+            : {}),
         },
       ],
       uploadedFiles: [],
@@ -7582,10 +7734,7 @@ export class DeliveryStudioService {
   // 11. Automated Avatar Creator (N-Step Pipeline) & Environment Cleaner
   // =========================================================================
 
-  async createAutomatedAvatar(
-    auth: WorkspaceAuthContext,
-    rawInput: unknown,
-  ) {
+  async createAutomatedAvatar(auth: WorkspaceAuthContext, rawInput: unknown) {
     const parsed = createAutomatedAvatarSchema.safeParse(rawInput);
     if (!parsed.success) {
       throw new BadRequestException(
@@ -7813,7 +7962,9 @@ export class DeliveryStudioService {
       const spec = getStudioModelSpec(modelKey);
       if (spec && spec.kind === 'IMAGE') {
         const routingMode: StudioRoutingMode =
-          input.routingMode ?? providerCfg?.defaultRoutingMode ?? 'AUTO_FAILOVER';
+          input.routingMode ??
+          providerCfg?.defaultRoutingMode ??
+          'AUTO_FAILOVER';
         const credentials = await this.loadDecryptedCredentials(id.workspaceId);
         const cleanupPrompt = [
           'Recreate this exact location/environment with 100% fidelity to the architecture, lighting, materials, shadows, props, and camera framing, EXCEPT completely remove every person, pedestrian, model, reflection of people, and human silhouette so the space is completely empty and spotless for a commercial shoot.',
@@ -7906,7 +8057,8 @@ export class DeliveryStudioService {
           description: analysis.description,
           masterPrompt: analysis.environmentPrompt,
           configJson: {
-            category: input.category?.trim() || analysis.suggestedCategory || 'Indoor',
+            category:
+              input.category?.trim() || analysis.suggestedCategory || 'Indoor',
             visualAccent: 'teal',
             referenceImageStorageKey: storageKey,
             referenceImageMimeType: finalMime,
@@ -7915,7 +8067,11 @@ export class DeliveryStudioService {
             peopleSummary: analysis.peopleSummary,
           },
           examplesJson: [],
-          tagsJson: ['environment', 'ai-analyzed', ...(cleanedPeople ? ['people-cleaned'] : [])],
+          tagsJson: [
+            'environment',
+            'ai-analyzed',
+            ...(cleanedPeople ? ['people-cleaned'] : []),
+          ],
           isDefault: false,
           archived: false,
           createdById: id.memberId,
@@ -7936,15 +8092,18 @@ export class DeliveryStudioService {
       throw new BadRequestException('Invalid job ID.');
     }
     const id = this.identity(auth);
-    const { job, isAdmin } = await this.dataSource.transaction(async (manager) => {
-      const actor = await this.resolveActor(manager, id);
-      const found = await manager.getRepository(DeliveryStudioJobEntity).findOne({
-        where: { id: jobId, workspaceId: id.workspaceId },
-      });
-      return { job: found, isAdmin: actor.isAdmin };
-    });
+    const { job, isAdmin } = await this.dataSource.transaction(
+      async (manager) => {
+        const actor = await this.resolveActor(manager, id);
+        const found = await manager
+          .getRepository(DeliveryStudioJobEntity)
+          .findOne({
+            where: { id: jobId, workspaceId: id.workspaceId },
+          });
+        return { job: found, isAdmin: actor.isAdmin };
+      },
+    );
     if (!job) throw new NotFoundException('Studio job not found.');
     return this.mapJob(job, isAdmin);
   }
 }
-

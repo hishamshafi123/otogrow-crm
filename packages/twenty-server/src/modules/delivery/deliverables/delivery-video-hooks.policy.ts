@@ -122,7 +122,8 @@ export const hookStyleConfigSchema = z
     shadowEnabled: z.boolean().optional(),
     xPct: z.number().min(5).max(95).optional(),
     yPct: z.number().min(5).max(95).optional(),
-    maxWidthPct: z.number().min(30).max(95).optional(),
+    maxWidthPct: z.number().min(20).max(96).optional(),
+    boxWidthMode: z.enum(['FIXED', 'FIT']).optional(),
     fadeInSec: z.number().min(0).max(2).optional(),
     fadeOutSec: z.number().min(0).max(2).optional(),
     safeZoneGuide: z
@@ -136,9 +137,7 @@ export const creativeHookInputSchema = z
     platform: z
       .enum(['TIKTOK', 'INSTAGRAM_REELS', 'META_ADS', 'YOUTUBE_SHORTS', 'ALL'])
       .optional(),
-    funnelStage: z
-      .enum(['COLD', 'WARM', 'RETARGETING', 'ORGANIC'])
-      .optional(),
+    funnelStage: z.enum(['COLD', 'WARM', 'RETARGETING', 'ORGANIC']).optional(),
     campaignGoal: z.string().trim().max(300).optional(),
     offerAngle: z.string().trim().max(400).optional(),
     toneOverride: z.string().trim().max(200).optional(),
@@ -227,7 +226,10 @@ export const computeSafeFadeTimings = (params: {
     params.videoDurationSec && params.videoDurationSec > 0
       ? params.videoDurationSec
       : 3600;
-  const start = Math.max(0, Math.min(params.startSec, Math.max(0, maxDuration - 0.2)));
+  const start = Math.max(
+    0,
+    Math.min(params.startSec, Math.max(0, maxDuration - 0.2)),
+  );
   const end = Math.max(start + 0.2, Math.min(params.endSec, maxDuration));
   const windowSec = end - start;
   const fadeIn = Math.max(0, Math.min(params.fadeInSec, windowSec * 0.4));
@@ -250,10 +252,7 @@ const escapeXml = (value: string): string =>
     .replace(/"/g, '&quot;')
     .replace(/'/g, '&#39;');
 
-const wrapHookTextLines = (
-  text: string,
-  maxCharsPerLine: number,
-): string[] => {
+const wrapHookTextLines = (text: string, maxCharsPerLine: number): string[] => {
   const paragraphs = text.replace(/\r/g, '').split('\n');
   const lines: string[] = [];
   const safeLimit = Math.max(8, Math.floor(maxCharsPerLine));
@@ -311,24 +310,40 @@ export const buildHookOverlaySvg = (
     innerMaxWidth,
     Math.round(longestChars * avgCharWidth + fontSizePx * 0.6),
   );
-  const boxWidth = Math.min(
+  const fittedBoxWidth = Math.min(
     maxBoxWidth,
     Math.max(estimatedTextWidth + padX * 2, Math.round(fontSizePx * 3)),
   );
+  const boxWidth =
+    style.boxWidthMode === 'FIXED' ? maxBoxWidth : fittedBoxWidth;
   const textBlockHeight = lines.length * lineHeightPx;
   const boxHeight = textBlockHeight + padY * 2;
 
   const centerX = Math.round((safeWidth * style.xPct) / 100);
   const centerY = Math.round((safeHeight * style.yPct) / 100);
 
-  const clampedX = Math.max(
-    Math.round(safeWidth * 0.03),
-    Math.min(safeWidth - boxWidth - Math.round(safeWidth * 0.03), Math.round(centerX - boxWidth / 2)),
-  );
-  const clampedY = Math.max(
-    Math.round(safeHeight * 0.03),
-    Math.min(safeHeight - boxHeight - Math.round(safeHeight * 0.03), Math.round(centerY - boxHeight / 2)),
-  );
+  const marginX = Math.round(safeWidth * 0.03);
+  const marginY = Math.round(safeHeight * 0.03);
+  const clampedX =
+    boxWidth >= safeWidth - marginX * 2
+      ? Math.round((safeWidth - boxWidth) / 2)
+      : Math.max(
+          marginX,
+          Math.min(
+            safeWidth - boxWidth - marginX,
+            Math.round(centerX - boxWidth / 2),
+          ),
+        );
+  const clampedY =
+    boxHeight >= safeHeight - marginY * 2
+      ? Math.round((safeHeight - boxHeight) / 2)
+      : Math.max(
+          marginY,
+          Math.min(
+            safeHeight - boxHeight - marginY,
+            Math.round(centerY - boxHeight / 2),
+          ),
+        );
 
   const anchor =
     style.textAlign === 'left'
@@ -343,8 +358,7 @@ export const buildHookOverlaySvg = (
         ? clampedX + boxWidth - padX
         : clampedX + Math.round(boxWidth / 2);
 
-  const firstBaselineY =
-    clampedY + padY + Math.round(fontSizePx * 0.86);
+  const firstBaselineY = clampedY + padY + Math.round(fontSizePx * 0.86);
 
   const safeFontFamily = escapeXml(
     style.fontFamily.replace(/["'<>]/g, '').trim() ||
