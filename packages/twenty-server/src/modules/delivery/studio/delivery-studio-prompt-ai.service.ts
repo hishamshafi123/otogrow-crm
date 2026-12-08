@@ -212,7 +212,7 @@ const buildCastVideoPrompt = (
 
   const identityRule =
     avatars.length > 0
-      ? `Use ${joinWithAnd(avatars.map((member) => member.token))} only for each person's face, hair, skin tone, and build. Ignore the clothes they wear in those photos; never copy those garments or prints. Apart from each person's assigned garment, dress them in simple, neutral clothing that suits the scene.`
+      ? `Use ${joinWithAnd(avatars.map((member) => member.token))} only for each person's face, hair, skin tone, and build. Ignore the clothes they wear in those photos; never copy those garments or prints.`
       : '';
   const sheetRule =
     sheets.length > 0
@@ -222,7 +222,9 @@ const buildCastVideoPrompt = (
   const staging =
     count === 1
       ? `Replace the original person in ${vidTok} with Person 1 in every shot.`
-      : `Replace the original person or people in ${vidTok} with ${people}: ${joinWithAnd(cast.map((_, index) => `Person ${index + 1}`))}. If ${vidTok} shows only one person, ${count === 2 ? 'both people' : `all ${count} people`} appear together in every shot, standing side by side and performing the original person's poses and movements in sync. Each person stays fully visible and recognizable.`;
+      : `Replace the original person or people in ${vidTok} with ${people}: ${joinWithAnd(cast.map((_, index) => `Person ${index + 1}`))}. In every shot of ${vidTok} that shows one person, show exactly one cast member, taking turns in order at each cut (${cast.map((_, index) => `Person ${index + 1}`).join(', then ')}, then repeat), so every person gets similar screen time. In shots that show several people, replace them from left to right with Person 1, Person 2, and so on. Each person keeps the same face and the same full outfit in every shot they appear in.`;
+
+  const originalPersonRule = `The original person from ${vidTok} must never appear in any frame, including wide, full-body, and back-facing shots; every shot shows a cast member instead. Do not copy any clothing, skirt, trousers, shoes, bag, jewelry, or accessories from the original person in ${vidTok}.`;
 
   const productRules =
     products.length > 1
@@ -239,7 +241,8 @@ const buildCastVideoPrompt = (
 
   return [
     declarations,
-    `Recreate ${vidTok} exactly: the same shots, the same cuts and timing, the same camera moves, and the same transitions. ${staging} Do not show the original person from ${vidTok} in any frame.`,
+    `Follow the shot order, cuts and timing, framing, camera moves, and transitions of ${vidTok}, with natural poses and movement like the original. ${staging}`,
+    originalPersonRule,
     [identityRule, sheetRule].filter(Boolean).join(' '),
     buildCastAssignmentLines({ cast, products }).join('\n'),
     productRules,
@@ -1229,25 +1232,26 @@ export class DeliveryStudioPromptAiService {
         'Declare every token exactly as mapped: each product with its true views, each person (AVATAR or CHARACTER_SHEET) as "Person N", and the reference video. Every image token in the mapping must be mentioned.',
         '',
         'Paragraph 2 — Shot Recreation & Staging:',
-        'Open with: "Recreate [video token] exactly: the same shots, the same cuts and timing, the same camera moves, and the same transitions." Say who is in the reference video now and replace them with ALL cast members. If the reference shows fewer people than the cast, all cast members appear together in every shot, side by side, performing the original poses and movements in sync. Forbid the original person from appearing.',
+        'Open with: "Follow the shot order, cuts and timing, framing, camera moves, and transitions of [video token]." Describe the original person in the reference video by their visible appearance (for example "the woman with a black bob") and replace them with the cast. In shots that show one person, show exactly one cast member, taking turns in order at each cut so every person gets similar screen time; in shots with several people, replace them left to right with Person 1, Person 2, and so on. Say the original person must never appear in any frame, including wide, full-body, and back-facing shots.',
         '',
         'Paragraph 3 — Identity Lock:',
         'For AVATAR images, use them ONLY for face, hair, skin tone, and build, and explicitly say to ignore and never copy the clothes worn in those photos. For CHARACTER_SHEET images, match the person exactly.',
         '',
         'Paragraph 4 — Outfit Assignment:',
-        'One sentence per person stating exactly which product (with its image tokens) they wear, copied from CAST & OUTFIT ASSIGNMENT. Never reassign garments.',
+        'One sentence per person stating their full outfit exactly as written in CAST & OUTFIT ASSIGNMENT, including the product with its image tokens and the listed trousers and shoes. Each person wears that same full outfit in every shot. Never reassign garments.',
         '',
         'Paragraph 5 — Garment Lock:',
         'Describe each product separately (color, fabric, fit, every graphic and its exact placement, plain back if it has none). State that the products are separate garments that must never be merged, blended, or swapped. End with: "Do not center it, shrink it or mirror it, and do not redraw, move or resize the design."',
         '',
         'Paragraph 6 — Environment, Lighting & Anti-Leakage:',
-        'Keep or change the environment as instructed, keep garments in true colors, forbid captions/on-screen text, and forbid any trace of the original garment or person from the reference video.',
+        'Keep or change the environment as instructed, keep garments in true colors, forbid captions/on-screen text, and forbid any trace of the original garment or person from the reference video. Name the original person\'s visible clothing and accessories (skirt, trousers, shoes, bag, jewelry) and forbid copying any of them onto the cast.',
         '',
         'Rules:',
         '- Keep the final prompt focused and crisp (around 220–380 words).',
         '- NEVER invent print details that are not visible in the product images.',
         '- NEVER swap the token numbers provided in the EXACT TOKEN MAPPING.',
         '- NEVER tell the model to keep the original person from the reference video.',
+        '- NEVER ask for cast members to be added side by side into shots where the reference shows one person.',
         '- NEVER include URLs.',
       ].join('\n');
 

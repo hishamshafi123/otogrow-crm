@@ -127,6 +127,26 @@ export const describeProductGroup = (
 export const productGroupTokens = (group: StudioVideoProductGroup): string =>
   joinWithAnd(group.images.map((image) => image.token));
 
+// Spelling out bottoms and shoes stops the model from borrowing the original
+// person's skirt, bag or boots from the reference video. Each person gets a
+// different base so the cast is easy to tell apart.
+const CAST_BASE_OUTFITS = [
+  'plain stone-grey relaxed trousers and white sneakers',
+  'plain black straight-leg jeans and black sneakers',
+  'plain light-blue jeans and white sneakers',
+  'plain olive cargo trousers and black boots',
+  'plain beige chinos and brown loafers',
+  'plain charcoal joggers and grey sneakers',
+];
+
+const TOP_GARMENT_PATTERN =
+  /\b(tee|t-shirt|tshirt|shirt|hoodie|sweatshirt|sweater|crewneck|jacket|polo|tank|top|jersey|vest|cardigan)\b/i;
+
+export const describeCastBaseOutfit = (index: number): string =>
+  CAST_BASE_OUTFITS[index % CAST_BASE_OUTFITS.length];
+
+const isTopGarment = (name: string): boolean => TOP_GARMENT_PATTERN.test(name);
+
 export const buildCastAssignmentLines = (params: {
   cast: StudioVideoCastMember[];
   products: StudioVideoProductGroup[];
@@ -137,8 +157,9 @@ export const buildCastAssignmentLines = (params: {
     if (member.source === 'CHARACTER_SHEET' && member.wears.length === 0) {
       return `${label} wears the exact outfit shown in ${member.token} in every shot.`;
     }
+    const base = describeCastBaseOutfit(index);
     if (member.wears.length === 0) {
-      return `${label} wears simple, neutral clothing that suits the scene.`;
+      return `${label} wears a plain white tee with ${base} in every shot.`;
     }
     const garments = member.wears.map((name) => {
       const group = productByName.get(name);
@@ -149,10 +170,13 @@ export const buildCastAssignmentLines = (params: {
     if (member.source === 'CHARACTER_SHEET') {
       return `${label} wears the outfit shown in ${member.token}, with ${joinWithAnd(garments)} as the featured ${garments.length === 1 ? 'garment' : 'garments'}, in every shot.`;
     }
+    const rest = member.wears.every(isTopGarment)
+      ? ` with ${base}`
+      : ' with plain, neutral basics';
     if (garments.length === 1) {
-      return `${label} wears ${garments[0]} in every shot.`;
+      return `${label} wears ${garments[0]}${rest} in every shot.`;
     }
-    return `${label} wears ${garments[0]} first, then switches to ${garments.slice(1).join(', then ')} at a cut later in the video.`;
+    return `${label} wears ${garments[0]}${rest} first, then switches to ${garments.slice(1).join(', then ')} at a cut later in the video.`;
   });
 };
 

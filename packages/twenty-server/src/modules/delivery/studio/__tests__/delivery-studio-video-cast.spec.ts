@@ -97,13 +97,19 @@ describe('multi-character, multi-product video planning', () => {
     expect(prompt).toContain('Image 4 is Person 1 (usa boy 1).');
     expect(prompt).toContain('Image 5 is Person 2 (Asian male 1).');
     expect(prompt).toContain(
-      'Person 1 (usa boy 1, Image 4) wears the TEN SHADOWS OVERSIZE TEE from Image 1 and Image 2 in every shot.',
+      'Person 1 (usa boy 1, Image 4) wears the TEN SHADOWS OVERSIZE TEE from Image 1 and Image 2 with plain stone-grey relaxed trousers and white sneakers in every shot.',
     );
     expect(prompt).toContain(
-      'Person 2 (Asian male 1, Image 5) wears the JEALOUS FLAME OVERSIZE VINTAGE TEE from Image 3 in every shot.',
+      'Person 2 (Asian male 1, Image 5) wears the JEALOUS FLAME OVERSIZE VINTAGE TEE from Image 3 with plain black straight-leg jeans and black sneakers in every shot.',
     );
     expect(prompt).toContain('Ignore the clothes they wear in those photos');
-    expect(prompt).toContain('Do not show the original person from Video 1');
+    expect(prompt).toContain(
+      'The original person from Video 1 must never appear in any frame',
+    );
+    expect(prompt).toContain('taking turns in order at each cut');
+    expect(prompt).toContain('Do not copy any clothing, skirt, trousers');
+    expect(prompt).not.toContain('side by side');
+    expect(prompt).not.toContain('exactly:');
     expect(prompt).toContain('Never merge, swap, blend, or mix');
     expect(prompt).not.toContain('Keep the person');
     expect(prompt).not.toContain('No back print is shown');
