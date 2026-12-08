@@ -34,6 +34,7 @@ export type StudioTabDraft = {
   multiProductMode: boolean;
   multiCharacterMode: boolean;
   multiEnvironmentMode: boolean;
+  castOutfitAssignments: Record<string, string[]>;
   layoutModeOverride: 'AUTO' | 'CLOTHING' | 'GENERAL';
   // Character Sheet settings
   characterPresetId: string | null;
@@ -108,6 +109,7 @@ export const createEmptyStudioTab = (
   multiProductMode: false,
   multiCharacterMode: false,
   multiEnvironmentMode: false,
+  castOutfitAssignments: {},
   layoutModeOverride: 'AUTO',
   characterPresetId: null,
   characterMasterPrompt: '',

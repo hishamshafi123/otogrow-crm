@@ -11,6 +11,15 @@ import {
   type RegisteredAiModel,
 } from 'src/engine/metadata-modules/ai/ai-models/services/ai-model-registry.service';
 import { DeliveryHookRenderAdapter } from 'src/modules/delivery/deliverables/delivery-hook-render.adapter';
+import {
+  buildCastAssignmentLines,
+  describeProductGroup,
+  joinWithAnd,
+  productGroupTokens,
+  stripUrls,
+  type StudioVideoCastMember,
+  type StudioVideoProductGroup,
+} from 'src/modules/delivery/studio/delivery-studio-video-cast';
 
 const MAX_INLINE_IMAGE_BYTES = 4 * 1024 * 1024;
 const IMAGE_DOWNSCALE_THRESHOLD_BYTES = 900 * 1024;
@@ -158,17 +167,140 @@ export type StudioGeminiStatus = {
   source: 'STUDIO_KEY' | 'ADMIN_CONFIG' | 'ENV' | null;
 };
 
-export const buildStructuredFallbackVideoPrompt = (params: {
+export type StudioFallbackVideoPromptParams = {
   usesAtMentionTokens: boolean;
   characterToken: string | null;
-  productTokens: Array<{ token: string; label: string }>;
+  productTokens: Array<{ token: string; label: string; view?: string | null }>;
   videoToken: string;
   productName: string;
   productNotes?: string;
   environmentPrompt?: string;
   brandNotes?: string;
   customNotes?: string;
-}): string => {
+  productGroups?: StudioVideoProductGroup[];
+  cast?: StudioVideoCastMember[];
+};
+
+const buildExtraNotes = (params: StudioFallbackVideoPromptParams): string =>
+  [params.productNotes, params.brandNotes, params.customNotes]
+    .map((note) => stripUrls(note ?? ''))
+    .filter(Boolean)
+    .join(' ');
+
+const GRAPHIC_LOCK =
+  'Do not center, shrink, or mirror any graphic, and do not redraw, move, or resize any design.';
+
+const buildCastVideoPrompt = (
+  params: StudioFallbackVideoPromptParams & { cast: StudioVideoCastMember[] },
+): string => {
+  const vidTok = params.videoToken;
+  const products = params.productGroups ?? [];
+  const cast = params.cast;
+  const avatars = cast.filter((member) => member.source === 'AVATAR');
+  const sheets = cast.filter((member) => member.source === 'CHARACTER_SHEET');
+  const count = cast.length;
+  const people = count === 1 ? '1 person' : `exactly ${count} people`;
+
+  const declarations = [
+    ...products.map(describeProductGroup),
+    ...cast.map(
+      (member, index) =>
+        `${member.token} is Person ${index + 1} (${member.name})${member.source === 'CHARACTER_SHEET' ? ', shown in a character sheet' : ''}.`,
+    ),
+    `${vidTok} is the reference video.`,
+  ].join(' ');
+
+  const identityRule =
+    avatars.length > 0
+      ? `Use ${joinWithAnd(avatars.map((member) => member.token))} only for each person's face, hair, skin tone, and build. Ignore the clothes they wear in those photos; never copy those garments or prints. Apart from each person's assigned garment, dress them in simple, neutral clothing that suits the scene.`
+      : '';
+  const sheetRule =
+    sheets.length > 0
+      ? `Match the face, hair, skin tone, and build of ${joinWithAnd(sheets.map((member) => member.token))} exactly.`
+      : '';
+
+  const staging =
+    count === 1
+      ? `Replace the original person in ${vidTok} with Person 1 in every shot.`
+      : `Replace the original person or people in ${vidTok} with ${people}: ${joinWithAnd(cast.map((_, index) => `Person ${index + 1}`))}. If ${vidTok} shows only one person, ${count === 2 ? 'both people' : `all ${count} people`} appear together in every shot, standing side by side and performing the original person's poses and movements in sync. Each person stays fully visible and recognizable.`;
+
+  const productRules =
+    products.length > 1
+      ? `These are ${products.length} separate garments. Never merge, swap, blend, or mix their colors, fabrics, or prints, and never put one garment's graphic on another. Keep each garment's color, fabric texture, fit, drape, and every graphic or logo exactly as in its own images and in the same position. ${GRAPHIC_LOCK}`
+      : products.length === 1
+        ? `Keep the garment's color, fabric texture, fit, drape, and every graphic or logo exactly as in ${productGroupTokens(products[0])} and in the same position. ${GRAPHIC_LOCK}`
+        : '';
+
+  const envLine = params.environmentPrompt?.trim()
+    ? `Change the environment from the original setting in ${vidTok} to: ${params.environmentPrompt.trim()}. Keep the background sharp.`
+    : `Keep the exact environment, background, camera lighting, and color grade from ${vidTok}, keeping the background sharp and natural.`;
+
+  const extraNotes = buildExtraNotes(params);
+
+  return [
+    declarations,
+    `Recreate ${vidTok} exactly: the same shots, the same cuts and timing, the same camera moves, and the same transitions. ${staging} Do not show the original person from ${vidTok} in any frame.`,
+    [identityRule, sheetRule].filter(Boolean).join(' '),
+    buildCastAssignmentLines({ cast, products }).join('\n'),
+    productRules,
+    `${envLine} Keep every garment and print in its true colors with realistic fabric folds, motion physics, and shadows matching the scene.${extraNotes ? ` ${extraNotes}` : ''}`,
+    `No captions or on-screen text in any frame. Do not show the original garment design or original logos from ${vidTok} anywhere in the output video.`,
+  ]
+    .filter((paragraph) => paragraph.trim().length > 0)
+    .join('\n\n');
+};
+
+const buildMultiProductVideoPrompt = (
+  params: StudioFallbackVideoPromptParams & {
+    productGroups: StudioVideoProductGroup[];
+  },
+): string => {
+  const vidTok = params.videoToken;
+  const charTok = params.characterToken;
+  const products = params.productGroups;
+  const sequence = products
+    .map((group) => `the ${group.name} (${productGroupTokens(group)})`)
+    .join(', then ');
+
+  const declarations = [
+    ...(charTok ? [`${charTok} is the character sheet of the model.`] : []),
+    ...products.map(describeProductGroup),
+    `${vidTok} is the reference video.`,
+  ].join(' ');
+
+  const subject = charTok
+    ? `Replace the original person in ${vidTok} with the model from ${charTok}. Match their face, hair, skin tone, and build exactly across every shot.`
+    : `Keep the person, framing, and natural motion from ${vidTok}.`;
+
+  const envLine = params.environmentPrompt?.trim()
+    ? `Change the environment from the original setting in ${vidTok} to: ${params.environmentPrompt.trim()}. Keep the background sharp.`
+    : `Keep the exact environment, background, camera lighting, and color grade from ${vidTok}, keeping the background sharp and natural.`;
+
+  const extraNotes = buildExtraNotes(params);
+
+  return [
+    declarations,
+    `Recreate ${vidTok} exactly: the same shots, the same cuts and timing, the same camera moves, the same transitions, and the same poses. ${subject}`,
+    `Showcase all ${products.length} products, one at a time: the person wears ${sequence}, switching garments at the existing cuts so each product gets a similar amount of screen time. These are ${products.length} separate garments. Never merge, swap, blend, or mix their colors, fabrics, or prints, and never put one garment's graphic on another.`,
+    `Keep each garment's color, fabric texture, fit, drape, and every graphic or logo exactly as in its own images and in the same position. ${GRAPHIC_LOCK}`,
+    `${envLine} Keep every garment and print in its true colors with realistic fabric folds, motion physics, and shadows matching the scene.${extraNotes ? ` ${extraNotes}` : ''}`,
+    `No captions or on-screen text in any frame. Do not show the original garment design or original logos from ${vidTok} anywhere in the output video.`,
+  ].join('\n\n');
+};
+
+export const buildStructuredFallbackVideoPrompt = (
+  params: StudioFallbackVideoPromptParams,
+): string => {
+  if (params.cast && params.cast.length > 0) {
+    return buildCastVideoPrompt({ ...params, cast: params.cast });
+  }
+  if (params.productGroups && params.productGroups.length > 1) {
+    return buildMultiProductVideoPrompt({
+      ...params,
+      productGroups: params.productGroups,
+    });
+  }
+
   const hasCharacter = Boolean(params.characterToken);
   const charTok = params.characterToken;
   const vidTok = params.videoToken;
@@ -179,12 +311,20 @@ export const buildStructuredFallbackVideoPrompt = (params: {
       `${charTok} is the character sheet of the model wearing the full outfit.`,
     );
   }
-  const hasBackPhoto = params.productTokens.some((p) =>
-    /back/i.test(p.label),
+  const hasBackPhoto = params.productTokens.some(
+    (p) => /back/i.test(p.label) || /back/i.test(p.view ?? ''),
   );
   for (const prod of params.productTokens) {
+    const meaningfulLabel = /^(product\s+)?image\s*\d+$/i.test(
+      prod.label.trim(),
+    )
+      ? ''
+      : prod.label.trim();
+    const description =
+      [prod.view, meaningfulLabel].filter(Boolean).join(' ') ||
+      'product reference';
     assetDeclarations.push(
-      `${prod.token} is the ${prod.label || 'product reference'} of "${params.productName}".`,
+      `${prod.token} is the ${description} of "${params.productName}".`,
     );
   }
   if (params.productTokens.length > 0 && !hasBackPhoto) {
@@ -201,13 +341,7 @@ export const buildStructuredFallbackVideoPrompt = (params: {
       ? params.productTokens.map((p) => p.token).join(' and ')
       : (charTok ?? (params.usesAtMentionTokens ? '@image1' : 'Image 1'));
 
-  const extraNotes = [
-    params.productNotes?.trim(),
-    params.brandNotes?.trim(),
-    params.customNotes?.trim(),
-  ]
-    .filter(Boolean)
-    .join(' ');
+  const extraNotes = buildExtraNotes(params);
 
   if (!hasCharacter) {
     const envLine = params.environmentPrompt?.trim()
@@ -795,11 +929,16 @@ export class DeliveryStudioPromptAiService {
     customNotes?: string;
     overrideApiKey?: string | null;
     preferredModelId?: string | null;
+    productGroups?: StudioVideoProductGroup[];
+    cast?: StudioVideoCastMember[];
   }): Promise<StudioGeneratedVideoPromptResult> {
     const characterImage =
       params.images.find((img) => img.role === 'CHARACTER_SHEET') ?? null;
     const productImages = params.images.filter((img) => img.role === 'PRODUCT');
     const hasCharacterSheet = Boolean(characterImage);
+    const cast = params.cast ?? [];
+    const productGroups = params.productGroups ?? [];
+    const isCastMode = cast.length > 0;
 
     const fallbackPrompt = buildStructuredFallbackVideoPrompt({
       usesAtMentionTokens: params.usesAtMentionTokens,
@@ -808,6 +947,8 @@ export class DeliveryStudioPromptAiService {
         token: img.token,
         label: img.label,
       })),
+      productGroups,
+      cast,
       videoToken: params.video.token,
       productName: params.productName,
       productNotes: params.productNotes,
@@ -1018,11 +1159,35 @@ export class DeliveryStudioPromptAiService {
             : 'Step 2: Use the SAVED VISUAL ANALYSIS for each input image so exact colors, view angles (front/back/side), textures, logos, print placement, fit, and styling are locked accurately.',
           'Step 3: Write ONE final, copy-ready reference-to-video prompt.',
           '',
-          `Mode: ${hasCharacterSheet ? 'CHARACTER_SHEET_PLUS_PRODUCT_SWAP' : 'DIRECT_PRODUCT_SWAP_NO_CHARACTER_SHEET'}`,
+          `Mode: ${isCastMode ? 'CAST_REPLACEMENT_WITH_OUTFIT_ASSIGNMENT' : hasCharacterSheet ? 'CHARACTER_SHEET_PLUS_PRODUCT_SWAP' : 'DIRECT_PRODUCT_SWAP_NO_CHARACTER_SHEET'}`,
           '',
           'EXACT TOKEN MAPPING (YOU MUST USE THESE EXACT TOKENS — DO NOT SWAP NUMBERS):',
           tokenMappingSummary,
           '',
+          productGroups.length > 1
+            ? [
+                'SEPARATE PRODUCTS (never merge their designs):',
+                ...productGroups.map(
+                  (group) => `- ${describeProductGroup(group)}`,
+                ),
+                ...(isCastMode
+                  ? []
+                  : [
+                      "Show the products one at a time on the person, switching garments at existing cuts so each gets similar screen time. Never put one product's graphic on another.",
+                    ]),
+                '',
+              ].join('\n')
+            : '',
+          isCastMode
+            ? [
+                'CAST & OUTFIT ASSIGNMENT (MUST FOLLOW EXACTLY):',
+                ...buildCastAssignmentLines({
+                  cast,
+                  products: productGroups,
+                }).map((line) => `- ${line}`),
+                '',
+              ].join('\n')
+            : '',
           `Product Name: ${params.productName}`,
           params.productNotes?.trim()
             ? `Product Notes: ${params.productNotes.trim()}`
@@ -1056,65 +1221,97 @@ export class DeliveryStudioPromptAiService {
           .join('\n'),
       });
 
-      const systemPrompt = hasCharacterSheet
-        ? [
-            'You are an elite AI video director writing reference-to-video prompts (Seedance 2.5 / MAGI-2 / Wan 3.0) for fashion & streetwear brands.',
-            'Inspect every detail of the product images (recognizing front view, back view, side view, and close-up details accurately regardless of filename), character sheet image, and the reference video analysis, and output an ultra-precise prompt following this EXACT 7-paragraph blueprint:',
-            '',
-            'Paragraph 1 — Asset Role Declarations:',
-            'State clearly what each @imageN (or Image N) shows using the EXACT tokens provided AND the true visual view you observed (e.g., front view, back view, side profile, detail close-up, character sheet). Explicitly state if no back print exists ("This garment has no back print; the back is plain and blank.") OR describe both front and back accurately if a back view is provided. Declare @video1 as the reference video.',
-            '',
-            'Paragraph 2 — Exact Video Recreation:',
-            'Open with: "Recreate [video token] exactly: the same shots, the same cuts and timing, the same camera moves, the same transitions and the same poses." Briefly reinforce key camera motion / pacing observed in the video.',
-            '',
-            'Paragraph 3 — Subject Replacement & Prop Rules:',
-            'Explicitly state who is currently in the reference video (e.g., "Replace the woman in [video token] with the man from [character token]. Match his face, hair and build exactly."). Note accessories to keep (e.g., sunglasses if worn in the video or character sheet) and unwanted props from the reference video to remove.',
-            '',
-            'Paragraph 4 — Exact Outfit & Graphic Placement Lock:',
-            'List the EXACT full outfit visible on the Character Sheet (top fit/untucked/boxy, bottoms/shorts/pants, socks, sneakers/shoes). Then describe the EXACT garment color, fabric, and print/graphic layout observed across the front/back/side product image(s) — exact placement (off-center vs centered, chest vs back vs sleeve), scale, and ink colors. End with: "Do not center it, shrink it or mirror it, and do not redraw, move or resize the design."',
-            '',
-            'Paragraph 5 — Environment Swap:',
-            'Explicitly state what environment is currently in the reference video and change it to the target environment with concrete visual details (textures, architecture, surfaces) and explicit exclusions of elements from the reference video background.',
-            '',
-            'Paragraph 6 — Color Tone, Lighting & True Garment Color:',
-            'Specify the exact lighting and color tone matching the Character Sheet / target environment and explicitly state that the garment keeps its true colors and print vibrancy, and the background stays sharp.',
-            '',
-            'Paragraph 7 — Strict Anti-Leakage Closing:',
-            'Explicitly forbid captions/on-screen text in any frame, forbid showing the original clothing design or original person from the reference video, and close by reiterating: remake the exact same reference video with the inputted model, garment, environment, and color tone while keeping everything else (edit, shots, timing, poses) identical.',
-            '',
-            'Rules:',
-            '- Keep the final prompt focused and crisp (around 220–360 words).',
-            '- NEVER invent print details that are not visible in the product images.',
-            '- NEVER swap the token numbers provided in the EXACT TOKEN MAPPING.',
-          ].join('\n')
-        : [
-            'You are an elite AI video director writing direct product-swap reference-to-video prompts (Seedance 2.5 / MAGI-2 / Wan 3.0) when NO separate Character Sheet is provided.',
-            'Use the reference video analysis to understand every shot (subject, action, camera movement, cuts, timing, setting, and original product), inspect the product image(s) (accurately identifying front view, back view, side view, or close-up detail regardless of filename), and write ONE crisp, copy-ready prompt following this blueprint:',
-            '',
-            'Paragraph 1 — Asset Role Declarations:',
-            'Declare what each provided @imageN (or Image N) is using the EXACT tokens provided AND the true visual angle observed (front view, back view, side profile, close-up detail). NEVER mention a Character Sheet. Explicitly state if no back print exists ("This garment has no back print; the back is plain and blank.") OR describe both front and back if shown. Declare @video1 as the reference video.',
-            '',
-            'Paragraph 2 — Exact Video Recreation:',
-            'Open with: "Recreate [video token] exactly: the same shots, the same cuts and timing, the same camera moves, the same transitions and the same poses." Briefly describe the key action/camera pacing observed in [video token].',
-            '',
-            'Paragraph 3 — Subject & Direct Product Replacement:',
-            'Describe what is currently worn or featured in [video token] and instruct the model to keep the person/hands/motion/framing from [video token] while completely replacing the original garment/product with the exact product shown in the product image token(s). Remove any distracting props or unrelated branding from [video token] if needed.',
-            '',
-            'Paragraph 4 — Exact Product & Graphic Placement Lock:',
-            'Describe the EXACT product color, fabric/material, fit/drape, neckline/silhouette, and print/logo layout observed across front/back/side image(s) — exact placement (centered vs off-center, chest vs back vs sleeve, scale, ink colors). End with: "Do not center it, shrink it or mirror it, and do not redraw, move or resize the design."',
-            '',
-            'Paragraph 5 — Environment & Lighting Continuity:',
-            'If a Target Environment override was given, swap the setting in [video token] to that exact environment with concrete textures/lighting. Otherwise, explicitly keep the exact environment, background details, lighting direction, and color grade from [video token] while keeping the product in its true colors and the background sharp.',
-            '',
-            'Paragraph 6 — Strict Anti-Leakage Closing:',
-            'Explicitly forbid captions or on-screen text in any frame, forbid any trace of the original garment design or logos from [video token], and close by reiterating: remake [video token] identically while seamlessly featuring the exact inputted product.',
-            '',
-            'Rules:',
-            '- Keep the final prompt focused and crisp (around 180–320 words).',
-            '- NEVER mention a Character Sheet since none was provided.',
-            '- NEVER invent print/logo details that are not visible in the input images.',
-            '- NEVER swap the token numbers provided in the EXACT TOKEN MAPPING.',
-          ].join('\n');
+      const castSystemPrompt = [
+        'You are an elite AI video director writing reference-to-video prompts (Seedance 2.5 / MAGI-2 / Wan 3.0) for fashion & streetwear brands.',
+        'This request REPLACES the person in the reference video with a cast of specific people and dresses each person in an assigned product. Inspect every product image (identify front/back/side/detail views regardless of filename), every AVATAR/CHARACTER_SHEET image, and the reference video, then write ONE prompt following this blueprint:',
+        '',
+        'Paragraph 1 — Asset Role Declarations:',
+        'Declare every token exactly as mapped: each product with its true views, each person (AVATAR or CHARACTER_SHEET) as "Person N", and the reference video. Every image token in the mapping must be mentioned.',
+        '',
+        'Paragraph 2 — Shot Recreation & Staging:',
+        'Open with: "Recreate [video token] exactly: the same shots, the same cuts and timing, the same camera moves, and the same transitions." Say who is in the reference video now and replace them with ALL cast members. If the reference shows fewer people than the cast, all cast members appear together in every shot, side by side, performing the original poses and movements in sync. Forbid the original person from appearing.',
+        '',
+        'Paragraph 3 — Identity Lock:',
+        'For AVATAR images, use them ONLY for face, hair, skin tone, and build, and explicitly say to ignore and never copy the clothes worn in those photos. For CHARACTER_SHEET images, match the person exactly.',
+        '',
+        'Paragraph 4 — Outfit Assignment:',
+        'One sentence per person stating exactly which product (with its image tokens) they wear, copied from CAST & OUTFIT ASSIGNMENT. Never reassign garments.',
+        '',
+        'Paragraph 5 — Garment Lock:',
+        'Describe each product separately (color, fabric, fit, every graphic and its exact placement, plain back if it has none). State that the products are separate garments that must never be merged, blended, or swapped. End with: "Do not center it, shrink it or mirror it, and do not redraw, move or resize the design."',
+        '',
+        'Paragraph 6 — Environment, Lighting & Anti-Leakage:',
+        'Keep or change the environment as instructed, keep garments in true colors, forbid captions/on-screen text, and forbid any trace of the original garment or person from the reference video.',
+        '',
+        'Rules:',
+        '- Keep the final prompt focused and crisp (around 220–380 words).',
+        '- NEVER invent print details that are not visible in the product images.',
+        '- NEVER swap the token numbers provided in the EXACT TOKEN MAPPING.',
+        '- NEVER tell the model to keep the original person from the reference video.',
+        '- NEVER include URLs.',
+      ].join('\n');
+
+      const systemPrompt = isCastMode
+        ? castSystemPrompt
+        : hasCharacterSheet
+          ? [
+              'You are an elite AI video director writing reference-to-video prompts (Seedance 2.5 / MAGI-2 / Wan 3.0) for fashion & streetwear brands.',
+              'Inspect every detail of the product images (recognizing front view, back view, side view, and close-up details accurately regardless of filename), character sheet image, and the reference video analysis, and output an ultra-precise prompt following this EXACT 7-paragraph blueprint:',
+              '',
+              'Paragraph 1 — Asset Role Declarations:',
+              'State clearly what each @imageN (or Image N) shows using the EXACT tokens provided AND the true visual view you observed (e.g., front view, back view, side profile, detail close-up, character sheet). Explicitly state if no back print exists ("This garment has no back print; the back is plain and blank.") OR describe both front and back accurately if a back view is provided. Declare @video1 as the reference video.',
+              '',
+              'Paragraph 2 — Exact Video Recreation:',
+              'Open with: "Recreate [video token] exactly: the same shots, the same cuts and timing, the same camera moves, the same transitions and the same poses." Briefly reinforce key camera motion / pacing observed in the video.',
+              '',
+              'Paragraph 3 — Subject Replacement & Prop Rules:',
+              'Explicitly state who is currently in the reference video (e.g., "Replace the woman in [video token] with the man from [character token]. Match his face, hair and build exactly."). Note accessories to keep (e.g., sunglasses if worn in the video or character sheet) and unwanted props from the reference video to remove.',
+              '',
+              'Paragraph 4 — Exact Outfit & Graphic Placement Lock:',
+              'List the EXACT full outfit visible on the Character Sheet (top fit/untucked/boxy, bottoms/shorts/pants, socks, sneakers/shoes). Then describe the EXACT garment color, fabric, and print/graphic layout observed across the front/back/side product image(s) — exact placement (off-center vs centered, chest vs back vs sleeve), scale, and ink colors. End with: "Do not center it, shrink it or mirror it, and do not redraw, move or resize the design."',
+              '',
+              'Paragraph 5 — Environment Swap:',
+              'Explicitly state what environment is currently in the reference video and change it to the target environment with concrete visual details (textures, architecture, surfaces) and explicit exclusions of elements from the reference video background.',
+              '',
+              'Paragraph 6 — Color Tone, Lighting & True Garment Color:',
+              'Specify the exact lighting and color tone matching the Character Sheet / target environment and explicitly state that the garment keeps its true colors and print vibrancy, and the background stays sharp.',
+              '',
+              'Paragraph 7 — Strict Anti-Leakage Closing:',
+              'Explicitly forbid captions/on-screen text in any frame, forbid showing the original clothing design or original person from the reference video, and close by reiterating: remake the exact same reference video with the inputted model, garment, environment, and color tone while keeping everything else (edit, shots, timing, poses) identical.',
+              '',
+              'Rules:',
+              '- Keep the final prompt focused and crisp (around 220–360 words).',
+              '- NEVER invent print details that are not visible in the product images.',
+              '- NEVER swap the token numbers provided in the EXACT TOKEN MAPPING.',
+            ].join('\n')
+          : [
+              'You are an elite AI video director writing direct product-swap reference-to-video prompts (Seedance 2.5 / MAGI-2 / Wan 3.0) when NO separate Character Sheet is provided.',
+              'Use the reference video analysis to understand every shot (subject, action, camera movement, cuts, timing, setting, and original product), inspect the product image(s) (accurately identifying front view, back view, side view, or close-up detail regardless of filename), and write ONE crisp, copy-ready prompt following this blueprint:',
+              '',
+              'Paragraph 1 — Asset Role Declarations:',
+              'Declare what each provided @imageN (or Image N) is using the EXACT tokens provided AND the true visual angle observed (front view, back view, side profile, close-up detail). NEVER mention a Character Sheet. Explicitly state if no back print exists ("This garment has no back print; the back is plain and blank.") OR describe both front and back if shown. Declare @video1 as the reference video.',
+              '',
+              'Paragraph 2 — Exact Video Recreation:',
+              'Open with: "Recreate [video token] exactly: the same shots, the same cuts and timing, the same camera moves, the same transitions and the same poses." Briefly describe the key action/camera pacing observed in [video token].',
+              '',
+              'Paragraph 3 — Subject & Direct Product Replacement:',
+              'Describe what is currently worn or featured in [video token] and instruct the model to keep the person/hands/motion/framing from [video token] while completely replacing the original garment/product with the exact product shown in the product image token(s). Remove any distracting props or unrelated branding from [video token] if needed.',
+              '',
+              'Paragraph 4 — Exact Product & Graphic Placement Lock:',
+              'Describe the EXACT product color, fabric/material, fit/drape, neckline/silhouette, and print/logo layout observed across front/back/side image(s) — exact placement (centered vs off-center, chest vs back vs sleeve, scale, ink colors). End with: "Do not center it, shrink it or mirror it, and do not redraw, move or resize the design."',
+              '',
+              'Paragraph 5 — Environment & Lighting Continuity:',
+              'If a Target Environment override was given, swap the setting in [video token] to that exact environment with concrete textures/lighting. Otherwise, explicitly keep the exact environment, background details, lighting direction, and color grade from [video token] while keeping the product in its true colors and the background sharp.',
+              '',
+              'Paragraph 6 — Strict Anti-Leakage Closing:',
+              'Explicitly forbid captions or on-screen text in any frame, forbid any trace of the original garment design or logos from [video token], and close by reiterating: remake [video token] identically while seamlessly featuring the exact inputted product.',
+              '',
+              'Rules:',
+              '- Keep the final prompt focused and crisp (around 180–320 words).',
+              '- NEVER mention a Character Sheet since none was provided.',
+              '- NEVER invent print/logo details that are not visible in the input images.',
+              '- NEVER swap the token numbers provided in the EXACT TOKEN MAPPING.',
+            ].join('\n');
 
       const response = await generateText({
         model: gemini.model,

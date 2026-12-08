@@ -510,6 +510,11 @@ const StyledCardActionBtn = styled.button`
     color: ${themeCssVariables.font.color.primary};
   }
 
+  &[data-primary='true'] {
+    border-color: ${themeCssVariables.color.blue};
+    color: ${themeCssVariables.color.blue};
+  }
+
   &[data-danger='true'] {
     color: ${themeCssVariables.color.red};
 
@@ -524,6 +529,144 @@ const StyledCardActionBtn = styled.button`
     cursor: not-allowed;
     opacity: 0.5;
   }
+`;
+
+const StyledPreviewBackdrop = styled.div`
+  align-items: center;
+  background: ${themeCssVariables.background.overlayPrimary};
+  display: flex;
+  inset: 0;
+  justify-content: center;
+  padding: ${themeCssVariables.spacing[4]};
+  position: fixed;
+  z-index: 1300;
+`;
+
+const StyledPreviewDialog = styled.div`
+  background: ${themeCssVariables.background.primary};
+  border: 1px solid ${themeCssVariables.border.color.medium};
+  border-radius: ${themeCssVariables.border.radius.md};
+  box-shadow: ${themeCssVariables.boxShadow.strong};
+  display: grid;
+  grid-template-columns: minmax(0, 1.4fr) minmax(220px, 1fr);
+  max-height: 90vh;
+  max-width: 980px;
+  overflow: hidden;
+  width: 100%;
+
+  @media (max-width: 720px) {
+    grid-template-columns: 1fr;
+    overflow-y: auto;
+  }
+`;
+
+const StyledPreviewMedia = styled.div`
+  align-items: center;
+  background: ${themeCssVariables.background.tertiary};
+  display: flex;
+  justify-content: center;
+  min-height: 320px;
+  position: relative;
+
+  img {
+    display: block;
+    max-height: 90vh;
+    max-width: 100%;
+    object-fit: contain;
+  }
+`;
+
+const StyledPreviewGlyph = styled.div`
+  color: ${themeCssVariables.font.color.tertiary};
+  font-size: 48px;
+  font-weight: 600;
+`;
+
+const StyledPreviewNavButton = styled.button`
+  align-items: center;
+  background: ${themeCssVariables.background.primary};
+  border: 1px solid ${themeCssVariables.border.color.medium};
+  border-radius: 50%;
+  color: ${themeCssVariables.font.color.primary};
+  cursor: pointer;
+  display: flex;
+  font-size: 16px;
+  height: 32px;
+  justify-content: center;
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 32px;
+
+  &[data-side='left'] {
+    left: 10px;
+  }
+
+  &[data-side='right'] {
+    right: 10px;
+  }
+
+  &:disabled {
+    cursor: default;
+    opacity: 0.35;
+  }
+`;
+
+const StyledPreviewInfo = styled.div`
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 18px;
+
+  h4 {
+    color: ${themeCssVariables.font.color.primary};
+    font-size: 16px;
+    font-weight: 600;
+    margin: 0;
+  }
+`;
+
+const StyledPreviewSection = styled.div`
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+
+  span {
+    color: ${themeCssVariables.font.color.tertiary};
+    font-size: 11px;
+    font-weight: 600;
+    text-transform: uppercase;
+  }
+
+  p {
+    color: ${themeCssVariables.font.color.secondary};
+    font-size: 12px;
+    line-height: 1.5;
+    margin: 0;
+    white-space: pre-wrap;
+  }
+`;
+
+const StyledPreviewActions = styled.div`
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: auto;
+  padding-top: 8px;
+`;
+
+const StyledPreviewPrimaryButton = styled.button`
+  background: ${themeCssVariables.color.blue};
+  border: 1px solid ${themeCssVariables.color.blue};
+  border-radius: 6px;
+  color: ${themeCssVariables.font.color.inverted};
+  cursor: pointer;
+  flex: 1 1 100%;
+  font-size: 13px;
+  font-weight: 600;
+  padding: 8px 12px;
 `;
 
 const StyledError = styled.div`
@@ -592,6 +735,7 @@ export const DeliveryStudioLibraryModal = ({
     string | null
   >(null);
   const [busy, setBusy] = useState(false);
+  const [previewPresetId, setPreviewPresetId] = useState<string | null>(null);
   const [pendingTrimFile, setPendingTrimFile] = useState<File | null>(null);
   const [editingRefVideo, setEditingRefVideo] =
     useState<StudioReferenceVideoDTO | null>(null);
@@ -973,6 +1117,39 @@ export const DeliveryStudioLibraryModal = ({
         );
       });
   }, [mode, presets, presetKind, scope, companyId, search]);
+
+  const presetNoun = mode === 'AVATAR' ? 'avatar' : 'environment';
+  const previewIndex = filteredPresets.findIndex(
+    (preset) => preset.id === previewPresetId,
+  );
+  const previewPreset =
+    previewIndex >= 0 ? filteredPresets[previewIndex] : null;
+
+  const showAdjacentPreview = (step: number) => {
+    const next = filteredPresets[previewIndex + step];
+    if (next) setPreviewPresetId(next.id);
+  };
+
+  // Subscribes to the keyboard only while the preview is open
+  useEffect(() => {
+    if (!previewPresetId) return;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.stopPropagation();
+        setPreviewPresetId(null);
+        return;
+      }
+      if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+      const currentIndex = filteredPresets.findIndex(
+        (preset) => preset.id === previewPresetId,
+      );
+      const next =
+        filteredPresets[currentIndex + (event.key === 'ArrowLeft' ? -1 : 1)];
+      if (next) setPreviewPresetId(next.id);
+    };
+    window.addEventListener('keydown', handleKeyDown, true);
+    return () => window.removeEventListener('keydown', handleKeyDown, true);
+  }, [previewPresetId, filteredPresets]);
 
   const filteredVideos = useMemo(() => {
     if (mode !== 'REFERENCE_VIDEO') return [];
@@ -1652,15 +1829,12 @@ export const DeliveryStudioLibraryModal = ({
                       role="button"
                       tabIndex={0}
                       data-selected={preset.id === selectedId}
-                      onClick={() => {
-                        onSelectPreset(preset);
-                        onClose();
-                      }}
+                      title="Click to view"
+                      onClick={() => setPreviewPresetId(preset.id)}
                       onKeyDown={(e) => {
                         if (e.key === 'Enter' || e.key === ' ') {
                           e.preventDefault();
-                          onSelectPreset(preset);
-                          onClose();
+                          setPreviewPresetId(preset.id);
                         }
                       }}
                     >
@@ -1760,6 +1934,17 @@ export const DeliveryStudioLibraryModal = ({
                             </>
                           ) : (
                             <>
+                              <StyledCardActionBtn
+                                type="button"
+                                data-primary="true"
+                                title={`Use this ${presetNoun}`}
+                                onClick={() => {
+                                  onSelectPreset(preset);
+                                  onClose();
+                                }}
+                              >
+                                Use
+                              </StyledCardActionBtn>
                               <StyledCardActionBtn
                                 type="button"
                                 title="Edit name, description, or scope"
@@ -2068,6 +2253,111 @@ export const DeliveryStudioLibraryModal = ({
           }}
           onCancel={() => setEditingRefVideo(null)}
         />
+      )}
+
+      {previewPreset && (
+        <StyledPreviewBackdrop onClick={() => setPreviewPresetId(null)}>
+          <StyledPreviewDialog
+            role="dialog"
+            aria-modal="true"
+            aria-label={previewPreset.name}
+            onClick={(event) => event.stopPropagation()}
+          >
+            <StyledPreviewMedia>
+              {previewPreset.thumbnailPath ? (
+                <img
+                  src={studioMediaUrl(previewPreset.thumbnailPath)}
+                  alt={previewPreset.name}
+                />
+              ) : (
+                <StyledPreviewGlyph>
+                  {previewPreset.name
+                    .split(/\s+/)
+                    .slice(0, 2)
+                    .map((word) => word[0]?.toUpperCase() ?? '')
+                    .join('')}
+                </StyledPreviewGlyph>
+              )}
+              {filteredPresets.length > 1 && (
+                <>
+                  <StyledPreviewNavButton
+                    type="button"
+                    data-side="left"
+                    aria-label={`Previous ${presetNoun}`}
+                    disabled={previewIndex <= 0}
+                    onClick={() => showAdjacentPreview(-1)}
+                  >
+                    ‹
+                  </StyledPreviewNavButton>
+                  <StyledPreviewNavButton
+                    type="button"
+                    data-side="right"
+                    aria-label={`Next ${presetNoun}`}
+                    disabled={previewIndex >= filteredPresets.length - 1}
+                    onClick={() => showAdjacentPreview(1)}
+                  >
+                    ›
+                  </StyledPreviewNavButton>
+                </>
+              )}
+            </StyledPreviewMedia>
+            <StyledPreviewInfo>
+              <h4>{previewPreset.name}</h4>
+              <StyledScopeTag>
+                {previewPreset.companyId ? 'Client' : 'Shared agency'}
+              </StyledScopeTag>
+              {!previewPreset.thumbnailPath && (
+                <StyledPreviewSection>
+                  <p>
+                    No reference photo yet. Add one from the card so this{' '}
+                    {presetNoun} can be used in videos.
+                  </p>
+                </StyledPreviewSection>
+              )}
+              {previewPreset.description && (
+                <StyledPreviewSection>
+                  <span>Description</span>
+                  <p>{previewPreset.description}</p>
+                </StyledPreviewSection>
+              )}
+              {previewPreset.masterPrompt && (
+                <StyledPreviewSection>
+                  <span>Prompt</span>
+                  <p>{previewPreset.masterPrompt}</p>
+                </StyledPreviewSection>
+              )}
+              <StyledPreviewActions>
+                <StyledPreviewPrimaryButton
+                  type="button"
+                  onClick={() => {
+                    onSelectPreset(previewPreset);
+                    setPreviewPresetId(null);
+                    onClose();
+                  }}
+                >
+                  {previewPreset.id === selectedId
+                    ? `Keep this ${presetNoun}`
+                    : `Use this ${presetNoun}`}
+                </StyledPreviewPrimaryButton>
+                <StyledCardActionBtn
+                  type="button"
+                  onClick={() => {
+                    setPreviewPresetId(null);
+                    openEditPreset(previewPreset);
+                  }}
+                >
+                  Edit
+                </StyledCardActionBtn>
+                <StyledCardActionBtn
+                  type="button"
+                  onClick={() => setPreviewPresetId(null)}
+                >
+                  Close
+                </StyledCardActionBtn>
+              </StyledPreviewActions>
+            </StyledPreviewInfo>
+          </StyledPreviewDialog>
+        </StyledPreviewBackdrop>
       )}
     </>
   );

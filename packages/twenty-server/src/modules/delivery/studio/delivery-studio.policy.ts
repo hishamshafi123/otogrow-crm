@@ -173,6 +173,15 @@ export const generateVideoSchema = z
     productKitIds: z.array(z.string().uuid()).max(8).optional(),
     productAssetIds: z.array(z.string().uuid()).max(24).optional(),
     castingPresetIds: z.array(z.string().uuid()).max(6).optional(),
+    castOutfitAssignments: z
+      .array(
+        z.object({
+          castingPresetId: z.string().uuid(),
+          productKitIds: z.array(z.string().uuid()).max(8),
+        }),
+      )
+      .max(6)
+      .optional(),
     environmentPresetId: z.string().uuid().nullable().optional(),
     environmentPresetIds: z.array(z.string().uuid()).max(6).optional(),
     extraReferenceAssetIds: z.array(z.string().uuid()).max(8).optional(),
@@ -210,6 +219,15 @@ export const analyzeVideoPromptSchema = z
     productKitIds: z.array(z.string().uuid()).max(8).optional(),
     productAssetIds: z.array(z.string().uuid()).max(24).optional(),
     castingPresetIds: z.array(z.string().uuid()).max(6).optional(),
+    castOutfitAssignments: z
+      .array(
+        z.object({
+          castingPresetId: z.string().uuid(),
+          productKitIds: z.array(z.string().uuid()).max(8),
+        }),
+      )
+      .max(6)
+      .optional(),
     environmentPresetId: z.string().uuid().nullable().optional(),
     environmentPresetIds: z.array(z.string().uuid()).max(6).optional(),
     modelKey: z

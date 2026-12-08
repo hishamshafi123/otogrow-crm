@@ -65,6 +65,13 @@ import {
   type StudioTabDraft,
   type StudioTabsState,
 } from '@/delivery/studio/studio-tabs-storage';
+import {
+  buildStudioCastOutfitKey,
+  findUnwornProductKitIds,
+  resolveStudioCastOutfits,
+  toggleStudioCastOutfit,
+  toStudioCastOutfitAssignments,
+} from '@/delivery/studio/studio-cast-outfits';
 import { uploadStudioMultipart } from '@/delivery/studio/studio-upload';
 
 const StyledShell = styled.div`
@@ -1083,6 +1090,110 @@ const StyledMultiChip = styled.div`
   button:hover {
     opacity: 1;
   }
+`;
+
+const StyledCastList = styled.div`
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+`;
+
+const StyledCastRow = styled.div`
+  align-items: center;
+  background: ${themeCssVariables.background.secondary};
+  border: 1px solid ${themeCssVariables.border.color.medium};
+  border-radius: 8px;
+  display: grid;
+  gap: 8px;
+  grid-template-columns: 28px minmax(0, 1fr) auto;
+  padding: 6px 8px;
+`;
+
+const StyledCastAvatar = styled.div`
+  align-items: center;
+  background: ${themeCssVariables.background.tertiary};
+  border-radius: 6px;
+  display: flex;
+  font-size: 10px;
+  font-weight: 600;
+  height: 28px;
+  justify-content: center;
+  overflow: hidden;
+  width: 28px;
+
+  img {
+    height: 100%;
+    object-fit: cover;
+    width: 100%;
+  }
+`;
+
+const StyledCastMeta = styled.div`
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+
+  strong {
+    color: ${themeCssVariables.font.color.primary};
+    font-size: 12px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+`;
+
+const StyledCastWearsRow = styled.div`
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+
+  > span {
+    color: ${themeCssVariables.font.color.tertiary};
+    font-size: 11px;
+  }
+`;
+
+const StyledCastGarmentChip = styled.button`
+  background: ${themeCssVariables.background.primary};
+  border: 1px solid ${themeCssVariables.border.color.medium};
+  border-radius: 6px;
+  color: ${themeCssVariables.font.color.secondary};
+  cursor: pointer;
+  font-size: 11px;
+  font-weight: 500;
+  max-width: 180px;
+  overflow: hidden;
+  padding: 2px 6px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+
+  &[aria-pressed='true'] {
+    background: ${themeCssVariables.color.blue10};
+    border-color: ${themeCssVariables.color.blue};
+    color: ${themeCssVariables.color.blue};
+  }
+`;
+
+const StyledCastRemoveButton = styled.button`
+  background: transparent;
+  border: none;
+  color: ${themeCssVariables.font.color.tertiary};
+  cursor: pointer;
+  font-size: 14px;
+  line-height: 1;
+  padding: 2px 4px;
+
+  &:hover {
+    color: ${themeCssVariables.font.color.primary};
+  }
+`;
+
+const StyledCastWarning = styled.div`
+  color: ${themeCssVariables.color.orange};
+  font-size: 11px;
+  line-height: 1.4;
 `;
 
 const StyledMultiUrlBox = styled.div`
@@ -2131,6 +2242,88 @@ export const DeliveryAiStudioPage = () => {
     return garments.find((g) => g.id === kitId) ?? null;
   }, [garments, effectiveCharSheet?.productKitId, selectedGarment?.id]);
 
+  const videoCastIds = useMemo(
+    () =>
+      activeTab.multiCharacterMode && !activeTab.useCharacterSheet
+        ? activeMultiAvatarIds
+        : [],
+    [
+      activeTab.multiCharacterMode,
+      activeTab.useCharacterSheet,
+      activeMultiAvatarIds,
+    ],
+  );
+  const videoCastProductKitIds = useMemo(
+    () =>
+      // Kits without photos are never sent to the video model, so nobody can wear them
+      (activeTab.multiProductMode
+        ? activeMultiProductKitIds
+        : selectedVideoGarment
+          ? [selectedVideoGarment.id]
+          : []
+      ).filter(
+        (kitId) =>
+          (garments.find((garment) => garment.id === kitId)?.assets.length ??
+            0) > 0,
+      ),
+    [
+      activeTab.multiProductMode,
+      activeMultiProductKitIds,
+      selectedVideoGarment,
+      garments,
+    ],
+  );
+  const videoCastOutfits = useMemo(
+    () =>
+      resolveStudioCastOutfits({
+        castIds: videoCastIds,
+        productKitIds: videoCastProductKitIds,
+        savedAssignments: activeTab.castOutfitAssignments,
+      }),
+    [videoCastIds, videoCastProductKitIds, activeTab.castOutfitAssignments],
+  );
+  const unwornCastProductKitIds =
+    videoCastIds.length > 0
+      ? findUnwornProductKitIds({
+          outfits: videoCastOutfits,
+          productKitIds: videoCastProductKitIds,
+        })
+      : [];
+  const videoCastOutfitPayload = useMemo(
+    () =>
+      videoCastIds.length > 0
+        ? {
+            castOutfitAssignments: toStudioCastOutfitAssignments(
+              videoCastOutfits,
+              videoCastIds,
+            ),
+          }
+        : {},
+    [videoCastIds, videoCastOutfits],
+  );
+  const videoCastOutfitKey = buildStudioCastOutfitKey(
+    videoCastIds,
+    videoCastOutfits,
+  );
+
+  const handleToggleCastOutfit = (castId: string, kitId: string) => {
+    const nextOutfits = toggleStudioCastOutfit({
+      outfits: videoCastOutfits,
+      castId,
+      kitId,
+    });
+    if (nextOutfits === videoCastOutfits) return;
+    // Switching back to an earlier assignment must re-run the auto prompt,
+    // otherwise the prompt written for the other pairing would be sent.
+    clearAutoAttemptedKey(
+      videoPromptInputKey.replace(
+        videoCastOutfitKey,
+        buildStudioCastOutfitKey(videoCastIds, nextOutfits),
+      ),
+    );
+    patchActiveTab({ castOutfitAssignments: nextOutfits });
+  };
+
   const selectedVideoProductAssets = useMemo(() => {
     if (!selectedVideoGarment) return [];
     const charMeta = (effectiveCharSheet?.metadata ?? {}) as Record<
@@ -2180,11 +2373,15 @@ export const DeliveryAiStudioPage = () => {
         selectedRefVideo?.id ?? '',
         refVideoVersion,
         activeTab.videoModelKey,
+        videoCastProductKitIds.join(','),
+        videoCastOutfitKey,
       ].join('|'),
     [
       activeTab.companyId,
       activeTab.useCharacterSheet,
       effectiveCharSheet?.id,
+      videoCastProductKitIds,
+      videoCastOutfitKey,
       selectedVideoProductAssets,
       selectedRefVideo?.id,
       refVideoVersion,
@@ -2242,6 +2439,7 @@ export const DeliveryAiStudioPage = () => {
               activeMultiAvatarIds.length > 0
                 ? { castingPresetIds: activeMultiAvatarIds }
                 : {}),
+              ...videoCastOutfitPayload,
               environmentPresetId:
                 !effectiveCharSheet || activeTab.multiEnvironmentMode
                   ? activeTab.selectedEnvironmentPresetId ?? null
@@ -2324,6 +2522,9 @@ export const DeliveryAiStudioPage = () => {
       effectiveCharSheet,
       effectivePromptModelId,
       videoPromptInputKey,
+      videoCastOutfitPayload,
+      activeMultiAvatarIds,
+      activeMultiProductKitIds,
       markAutoAttemptedKey,
       analyzeVideoPromptMutation,
       workspaceQuery,
@@ -2661,6 +2862,7 @@ export const DeliveryAiStudioPage = () => {
             activeMultiAvatarIds.length > 0
               ? { castingPresetIds: activeMultiAvatarIds }
               : {}),
+            ...videoCastOutfitPayload,
             environmentPresetId:
               !effectiveCharSheet || activeTab.multiEnvironmentMode
                 ? activeTab.selectedEnvironmentPresetId ?? null
@@ -4424,33 +4626,112 @@ export const DeliveryAiStudioPage = () => {
                   ) : (
                     <>
                       <StyledPromptHint>
-                        Skipped — generates directly from your{' '}
-                        <strong>Product Photos + Reference Video</strong>{' '}
-                        (keeps the person &amp; motion from your Reference
-                        Video).
+                        {videoCastIds.length > 0 ? (
+                          <>
+                            Skipped — replaces the person in your Reference
+                            Video with the <strong>cast below</strong>, each
+                            wearing the garment you pick. Shots, timing and
+                            camera moves stay the same.
+                          </>
+                        ) : (
+                          <>
+                            Skipped — generates directly from your{' '}
+                            <strong>Product Photos + Reference Video</strong>{' '}
+                            (keeps the person &amp; motion from your Reference
+                            Video).
+                          </>
+                        )}
                       </StyledPromptHint>
                       {activeTab.multiCharacterMode && (
                         <>
-                          {activeMultiAvatarIds.length > 0 && (
-                            <StyledMultiChipRow>
-                              {activeMultiAvatarIds.map((aid) => {
-                                const p = avatarPresets.find(
+                          {videoCastIds.length > 0 && (
+                            <StyledCastList aria-label="Who wears what">
+                              {videoCastIds.map((aid) => {
+                                const avatarPreset = avatarPresets.find(
                                   (item) => item.id === aid,
                                 );
-                                if (!p) return null;
+                                if (!avatarPreset) return null;
+                                const wornKitIds = videoCastOutfits[aid] ?? [];
                                 return (
-                                  <StyledMultiChip key={aid} data-active="true">
-                                    <span>{p.name}</span>
-                                    <button
+                                  <StyledCastRow key={aid}>
+                                    <StyledCastAvatar>
+                                      {avatarPreset.thumbnailPath ? (
+                                        <img
+                                          src={studioMediaUrl(
+                                            avatarPreset.thumbnailPath,
+                                          )}
+                                          alt={avatarPreset.name}
+                                        />
+                                      ) : (
+                                        initials(avatarPreset.name)
+                                      )}
+                                    </StyledCastAvatar>
+                                    <StyledCastMeta>
+                                      <strong>{avatarPreset.name}</strong>
+                                      {videoCastProductKitIds.length > 0 ? (
+                                        <StyledCastWearsRow>
+                                          <span>wears</span>
+                                          {videoCastProductKitIds.map(
+                                            (kitId) => {
+                                              const garment = garments.find(
+                                                (item) => item.id === kitId,
+                                              );
+                                              if (!garment) return null;
+                                              const isWorn =
+                                                wornKitIds.includes(kitId);
+                                              return (
+                                                <StyledCastGarmentChip
+                                                  key={kitId}
+                                                  type="button"
+                                                  aria-pressed={isWorn}
+                                                  title={garment.name}
+                                                  onClick={() =>
+                                                    handleToggleCastOutfit(
+                                                      aid,
+                                                      kitId,
+                                                    )
+                                                  }
+                                                >
+                                                  {garment.name}
+                                                </StyledCastGarmentChip>
+                                              );
+                                            },
+                                          )}
+                                        </StyledCastWearsRow>
+                                      ) : (
+                                        <StyledCastWearsRow>
+                                          <span>
+                                            Pick a product above to dress this
+                                            person.
+                                          </span>
+                                        </StyledCastWearsRow>
+                                      )}
+                                    </StyledCastMeta>
+                                    <StyledCastRemoveButton
                                       type="button"
+                                      aria-label={`Remove ${avatarPreset.name} from cast`}
                                       onClick={() => removeMultiAvatar(aid)}
                                     >
                                       ×
-                                    </button>
-                                  </StyledMultiChip>
+                                    </StyledCastRemoveButton>
+                                  </StyledCastRow>
                                 );
                               })}
-                            </StyledMultiChipRow>
+                              {unwornCastProductKitIds.length > 0 && (
+                                <StyledCastWarning>
+                                  Nobody is wearing{' '}
+                                  {unwornCastProductKitIds
+                                    .map(
+                                      (kitId) =>
+                                        garments.find(
+                                          (item) => item.id === kitId,
+                                        )?.name ?? 'a selected product',
+                                    )
+                                    .join(', ')}
+                                  . Tap it on a person to put it in the video.
+                                </StyledCastWarning>
+                              )}
+                            </StyledCastList>
                           )}
                           <StyledPickerTrigger
                             type="button"

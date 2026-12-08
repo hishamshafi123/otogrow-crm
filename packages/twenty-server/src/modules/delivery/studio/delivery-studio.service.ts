@@ -111,6 +111,17 @@ import {
 } from 'src/modules/delivery/studio/delivery-studio.policy';
 import { scrapeProductImagesFromUrl } from 'src/modules/delivery/studio/studio-product-url-scraper';
 import {
+  buildCastAssignmentLines,
+  convertPromptTokenStyle,
+  describeProductImageView,
+  pickKitAssetsForStaging,
+  resolveCastOutfits,
+  shouldStageAvatarReferences,
+  type StudioCastOutfitAssignment,
+  type StudioVideoCastMember,
+  type StudioVideoProductGroup,
+} from 'src/modules/delivery/studio/delivery-studio-video-cast';
+import {
   buildStructuredFallbackEndScreenPrompt,
   buildStructuredFallbackVideoPrompt,
   CURATED_GEMINI_PROMPT_MODELS,
@@ -304,6 +315,196 @@ const buildVideoReferenceMappingNote = (params: {
 
   if (parts.length === 0) return '';
   return `Reference inputs: ${parts.join('; ')}.`;
+};
+
+type StudioKitAssetItem = DeliveryStudioProductKitEntity['assetsJson'][number];
+
+const selectKitAssetsForRequest = (
+  kit: DeliveryStudioProductKitEntity,
+  requestedAssetIds: string[] | null,
+): StudioKitAssetItem[] => {
+  const all = kit.assetsJson ?? [];
+  const filtered = requestedAssetIds
+    ? all.filter((asset) => requestedAssetIds.includes(asset.id))
+    : all;
+  return filtered.length > 0 ? filtered : all.slice(0, 3);
+};
+
+export const describeKitAssetLabel = (params: {
+  kitName: string;
+  item: StudioKitAssetItem;
+  isMultiProduct: boolean;
+  fallbackIndex: number;
+}): string => {
+  const base =
+    params.item.label ||
+    params.item.role ||
+    `${params.isMultiProduct ? 'Image' : 'Product Image'} ${params.fallbackIndex}`;
+  return params.isMultiProduct ? `${params.kitName} - ${base}` : base;
+};
+
+// Token order must mirror job processing: character sheets (plus any extra
+// reference assets), product photos, then avatar photos. Avatar slots are
+// reserved before products so a cast member is never silently dropped by the
+// model's reference-image limit.
+export const planStudioVideoReferences = (params: {
+  imgPrefix: string;
+  maxRefImages: number;
+  characterAssets: DeliveryStudioAssetEntity[];
+  extraReferenceAssets?: DeliveryStudioAssetEntity[];
+  castingPresets: DeliveryStudioPresetEntity[];
+  productKits: DeliveryStudioProductKitEntity[];
+  requestedAssetIds: string[] | null;
+  castOutfitAssignments?: StudioCastOutfitAssignment[] | null;
+}) => {
+  const seenShas = new Set<string>();
+  const takeUnique = (assets: DeliveryStudioAssetEntity[], limit: number) => {
+    const taken: DeliveryStudioAssetEntity[] = [];
+    for (const asset of assets) {
+      if (taken.length >= limit) break;
+      if (asset.sha256 && seenShas.has(asset.sha256)) continue;
+      if (asset.sha256) seenShas.add(asset.sha256);
+      taken.push(asset);
+    }
+    return taken;
+  };
+
+  const plannedChars = takeUnique(params.characterAssets, params.maxRefImages);
+  const plannedExtras = takeUnique(
+    params.extraReferenceAssets ?? [],
+    params.maxRefImages - plannedChars.length,
+  );
+  const leadingCount = plannedChars.length + plannedExtras.length;
+
+  const avatarCandidates = shouldStageAvatarReferences({
+    characterSheetCount: leadingCount,
+    avatarCount: params.castingPresets.length,
+  })
+    ? params.castingPresets.filter((preset) => {
+        const config = preset.configJson;
+        return Boolean(
+          config?.referenceImageStorageKey &&
+          config.referenceImageMimeType &&
+          config.referenceImageSha256,
+        );
+      })
+    : [];
+  const avatarCandidateShas = new Set<string>();
+  const uniqueAvatars = avatarCandidates.filter((preset) => {
+    const sha = preset.configJson?.referenceImageSha256 ?? '';
+    if (avatarCandidateShas.has(sha)) return false;
+    avatarCandidateShas.add(sha);
+    return true;
+  });
+  const reservedAvatarSlots = Math.min(
+    uniqueAvatars.length,
+    Math.max(0, params.maxRefImages - leadingCount),
+  );
+
+  const pickedPerKit = pickKitAssetsForStaging({
+    kitAssetLists: params.productKits.map((kit) =>
+      selectKitAssetsForRequest(kit, params.requestedAssetIds),
+    ),
+    budget: params.maxRefImages - leadingCount - reservedAvatarSlots,
+    seenShas,
+    balanced: true,
+  });
+  const productCount = pickedPerKit.flat().length;
+
+  const stagedAvatars: DeliveryStudioPresetEntity[] = [];
+  for (const preset of uniqueAvatars) {
+    if (
+      leadingCount + productCount + stagedAvatars.length >=
+      params.maxRefImages
+    ) {
+      break;
+    }
+    const sha = preset.configJson?.referenceImageSha256 ?? '';
+    if (seenShas.has(sha)) continue;
+    seenShas.add(sha);
+    stagedAvatars.push(preset);
+  }
+
+  const isMultiProduct = params.productKits.length > 1;
+  let nextIndex = leadingCount;
+  const plannedKitAssets: Array<
+    StudioKitAssetItem & {
+      productKitId: string;
+      kitName: string;
+      token: string;
+    }
+  > = [];
+  const productGroups: StudioVideoProductGroup[] = [];
+  params.productKits.forEach((kit, kitIndex) => {
+    const images: StudioVideoProductGroup['images'] = [];
+    for (const item of pickedPerKit[kitIndex]) {
+      nextIndex += 1;
+      const token = `${params.imgPrefix}${nextIndex}`;
+      plannedKitAssets.push({
+        ...item,
+        productKitId: kit.id,
+        kitName: kit.name,
+        token,
+      });
+      images.push({ token, view: describeProductImageView(item.role) });
+    }
+    if (images.length > 0) productGroups.push({ name: kit.name, images });
+  });
+
+  const avatarTokens = stagedAvatars.map(() => {
+    nextIndex += 1;
+    return `${params.imgPrefix}${nextIndex}`;
+  });
+
+  const isCastMode = stagedAvatars.length > 0 || plannedChars.length > 1;
+  const castMembers = isCastMode
+    ? [
+        ...plannedChars.map((asset, index) => ({
+          id: asset.id,
+          token: `${params.imgPrefix}${index + 1}`,
+          name: asset.title || `Character ${index + 1}`,
+          source: 'CHARACTER_SHEET' as const,
+        })),
+        ...stagedAvatars.map((preset, index) => ({
+          id: preset.id,
+          token: avatarTokens[index],
+          name: preset.name || `Avatar ${index + 1}`,
+          source: 'AVATAR' as const,
+        })),
+      ]
+    : [];
+
+  const wornKits = params.productKits.filter(
+    (_, kitIndex) => pickedPerKit[kitIndex].length > 0,
+  );
+  const kitNameById = new Map(wornKits.map((kit) => [kit.id, kit.name]));
+  const outfits = resolveCastOutfits({
+    castIds: castMembers.map((member) => member.id),
+    productKitIds: wornKits.map((kit) => kit.id),
+    assignments: params.castOutfitAssignments,
+  });
+  const cast: StudioVideoCastMember[] = castMembers.map((member) => ({
+    token: member.token,
+    name: member.name,
+    source: member.source,
+    wears: (outfits.get(member.id) ?? [])
+      .map((kitId) => kitNameById.get(kitId))
+      .filter((name): name is string => Boolean(name)),
+  }));
+
+  return {
+    plannedChars,
+    plannedExtras,
+    plannedKitAssets,
+    stagedAvatars,
+    avatarTokens,
+    productGroups,
+    cast,
+    isMultiProduct,
+    castAssignmentLines: isCastMode
+      ? buildCastAssignmentLines({ cast, products: productGroups })
+      : [],
+  };
 };
 
 export type StudioProviderConfigDTO = {
@@ -3425,6 +3626,10 @@ export class DeliveryStudioService {
   async analyzeVideoPromptWithGemini(
     auth: WorkspaceAuthContext,
     rawInput: unknown,
+    planOptions?: {
+      maxRefImages?: number;
+      extraReferenceAssetIds?: string[];
+    },
   ) {
     const parsed = analyzeVideoPromptSchema.safeParse(rawInput);
     if (!parsed.success) {
@@ -3469,6 +3674,11 @@ export class DeliveryStudioService {
         .map((cid) => charById.get(cid))
         .filter((a): a is DeliveryStudioAssetEntity => Boolean(a));
       const characterAsset = characterAssets[0] ?? null;
+      const extraReferenceAssets = await this.loadOrderedStudioAssets(
+        manager,
+        id.workspaceId,
+        planOptions?.extraReferenceAssetIds ?? [],
+      );
 
       const mergedProductKitIds = this.mergeOrderedIds(
         input.productKitId,
@@ -3555,20 +3765,14 @@ export class DeliveryStudioService {
               ) as string[])
             : null;
 
-      const selectedKitAssets = productKits.flatMap((kit) => {
-        const filtered = resolvedProductAssetIds
-          ? (kit.assetsJson ?? []).filter((a) =>
-              resolvedProductAssetIds.includes(a.id),
-            )
-          : (kit.assetsJson ?? []);
-        const effective =
-          filtered.length > 0 ? filtered : (kit.assetsJson ?? []).slice(0, 3);
-        return effective.map((item) => ({
-          ...item,
-          productKitId: kit.id,
-          kitName: kit.name,
-        }));
-      });
+      const presetsMissingPhoto = castingPresets.filter(
+        (preset) => !preset.configJson?.referenceImageStorageKey,
+      );
+      if (presetsMissingPhoto.length > 0) {
+        throw new BadRequestException(
+          `Add a reference photo to ${presetsMissingPhoto.map((preset) => `"${preset.name}"`).join(', ')} before using ${presetsMissingPhoto.length === 1 ? 'this avatar' : 'these avatars'} in a video.`,
+        );
+      }
 
       const brandNotes = await this.readBrandNotesSnippet(
         manager,
@@ -3595,7 +3799,8 @@ export class DeliveryStudioService {
         productKits,
         castingPresets,
         environmentPresets,
-        selectedKitAssets,
+        resolvedProductAssetIds,
+        extraReferenceAssets,
         resolvedEnvironmentPrompt,
         brandNotes,
         overrideGeminiApiKey,
@@ -3603,16 +3808,20 @@ export class DeliveryStudioService {
       };
     });
 
-    const maxRefImages = spec.capabilities.maxReferenceImages;
-    const plannedCharAssets = loaded.characterAssets.slice(0, maxRefImages);
-    const remainingSlotsAfterChars = Math.max(
-      0,
-      maxRefImages - plannedCharAssets.length,
-    );
-    const plannedKitAssets = loaded.selectedKitAssets.slice(
-      0,
-      remainingSlotsAfterChars,
-    );
+    const maxRefImages =
+      planOptions?.maxRefImages ?? spec.capabilities.maxReferenceImages;
+    const plan = planStudioVideoReferences({
+      imgPrefix,
+      maxRefImages,
+      characterAssets: loaded.characterAssets,
+      extraReferenceAssets: loaded.extraReferenceAssets,
+      castingPresets: loaded.castingPresets,
+      productKits: loaded.productKits,
+      requestedAssetIds: loaded.resolvedProductAssetIds,
+      castOutfitAssignments: input.castOutfitAssignments,
+    });
+    const plannedCharAssets = plan.plannedChars;
+    const plannedKitAssets = plan.plannedKitAssets;
     const productName =
       loaded.productKits.length > 1
         ? loaded.productKits.map((k) => k.name).join(' + ')
@@ -3620,36 +3829,46 @@ export class DeliveryStudioService {
           loaded.characterAsset?.title ||
           'featured garment';
 
+    const fallbackPromptParams = {
+      usesAtMentionTokens: usesAtTokens,
+      characterToken: plannedCharAssets.length > 0 ? `${imgPrefix}1` : null,
+      productTokens: plannedKitAssets.map((item, idx) => ({
+        token: item.token,
+        label: describeKitAssetLabel({
+          kitName: item.kitName,
+          item,
+          isMultiProduct: plan.isMultiProduct,
+          fallbackIndex: idx + 1,
+        }),
+        view: describeProductImageView(item.role),
+      })),
+      productGroups: plan.productGroups,
+      cast: plan.cast,
+      videoToken: `${vidPrefix}1`,
+      productName,
+      productNotes: loaded.productKits
+        .map((k) => k.notes)
+        .filter(Boolean)
+        .join(' | '),
+      environmentPrompt: loaded.resolvedEnvironmentPrompt,
+      brandNotes: loaded.brandNotes,
+      customNotes: input.customNotes?.trim() || '',
+    };
+
     if (!this.promptAi) {
-      const charToken = plannedCharAssets.length > 0 ? `${imgPrefix}1` : null;
-      const prodStart = plannedCharAssets.length + 1;
-      const prompt = buildStructuredFallbackVideoPrompt({
-        usesAtMentionTokens: usesAtTokens,
-        characterToken: charToken,
-        productTokens: plannedKitAssets.map((item, idx) => ({
-          token: `${imgPrefix}${prodStart + idx}`,
-          label:
-            loaded.productKits.length > 1
-              ? `${item.kitName} - ${item.label || item.role || `Image ${idx + 1}`}`
-              : item.label || item.role || `Product Image ${idx + 1}`,
-        })),
-        videoToken: `${vidPrefix}1`,
-        productName,
-        productNotes: loaded.productKits
-          .map((k) => k.notes)
-          .filter(Boolean)
-          .join(' | '),
-        environmentPrompt: loaded.resolvedEnvironmentPrompt,
-        brandNotes: loaded.brandNotes,
-        customNotes: input.customNotes?.trim() || '',
-      });
+      const prompt = buildStructuredFallbackVideoPrompt(fallbackPromptParams);
       return {
         prompt,
         source: 'FALLBACK' as const,
         modelId: null,
-        summary: 'Prompt AI service is unavailable; used structured recreation template.',
-        analyzedImageCount: plannedCharAssets.length + plannedKitAssets.length,
-        referenceVideoDurationSec: loaded.refVideo.mediaMeta?.durationSec ?? null,
+        summary:
+          'Prompt AI service is unavailable; used structured recreation template.',
+        analyzedImageCount:
+          plannedCharAssets.length +
+          plannedKitAssets.length +
+          plan.stagedAvatars.length,
+        referenceVideoDurationSec:
+          loaded.refVideo.mediaMeta?.durationSec ?? null,
       };
     }
 
@@ -3661,8 +3880,8 @@ export class DeliveryStudioService {
       | { kind: 'PRODUCT'; productKitId: string; itemId: string; sha256: string }
     >();
 
-    for (const charAsset of plannedCharAssets) {
-      const idx = images.length + 1;
+    for (const [charIndex, charAsset] of plannedCharAssets.entries()) {
+      const idx = charIndex + 1;
       const charToken = `${imgPrefix}${idx}`;
       const rawCachedChar = (
         (charAsset.metadataJson ?? {}) as Record<string, unknown>
@@ -3711,8 +3930,7 @@ export class DeliveryStudioService {
     }
 
     for (const item of plannedKitAssets) {
-      const idx = images.length + 1;
-      const prodToken = `${imgPrefix}${idx}`;
+      const prodToken = item.token;
       const rawCachedProd = item.aiVisualAnalysis;
       const validCachedProd =
         !input.forceReanalyzeImages &&
@@ -3730,10 +3948,13 @@ export class DeliveryStudioService {
         sha256: item.sha256 ?? '',
       });
 
-      const itemLabel =
-        loaded.productKits.length > 1
-          ? `${item.kitName} - ${item.label || item.role || `Image ${idx}`}`
-          : item.label || item.role || `Product Image ${idx}`;
+      const view = describeProductImageView(item.role);
+      const itemLabel = `${describeKitAssetLabel({
+        kitName: item.kitName,
+        item,
+        isMultiProduct: plan.isMultiProduct,
+        fallbackIndex: plannedKitAssets.indexOf(item) + 1,
+      })}${view ? ` (catalog tag: ${view})` : ''}`;
 
       if (validCachedProd) {
         images.push({
@@ -3768,7 +3989,7 @@ export class DeliveryStudioService {
       role: 'AVATAR' | 'ENVIRONMENT';
       preset: DeliveryStudioPresetEntity;
     }> = [
-      ...loaded.castingPresets.map((preset) => ({
+      ...plan.stagedAvatars.map((preset) => ({
         role: 'AVATAR' as const,
         preset,
       })),
@@ -3784,18 +4005,23 @@ export class DeliveryStudioService {
         : []),
     ];
 
+    let nextPresetIndex =
+      plannedCharAssets.length +
+      plan.plannedExtras.length +
+      plannedKitAssets.length;
     for (const ref of extraPresetRefs) {
-      if (images.length >= maxRefImages) break;
+      if (nextPresetIndex >= maxRefImages) break;
       const refKey = ref.preset.configJson?.referenceImageStorageKey;
       const refMime = ref.preset.configJson?.referenceImageMimeType;
       if (!refKey || !refMime) continue;
+      nextPresetIndex += 1;
+      const presetToken = `${imgPrefix}${nextPresetIndex}`;
       try {
         const bytes = await readStreamToBuffer(
           await driver.readFile({ filePath: refKey }),
         );
-        const idx = images.length + 1;
         images.push({
-          token: `${imgPrefix}${idx}`,
+          token: presetToken,
           role: ref.role,
           label: ref.preset.name || ref.role,
           mimeType: refMime,
@@ -3845,22 +4071,8 @@ export class DeliveryStudioService {
         }
 
         if (!streamedVideoPath) {
-          const charToken = loaded.characterAsset ? `${imgPrefix}1` : null;
-          const prodStart = loaded.characterAsset ? 2 : 1;
-          const prompt = buildStructuredFallbackVideoPrompt({
-            usesAtMentionTokens: usesAtTokens,
-            characterToken: charToken,
-            productTokens: plannedKitAssets.map((item, idx) => ({
-              token: `${imgPrefix}${prodStart + idx}`,
-              label: item.label || item.role || `Product Image ${idx + 1}`,
-            })),
-            videoToken: `${vidPrefix}1`,
-            productName,
-            productNotes: loaded.productKit?.notes || '',
-            environmentPrompt: loaded.resolvedEnvironmentPrompt,
-            brandNotes: loaded.brandNotes,
-            customNotes: input.customNotes?.trim() || '',
-          });
+          const prompt =
+            buildStructuredFallbackVideoPrompt(fallbackPromptParams);
           return {
             prompt,
             source: 'FALLBACK' as const,
@@ -3943,10 +4155,12 @@ export class DeliveryStudioService {
           cachedAnalysis: resolvedVideoAnalysis?.analysisText ?? null,
         },
         productName,
-        productNotes: loaded.productKit?.notes || '',
+        productNotes: fallbackPromptParams.productNotes,
         environmentPrompt: loaded.resolvedEnvironmentPrompt,
         brandNotes: loaded.brandNotes,
         customNotes: input.customNotes?.trim() || '',
+        productGroups: plan.productGroups,
+        cast: plan.cast,
         overrideApiKey: loaded.overrideGeminiApiKey,
         preferredModelId: loaded.preferredGeminiModelId,
       });
@@ -4137,6 +4351,43 @@ export class DeliveryStudioService {
     return refined;
   }
 
+  private async loadOrderedStudioAssets(
+    manager: EntityManager,
+    workspaceId: string,
+    assetIds: string[],
+  ): Promise<DeliveryStudioAssetEntity[]> {
+    if (assetIds.length === 0) return [];
+    const rows = await manager
+      .getRepository(DeliveryStudioAssetEntity)
+      .find({ where: { id: In(assetIds), workspaceId } });
+    const byId = new Map(rows.map((row) => [row.id, row]));
+    return assetIds
+      .map((assetId) => byId.get(assetId))
+      .filter((asset): asset is DeliveryStudioAssetEntity => Boolean(asset));
+  }
+
+  private async countStageableAvatarPresets(
+    workspaceId: string,
+    avatarPresetIds: string[],
+  ): Promise<number> {
+    if (avatarPresetIds.length === 0) return 0;
+    const presets = await this.dataSource
+      .getRepository(DeliveryStudioPresetEntity)
+      .find({ where: { id: In(avatarPresetIds), workspaceId } });
+    const shas = new Set<string>();
+    for (const preset of presets) {
+      const config = preset.configJson;
+      if (
+        config?.referenceImageStorageKey &&
+        config.referenceImageMimeType &&
+        config.referenceImageSha256
+      ) {
+        shas.add(config.referenceImageSha256);
+      }
+    }
+    return shas.size;
+  }
+
   async queueVideoGeneration(auth: WorkspaceAuthContext, rawInput: unknown) {
     const parsed = generateVideoSchema.safeParse(rawInput);
     if (!parsed.success) {
@@ -4150,24 +4401,40 @@ export class DeliveryStudioService {
 
     // If autoPromptWithGemini is enabled and the caller did not already supply a prompt,
     // analyze the Character Sheet + Product Images + Reference Video with Gemini BEFORE opening the DB transaction.
+    // Every model in a compare batch shares one prompt, so all of them must
+    // number reference images the same way.
+    const sharedMaxRefImages = Math.min(
+      ...input.modelKeys.map(
+        (modelKey) =>
+          getStudioModelSpec(modelKey)?.capabilities.maxReferenceImages ?? 8,
+      ),
+    );
     let autoGeneratedMasterPrompt: string | null = null;
     if (input.autoPromptWithGemini && !input.masterPrompt?.trim()) {
       try {
-        const analyzed = await this.analyzeVideoPromptWithGemini(auth, {
-          companyId: input.companyId,
-          referenceVideoId: input.referenceVideoId,
-          characterAssetId: input.characterAssetId ?? null,
-          characterAssetIds: input.characterAssetIds,
-          productKitId: input.productKitId ?? null,
-          productKitIds: input.productKitIds,
-          productAssetIds: input.productAssetIds,
-          castingPresetIds: input.castingPresetIds,
-          environmentPresetId: input.environmentPresetId ?? null,
-          environmentPresetIds: input.environmentPresetIds,
-          modelKey: input.modelKeys[0],
-          environmentOverride: input.environmentOverride,
-          customNotes: input.customNotes,
-        });
+        const analyzed = await this.analyzeVideoPromptWithGemini(
+          auth,
+          {
+            companyId: input.companyId,
+            referenceVideoId: input.referenceVideoId,
+            characterAssetId: input.characterAssetId ?? null,
+            characterAssetIds: input.characterAssetIds,
+            productKitId: input.productKitId ?? null,
+            productKitIds: input.productKitIds,
+            productAssetIds: input.productAssetIds,
+            castingPresetIds: input.castingPresetIds,
+            castOutfitAssignments: input.castOutfitAssignments,
+            environmentPresetId: input.environmentPresetId ?? null,
+            environmentPresetIds: input.environmentPresetIds,
+            modelKey: input.modelKeys[0],
+            environmentOverride: input.environmentOverride,
+            customNotes: input.customNotes,
+          },
+          {
+            maxRefImages: sharedMaxRefImages,
+            extraReferenceAssetIds: input.extraReferenceAssetIds,
+          },
+        );
         if (analyzed.prompt?.trim()) {
           autoGeneratedMasterPrompt = analyzed.prompt.trim();
         }
@@ -4204,6 +4471,11 @@ export class DeliveryStudioService {
         .map((cid) => charById.get(cid))
         .filter((a): a is DeliveryStudioAssetEntity => Boolean(a));
       const characterAsset = characterAssets[0] ?? null;
+      const extraReferenceAssets = await this.loadOrderedStudioAssets(
+        manager,
+        id.workspaceId,
+        input.extraReferenceAssetIds ?? [],
+      );
 
       const mergedProductKitIds = this.mergeOrderedIds(
         input.productKitId,
@@ -4343,20 +4615,14 @@ export class DeliveryStudioService {
               ) as string[])
             : null;
 
-      const selectedKitAssets = productKits.flatMap((kit) => {
-        const filtered = resolvedProductAssetIds
-          ? (kit.assetsJson ?? []).filter((a) =>
-              resolvedProductAssetIds.includes(a.id),
-            )
-          : (kit.assetsJson ?? []);
-        const effective =
-          filtered.length > 0 ? filtered : (kit.assetsJson ?? []).slice(0, 3);
-        return effective.map((item) => ({
-          ...item,
-          productKitId: kit.id,
-          kitName: kit.name,
-        }));
-      });
+      const presetsMissingPhoto = castingPresets.filter(
+        (preset) => !preset.configJson?.referenceImageStorageKey,
+      );
+      if (presetsMissingPhoto.length > 0) {
+        throw new BadRequestException(
+          `Add a reference photo to ${presetsMissingPhoto.map((preset) => `"${preset.name}"`).join(', ')} before using ${presetsMissingPhoto.length === 1 ? 'this avatar' : 'these avatars'} in a video.`,
+        );
+      }
 
       const combinedProductName =
         productKits.length > 1
@@ -4375,11 +4641,7 @@ export class DeliveryStudioService {
           `Multi-product video: showcase ALL ${productKits.length} products (${combinedProductName}) accurately.`,
         );
       }
-      if (characterAssets.length > 1 || castingPresets.length > 1) {
-        multiVideoHints.push(
-          `Multi-character cast: preserve the exact appearance of every provided character reference.`,
-        );
-      }
+
       if (environmentPresets.length > 1) {
         multiVideoHints.push(
           `Multi-environment video: transition cleanly across the ${environmentPresets.length} selected environments (${resolvedEnvironmentName}).`,
@@ -4449,32 +4711,50 @@ export class DeliveryStudioService {
         const title =
           input.modelKeys.length > 1 ? `${baseTitle} [${spec.label}]` : baseTitle;
 
-        const maxRefImages = spec.capabilities.maxReferenceImages;
-        const plannedChars = characterAssets.slice(0, maxRefImages);
-        const remainingSlots = Math.max(0, maxRefImages - plannedChars.length);
-        const plannedKitAssets = selectedKitAssets.slice(0, remainingSlots);
         const usesAtTokens = Boolean(spec.capabilities.usesAtMentionTokens);
         const imgPrefix = usesAtTokens ? '@image' : 'Image ';
         const vidPrefix = usesAtTokens ? '@video' : 'Video ';
+        const plan = planStudioVideoReferences({
+          imgPrefix,
+          maxRefImages: sharedMaxRefImages,
+          characterAssets,
+          extraReferenceAssets,
+          castingPresets,
+          productKits,
+          requestedAssetIds: resolvedProductAssetIds,
+          castOutfitAssignments: input.castOutfitAssignments,
+        });
+        const { plannedChars, plannedKitAssets } = plan;
 
         const effectiveBasePrompt =
-          baseCompiledPrompt ||
+          (baseCompiledPrompt &&
+            convertPromptTokenStyle(baseCompiledPrompt, usesAtTokens)) ||
           buildStructuredFallbackVideoPrompt({
             usesAtMentionTokens: usesAtTokens,
             characterToken: plannedChars.length > 0 ? `${imgPrefix}1` : null,
             productTokens: plannedKitAssets.map((item, idx) => ({
-              token: `${imgPrefix}${plannedChars.length + idx + 1}`,
-              label:
-                productKits.length > 1
-                  ? `${item.kitName} - ${item.label || item.role || `Image ${idx + 1}`}`
-                  : item.label || item.role || `Product Image ${idx + 1}`,
+              token: item.token,
+              label: describeKitAssetLabel({
+                kitName: item.kitName,
+                item,
+                isMultiProduct: plan.isMultiProduct,
+                fallbackIndex: idx + 1,
+              }),
+              view: describeProductImageView(item.role),
             })),
+            productGroups: plan.productGroups,
+            cast: plan.cast,
             videoToken: `${vidPrefix}1`,
             productName: combinedProductName,
             productNotes: combinedProductNotes,
             environmentPrompt: resolvedEnvironmentPrompt,
             brandNotes,
-            customNotes: [input.customNotes?.trim() || '', ...multiVideoHints]
+            customNotes: [
+              input.customNotes?.trim() || '',
+              ...multiVideoHints.filter(
+                (hint) => !hint.startsWith('Multi-product video'),
+              ),
+            ]
               .filter(Boolean)
               .join('\n'),
           });
@@ -4487,12 +4767,19 @@ export class DeliveryStudioService {
           hasReferenceVideo: true,
           existingPrompt: effectiveBasePrompt,
         });
-        const compiledPrompt = refMappingNote
+        const promptWithMapping = refMappingNote
           ? `${effectiveBasePrompt}\n${refMappingNote}`.trim()
           : effectiveBasePrompt;
+        const castTokensMissing = plan.cast.some(
+          (member) => !promptWithMapping.includes(member.token),
+        );
+        const compiledPrompt =
+          castTokensMissing && plan.castAssignmentLines.length > 0
+            ? `${promptWithMapping}\nCast and outfits (follow exactly): ${plan.castAssignmentLines.join(' ')} Ignore the clothes worn in the avatar photos.`
+            : promptWithMapping;
 
         const plannedImages: StudioApiInputImageRef[] = [];
-        for (const charItem of plannedChars) {
+        for (const charItem of [...plannedChars, ...plan.plannedExtras]) {
           const idx = plannedImages.length + 1;
           plannedImages.push({
             index: idx,
@@ -4512,10 +4799,12 @@ export class DeliveryStudioService {
             index: idx,
             token: `${imgPrefix}${idx}`,
             role: 'PRODUCT',
-            label:
-              productKits.length > 1
-                ? `${item.kitName} - ${item.label || item.role || `Image ${idx}`}`
-                : item.label || item.role || `Product Image ${idx}`,
+            label: describeKitAssetLabel({
+              kitName: item.kitName,
+              item,
+              isMultiProduct: plan.isMultiProduct,
+              fallbackIndex: idx,
+            }),
             fileName:
               item.originalFileName ||
               `${item.role.toLowerCase()}.${extensionForMime(item.mimeType)}`,
@@ -4527,6 +4816,23 @@ export class DeliveryStudioService {
               id: item.productKitId,
               subId: item.id,
             },
+          });
+        }
+
+        for (const preset of plan.stagedAvatars) {
+          const idx = plannedImages.length + 1;
+          const mimeType =
+            preset.configJson?.referenceImageMimeType ?? 'image/png';
+          plannedImages.push({
+            index: idx,
+            token: `${imgPrefix}${idx}`,
+            role: 'AVATAR',
+            label: preset.name || 'Avatar',
+            fileName: `avatar-${preset.id}.${extensionForMime(mimeType)}`,
+            mimeType,
+            mediaPath: null,
+            stagedUrl: null,
+            sourceRef: { mediaKind: 'preset-thumb', id: preset.id },
           });
         }
 
@@ -4589,7 +4895,9 @@ export class DeliveryStudioService {
               productAssetIds: resolvedProductAssetIds,
               productName: combinedProductName,
               avatarPresetIds: castingPresets.map((p) => p.id),
-              environmentPresetId: environmentPreset?.id ?? inheritedEnvPresetId,
+              castOutfitAssignments: input.castOutfitAssignments ?? null,
+              environmentPresetId:
+                environmentPreset?.id ?? inheritedEnvPresetId,
               environmentPresetIds: environmentPresets.map((p) => p.id),
               explicitEnvOverrideSelected,
               environmentName: resolvedEnvironmentName,
@@ -5791,6 +6099,30 @@ export class DeliveryStudioService {
             });
           }
 
+          const avatarPresetIds = this.mergeOrderedIds(
+            typeof payload.avatarPresetId === 'string'
+              ? payload.avatarPresetId
+              : null,
+            Array.isArray(payload.avatarPresetIds)
+              ? (payload.avatarPresetIds as string[])
+              : null,
+          );
+          const envPresetIds = this.mergeOrderedIds(
+            typeof payload.environmentPresetId === 'string'
+              ? payload.environmentPresetId
+              : null,
+            Array.isArray(payload.environmentPresetIds)
+              ? (payload.environmentPresetIds as string[])
+              : null,
+          );
+          const explicitEnvOverride = Boolean(
+            payload.explicitEnvOverrideSelected || envPresetIds.length > 1,
+          );
+          const stagesAvatars = shouldStageAvatarReferences({
+            characterSheetCount: characterAssetId ? 1 : 0,
+            avatarCount: avatarPresetIds.length,
+          });
+
           // 2) Attach Product Kit images across ALL selected product kits (front, back, detail, etc.)
           if (productKitIds.length > 0 && referenceImages.length < maxRefImages) {
             const kitRepo = this.dataSource.getRepository(
@@ -5800,24 +6132,35 @@ export class DeliveryStudioService {
               where: { id: In(productKitIds), workspaceId },
             });
             const kitById = new Map(kitRows.map((k) => [k.id, k]));
-            for (const kid of productKitIds) {
-              if (referenceImages.length >= maxRefImages) break;
-              const kit = kitById.get(kid);
-              if (!kit) continue;
-              const filtered = requestedAssetIds
-                ? (kit.assetsJson ?? []).filter((a) =>
-                    requestedAssetIds.includes(a.id),
+            const orderedKits = productKitIds
+              .map((kid) => kitById.get(kid))
+              .filter((k): k is DeliveryStudioProductKitEntity => Boolean(k));
+            const isVideoJob = job.jobKind === 'VIDEO_GENERATION';
+            const reservedAvatarSlots =
+              isVideoJob && stagesAvatars
+                ? await this.countStageableAvatarPresets(
+                    workspaceId,
+                    avatarPresetIds,
                   )
-                : (kit.assetsJson ?? []);
-              const kitAssets =
-                filtered.length > 0
-                  ? filtered
-                  : (kit.assetsJson ?? []).slice(0, 3);
-              for (const item of kitAssets) {
-                if (referenceImages.length >= maxRefImages) break;
-                if (item.sha256 && seenImageShas.has(item.sha256)) continue;
-                if (item.sha256) seenImageShas.add(item.sha256);
-
+                : 0;
+            // Character sheet jobs keep sequential picking because their
+            // queued prompt numbers product photos in kit order.
+            const pickedPerKit = pickKitAssetsForStaging({
+              kitAssetLists: orderedKits.map((kit) =>
+                selectKitAssetsForRequest(kit, requestedAssetIds),
+              ),
+              budget:
+                maxRefImages -
+                referenceImages.length -
+                Math.min(
+                  reservedAvatarSlots,
+                  Math.max(0, maxRefImages - referenceImages.length),
+                ),
+              seenShas: seenImageShas,
+              balanced: isVideoJob,
+            });
+            for (const [kitIndex, kit] of orderedKits.entries()) {
+              for (const item of pickedPerKit[kitIndex]) {
                 const fileName =
                   item.originalFileName ||
                   `${item.role.toLowerCase()}.${extensionForMime(item.mimeType)}`;
@@ -5871,31 +6214,12 @@ export class DeliveryStudioService {
           }
 
           // 2b) Attach uploaded Avatar & Environment preset reference photos (supports single & multi-mode!)
-          const avatarPresetIds = this.mergeOrderedIds(
-            typeof payload.avatarPresetId === 'string'
-              ? payload.avatarPresetId
-              : null,
-            Array.isArray(payload.avatarPresetIds)
-              ? (payload.avatarPresetIds as string[])
-              : null,
-          );
-          const envPresetIds = this.mergeOrderedIds(
-            typeof payload.environmentPresetId === 'string'
-              ? payload.environmentPresetId
-              : null,
-            Array.isArray(payload.environmentPresetIds)
-              ? (payload.environmentPresetIds as string[])
-              : null,
-          );
-          const explicitEnvOverride = Boolean(
-            payload.explicitEnvOverrideSelected || envPresetIds.length > 1,
-          );
 
           const presetIdsToStage: Array<{
             id: string;
             prefix: 'avatar' | 'environment';
           }> = [];
-          if (!characterAssetId || avatarPresetIds.length > 1) {
+          if (stagesAvatars) {
             for (const aid of avatarPresetIds) {
               presetIdsToStage.push({ id: aid, prefix: 'avatar' });
             }
