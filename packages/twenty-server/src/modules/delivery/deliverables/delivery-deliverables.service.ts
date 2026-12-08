@@ -138,6 +138,7 @@ export type UploadDeliverableInput = {
   mediaMeta: DeliverableMediaMeta;
   publishImmediately?: boolean;
   linkedTaskId?: string | null;
+  skipAutoDriveSync?: boolean;
 };
 
 @Injectable()
@@ -268,7 +269,10 @@ export class DeliveryDeliverablesService {
         const project = await manager
           .getRepository(DeliveryProjectEntity)
           .findOne({ where: { id: projectId, workspaceId } });
-        if (!project || (project.companyId && project.companyId !== companyId)) {
+        if (
+          !project ||
+          (project.companyId && project.companyId !== companyId)
+        ) {
           throw new NotFoundException(
             'Delivery project was not found for this client.',
           );
@@ -539,8 +543,7 @@ export class DeliveryDeliverablesService {
         input.publishImmediately && actor.isManager,
       );
       const title =
-        input.title?.trim() ||
-        `${input.serviceKey} #${sequenceNumber}`;
+        input.title?.trim() || `${input.serviceKey} #${sequenceNumber}`;
 
       const repo = manager.getRepository(DeliveryDeliverableEntity);
       const saved = await repo.save(
@@ -585,16 +588,24 @@ export class DeliveryDeliverablesService {
         sourceType: 'deliverable',
         sourceId: saved.id,
         changes: [
-          { field: 'sequenceNumber', before: null, after: String(saved.sequenceNumber) },
+          {
+            field: 'sequenceNumber',
+            before: null,
+            after: String(saved.sequenceNumber),
+          },
           { field: 'monthKey', before: null, after: saved.monthKey },
-          { field: 'clientVisibility', before: null, after: saved.clientVisibility },
+          {
+            field: 'clientVisibility',
+            before: null,
+            after: saved.clientVisibility,
+          },
         ],
       });
 
       return this.mapDeliverable(saved, [], 0, []);
     });
 
-    if (this.driveService) {
+    if (this.driveService && !input.skipAutoDriveSync) {
       const queued = await this.driveService
         .enqueueDeliverableSyncIfConnected(workspace.id, created.id)
         .catch(() => false);
@@ -841,10 +852,7 @@ export class DeliveryDeliverablesService {
       });
 
     const companyIdsToResolve = Array.from(
-      new Set([
-        ...scope.companyIds,
-        ...rows.map((row) => row.companyId),
-      ]),
+      new Set([...scope.companyIds, ...rows.map((row) => row.companyId)]),
     );
     const crmNameById = new Map<string, string>();
     if (companyIdsToResolve.length > 0) {
@@ -891,9 +899,8 @@ export class DeliveryDeliverablesService {
         published: deliverables.filter(
           (d) => d.clientVisibility === 'PUBLISHED',
         ).length,
-        pendingReview: deliverables.filter(
-          (d) => d.status === 'PENDING_REVIEW',
-        ).length,
+        pendingReview: deliverables.filter((d) => d.status === 'PENDING_REVIEW')
+          .length,
         syncedToDrive: deliverables.filter(
           (d) => d.driveSyncStatus === 'SYNCED',
         ).length,
@@ -1061,7 +1068,10 @@ export class DeliveryDeliverablesService {
           existing.clientVisibility = 'INTERNAL';
         }
       }
-      if (input.clientVisibility !== undefined && existing.status !== 'ARCHIVED') {
+      if (
+        input.clientVisibility !== undefined &&
+        existing.status !== 'ARCHIVED'
+      ) {
         existing.clientVisibility = input.clientVisibility;
         if (input.clientVisibility === 'PUBLISHED') {
           if (existing.status !== 'APPROVED') {
@@ -1460,7 +1470,10 @@ export class DeliveryDeliverablesService {
               workspaceId: identity.workspaceId,
             },
           });
-        if (!project || (project.companyId && project.companyId !== input.companyId)) {
+        if (
+          !project ||
+          (project.companyId && project.companyId !== input.companyId)
+        ) {
           throw new NotFoundException(
             'Delivery project was not found for this client.',
           );

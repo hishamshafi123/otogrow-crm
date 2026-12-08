@@ -35,6 +35,7 @@ export type DeliverableVariationSummary = {
   driveWebUrl: string | null;
   driveSyncStatus: string;
   driveSyncedAt: string | null;
+  driveSyncError?: string | null;
   storageState: string;
   localFilePurgedAt: string | null;
   clientVisibility: string;
@@ -179,6 +180,7 @@ export type ClientDriveRootFolderOption = {
   name: string;
   webViewLink: string | null;
   label?: string | null;
+  projectId?: string | null;
   isDefault: boolean;
 };
 
@@ -310,6 +312,7 @@ export type HookStyleConfig = {
   xPct: number;
   yPct: number;
   maxWidthPct: number;
+  boxWidthMode?: 'FIXED' | 'FIT';
   fadeInSec: number;
   fadeOutSec: number;
   safeZoneGuide?: HookSafeZoneGuide;
@@ -353,7 +356,12 @@ export type AiHookSuggestion = {
 };
 
 export type CreativeHookDirectionInput = {
-  platform?: 'TIKTOK' | 'INSTAGRAM_REELS' | 'META_ADS' | 'YOUTUBE_SHORTS' | 'ALL';
+  platform?:
+    | 'TIKTOK'
+    | 'INSTAGRAM_REELS'
+    | 'META_ADS'
+    | 'YOUTUBE_SHORTS'
+    | 'ALL';
   funnelStage?: 'COLD' | 'WARM' | 'RETARGETING' | 'ORGANIC';
   campaignGoal?: string;
   offerAngle?: string;
@@ -389,6 +397,7 @@ export type HookVariationItem = {
   driveWebUrl: string | null;
   driveSyncStatus: string;
   driveSyncedAt: string | null;
+  driveSyncError?: string | null;
   storageState: string;
   clientVisibility: string;
   clientApprovalStatus: string;
@@ -414,6 +423,7 @@ export type HookProjectData = {
     thumbnailPath: string | null;
     driveWebUrl: string | null;
     driveSyncStatus: string;
+    driveSyncError?: string | null;
   };
   websiteUrl: string | null;
   websiteProfileSnapshot: WebsiteProfileSnapshot | null;
@@ -462,12 +472,30 @@ export const HOOK_STYLE_PRESET_LABELS: {
   swatchBg: string;
   swatchFg: string;
 }[] = [
-  { id: 'TIKTOK_PILL', label: 'TikTok Pill', swatchBg: '#FFFFFF', swatchFg: '#111111' },
-  { id: 'IG_SHADOW', label: 'IG Shadow', swatchBg: '#1F2937', swatchFg: '#FFFFFF' },
+  {
+    id: 'TIKTOK_PILL',
+    label: 'TikTok Pill',
+    swatchBg: '#FFFFFF',
+    swatchFg: '#111111',
+  },
+  {
+    id: 'IG_SHADOW',
+    label: 'IG Shadow',
+    swatchBg: '#1F2937',
+    swatchFg: '#FFFFFF',
+  },
   { id: 'AD_BOX', label: 'Ad Box', swatchBg: '#0F172A', swatchFg: '#FFFFFF' },
-  { id: 'EDITORIAL', label: 'Editorial', swatchBg: '#374151', swatchFg: '#F8FAFC' },
-  { id: 'BRAND_KIT', label: 'Brand Kit', swatchBg: '#6D28D9', swatchFg: '#FFFFFF' },
+  {
+    id: 'EDITORIAL',
+    label: 'Editorial',
+    swatchBg: '#374151',
+    swatchFg: '#F8FAFC',
+  },
+  {
+    id: 'BRAND_KIT',
+    label: 'Brand Kit',
+    swatchBg: '#6D28D9',
+    swatchFg: '#FFFFFF',
+  },
 ];
 /* oxlint-enable twenty/no-hardcoded-colors */
-
-

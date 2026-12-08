@@ -21,7 +21,15 @@ export type StudioModelSpecDTO = {
   label: string;
   vendor: string;
   kind: 'IMAGE' | 'VIDEO';
-  tier: 'FLAGSHIP' | 'FAST' | 'VALUE' | 'SPECIALIZED' | 'DRAFT' | 'STANDARD' | 'PRO' | 'PREMIUM';
+  tier:
+    | 'FLAGSHIP'
+    | 'FAST'
+    | 'VALUE'
+    | 'SPECIALIZED'
+    | 'DRAFT'
+    | 'STANDARD'
+    | 'PRO'
+    | 'PREMIUM';
   description?: string;
   summary?: string;
   recommendedFor?: string[];
@@ -138,7 +146,12 @@ export type StudioPresetDTO = {
     resolution?: string;
     defaultModelKey?: string;
     defaultHookCount?: number;
-    platform?: 'TIKTOK' | 'INSTAGRAM_REELS' | 'META_ADS' | 'YOUTUBE_SHORTS' | 'ALL';
+    platform?:
+      | 'TIKTOK'
+      | 'INSTAGRAM_REELS'
+      | 'META_ADS'
+      | 'YOUTUBE_SHORTS'
+      | 'ALL';
     funnelStage?: 'COLD' | 'WARM' | 'RETARGETING' | 'ORGANIC';
     visualAccent?: string;
     category?: string;
@@ -425,6 +438,7 @@ export type StudioDriveRootFolderDTO = {
   name: string;
   webViewLink: string | null;
   label?: string | null;
+  projectId?: string | null;
   isDefault: boolean;
 };
 
@@ -455,9 +469,12 @@ export type StudioDriveFoldersResponseDTO = {
   expectedMonthFolderName?: string;
   matchedMonthFolder?: StudioDriveFolderOptionDTO | null;
   selectedFolder?: StudioDriveFolderOptionDTO | null;
+  isDirectRootContainer?: boolean;
   monthSubfolders?: StudioDriveFolderOptionDTO[];
   monthItems?: StudioDriveFolderEntryDTO[];
   nextSequenceNumber?: number;
+  detectedFolderPrefix?: string;
+  suggestedFolderName?: string;
   monthFolderCount?: number;
   monthVideoCount?: number;
   suggestedSaveStyle?: 'NUMBERED_FOLDER' | 'NUMBERED_FILE';
@@ -519,11 +536,20 @@ export type StudioHookVariationDTO = {
   streamPath: string | null;
   driveSyncStatus: string;
   driveWebUrl: string | null;
+  driveSyncError?: string | null;
 };
 
 export type StudioHookProjectDTO = {
   id: string;
   deliverableId: string;
+  deliverable?: {
+    id: string;
+    title?: string;
+    driveWebUrl: string | null;
+    driveSyncStatus: string;
+    driveSyncError?: string | null;
+    mediaMeta?: Record<string, unknown>;
+  };
   status: string;
   websiteUrl: string | null;
   videoAnalysis: {
@@ -587,9 +613,14 @@ export type StudioFontsCatalogResponseDTO = {
 
 export const STUDIO_CREDITS_PER_USD = 10;
 
-export const studioMediaUrl = (relativePath: string | null | undefined): string => {
+export const studioMediaUrl = (
+  relativePath: string | null | undefined,
+): string => {
   if (!relativePath) return '';
-  if (relativePath.startsWith('http://') || relativePath.startsWith('https://')) {
+  if (
+    relativePath.startsWith('http://') ||
+    relativePath.startsWith('https://')
+  ) {
     return relativePath;
   }
   const base = (REACT_APP_SERVER_BASE_URL || '').replace(/\/+$/, '');

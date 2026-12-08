@@ -44,13 +44,19 @@ import {
   ALLOWED_DELIVERABLE_MIMES,
   bindClientDriveFolderSchema,
   currentMonthKey,
+  extractGoogleDriveFolderId,
   formatDriveDeliverableFilename,
   formatDriveMonthFolder,
   formatDriveVariationFilename,
+  formatNextDriveFolderName,
+  isCalendarMonthFolderName,
   isUuidString,
+  linkClientDriveFolderSchema,
   matchExistingMonthSubfolder,
   MONTH_FOLDER_PRESETS,
   parseByteRangeHeader,
+  parseDriveNumberedItemName,
+  removeClientDriveFolderSchema,
   resolveClientBillingCycle,
   sanitizeSafeReturnPath,
   signDriveOAuthState,
@@ -75,6 +81,7 @@ export type ClientDriveRootFolderOption = {
   name: string;
   webViewLink: string | null;
   label: string | null;
+  projectId: string | null;
   isDefault: boolean;
 };
 
@@ -83,11 +90,13 @@ type StoredExtraRootFolder = {
   name: string;
   webViewLink: string | null;
   label?: string | null;
+  projectId?: string | null;
 };
 
 type DriveCacheMetaEntry = {
   monthStartDay?: number;
   primaryFolderLabel?: string | null;
+  primaryProjectId?: string | null;
   extraRootFolders?: StoredExtraRootFolder[];
 };
 
@@ -104,7 +113,12 @@ const readExplicitMonthStartDay = (
   cache?: Record<string, unknown> | null,
 ): number | null => {
   const raw = readCacheMeta(cache).monthStartDay;
-  if (typeof raw !== 'number' || !Number.isInteger(raw) || raw < 1 || raw > 31) {
+  if (
+    typeof raw !== 'number' ||
+    !Number.isInteger(raw) ||
+    raw < 1 ||
+    raw > 31
+  ) {
     return null;
   }
   return raw;
@@ -134,6 +148,10 @@ const readExtraRootFolders = (
         typeof item.label === 'string' && item.label.trim()
           ? item.label.trim().slice(0, 80)
           : null,
+      projectId:
+        typeof item.projectId === 'string' && isUuidString(item.projectId)
+          ? item.projectId
+          : null,
     });
   }
   return out;
@@ -149,6 +167,11 @@ const readClientRootFolders = (
     meta.primaryFolderLabel.trim()
       ? meta.primaryFolderLabel.trim().slice(0, 80)
       : null;
+  const primaryProjectId =
+    typeof meta.primaryProjectId === 'string' &&
+    isUuidString(meta.primaryProjectId)
+      ? meta.primaryProjectId
+      : null;
   const result: ClientDriveRootFolderOption[] = [
     {
       id: mapping.rootFolderId,
@@ -157,6 +180,7 @@ const readClientRootFolders = (
         mapping.rootFolderWebUrl ??
         `https://drive.google.com/drive/folders/${mapping.rootFolderId}`,
       label: primaryLabel,
+      projectId: primaryProjectId,
       isDefault: true,
     },
   ];
@@ -167,6 +191,7 @@ const readClientRootFolders = (
       name: extra.name,
       webViewLink: extra.webViewLink,
       label: extra.label ?? null,
+      projectId: extra.projectId ?? null,
       isDefault: false,
     });
   }
@@ -176,6 +201,7 @@ const readClientRootFolders = (
 const buildMetaEntry = (params: {
   monthStartDay: number | null;
   primaryFolderLabel: string | null;
+  primaryProjectId: string | null;
   extraRootFolders: StoredExtraRootFolder[];
 }): DriveCacheMetaEntry | null => {
   const entry: DriveCacheMetaEntry = {};
@@ -184,6 +210,9 @@ const buildMetaEntry = (params: {
   }
   if (params.primaryFolderLabel) {
     entry.primaryFolderLabel = params.primaryFolderLabel;
+  }
+  if (params.primaryProjectId) {
+    entry.primaryProjectId = params.primaryProjectId;
   }
   if (params.extraRootFolders.length > 0) {
     entry.extraRootFolders = params.extraRootFolders;
@@ -196,6 +225,7 @@ const buildClearedMonthCache = (
   updates?: {
     monthStartDay?: number | null;
     primaryFolderLabel?: string | null;
+    primaryProjectId?: string | null;
     extraRootFolders?: StoredExtraRootFolder[];
   },
 ): Record<string, CachedDriveMonthFolder> => {
@@ -211,6 +241,13 @@ const buildClearedMonthCache = (
         ? prevMeta.primaryFolderLabel.trim()
         : null
       : updates.primaryFolderLabel;
+  const nextPrimaryProjectId =
+    updates?.primaryProjectId === undefined
+      ? typeof prevMeta.primaryProjectId === 'string' &&
+        isUuidString(prevMeta.primaryProjectId)
+        ? prevMeta.primaryProjectId
+        : null
+      : updates.primaryProjectId;
   const nextExtras =
     updates?.extraRootFolders === undefined
       ? readExtraRootFolders(existingCache)
@@ -219,6 +256,7 @@ const buildClearedMonthCache = (
   const meta = buildMetaEntry({
     monthStartDay: nextMonthStartDay,
     primaryFolderLabel: nextPrimaryLabel,
+    primaryProjectId: nextPrimaryProjectId,
     extraRootFolders: nextExtras,
   });
   if (meta) {
@@ -234,6 +272,7 @@ const applyMetaToCache = (
   updates: {
     monthStartDay?: number | null;
     primaryFolderLabel?: string | null;
+    primaryProjectId?: string | null;
     extraRootFolders?: StoredExtraRootFolder[];
   },
 ): Record<string, CachedDriveMonthFolder> => {
@@ -253,6 +292,13 @@ const applyMetaToCache = (
           ? prevMeta.primaryFolderLabel.trim()
           : null
         : updates.primaryFolderLabel,
+    primaryProjectId:
+      updates.primaryProjectId === undefined
+        ? typeof prevMeta.primaryProjectId === 'string' &&
+          isUuidString(prevMeta.primaryProjectId)
+          ? prevMeta.primaryProjectId
+          : null
+        : updates.primaryProjectId,
     extraRootFolders:
       updates.extraRootFolders === undefined
         ? readExtraRootFolders(existingCache)
@@ -315,18 +361,8 @@ export type DriveFolderEntryOption = {
   sequenceNumber: number | null;
 };
 
-const extractDriveSequenceNumber = (name: string): number | null => {
-  const trimmed = name.trim();
-  if (!trimmed) return null;
-  // Strip common file extension first (e.g. "21.mp4" -> "21")
-  const base = trimmed.replace(/\.[a-z0-9]{1,5}$/i, '').trim();
-  // Pure integer ("1", "27", "028") or leading integer followed by separator ("27 - Jacket", "27_v2")
-  const match = /^(\d{1,5})(?:\s*[-_.\s].*)?$/.exec(base);
-  if (!match) return null;
-  const parsed = Number.parseInt(match[1], 10);
-  if (!Number.isFinite(parsed) || parsed <= 0 || parsed > 99999) return null;
-  return parsed;
-};
+const extractDriveSequenceNumber = (name: string): number | null =>
+  parseDriveNumberedItemName(name)?.sequenceNumber ?? null;
 
 const sortDriveEntriesNaturally = (
   items: DriveFolderEntryOption[],
@@ -350,8 +386,14 @@ const sortDriveEntriesNaturally = (
 
 const computeDriveSequenceSummary = (items: DriveFolderEntryOption[]) => {
   let maxNumber = 0;
+  let maxFolderNumber = 0;
+  let bestFolderPrefix = '';
+  let bestFolderZeroPad = 0;
+  let bestAnyPrefix = '';
+  let bestAnyZeroPad = 0;
   let folderCount = 0;
   let videoCount = 0;
+
   for (const item of items) {
     if (item.kind === 'folder') {
       folderCount += 1;
@@ -361,11 +403,40 @@ const computeDriveSequenceSummary = (items: DriveFolderEntryOption[]) => {
     ) {
       videoCount += 1;
     }
-    if (item.sequenceNumber !== null && item.sequenceNumber > maxNumber) {
-      maxNumber = item.sequenceNumber;
+    const parsed = parseDriveNumberedItemName(item.name);
+    if (!parsed) continue;
+    if (parsed.sequenceNumber >= maxNumber) {
+      if (
+        parsed.sequenceNumber > maxNumber ||
+        (item.kind === 'folder' && !bestAnyPrefix && parsed.prefix)
+      ) {
+        maxNumber = parsed.sequenceNumber;
+        bestAnyPrefix = parsed.prefix;
+        bestAnyZeroPad = parsed.zeroPad;
+      }
+    }
+    if (item.kind === 'folder' && parsed.sequenceNumber >= maxFolderNumber) {
+      maxFolderNumber = parsed.sequenceNumber;
+      bestFolderPrefix = parsed.prefix;
+      bestFolderZeroPad = parsed.zeroPad;
     }
   }
-  const nextSequenceNumber = maxNumber > 0 ? maxNumber + 1 : items.length + 1;
+
+  const hasNumberedItems = maxNumber > 0;
+  const nextSequenceNumber = hasNumberedItems
+    ? maxNumber + 1
+    : items.length + 1;
+  const detectedFolderPrefix =
+    maxFolderNumber > 0 ? bestFolderPrefix : bestAnyPrefix;
+  const detectedZeroPad =
+    maxFolderNumber > 0 ? bestFolderZeroPad : bestAnyZeroPad;
+  const suggestedFolderName = formatNextDriveFolderName({
+    nextSequenceNumber,
+    prefix: detectedFolderPrefix,
+    zeroPad: detectedZeroPad,
+    defaultPrefixWhenEmpty: 'video',
+    hasExistingNumberedItems: hasNumberedItems,
+  });
   const suggestedSaveStyle: 'NUMBERED_FOLDER' | 'NUMBERED_FILE' =
     folderCount > 0 && videoCount === 0
       ? 'NUMBERED_FOLDER'
@@ -377,6 +448,8 @@ const computeDriveSequenceSummary = (items: DriveFolderEntryOption[]) => {
 
   return {
     nextSequenceNumber,
+    detectedFolderPrefix,
+    suggestedFolderName,
     monthFolderCount: folderCount,
     monthVideoCount: videoCount,
     suggestedSaveStyle,
@@ -420,6 +493,8 @@ export type DeliveryDriveConfigDTO = {
 @Injectable()
 export class DeliveryDriveService {
   private readonly logger = new Logger(DeliveryDriveService.name);
+  private readonly activeDeliverableSyncs = new Map<string, Promise<void>>();
+  private readonly pendingDeliverableResyncs = new Set<string>();
 
   constructor(
     @InjectDataSource() private readonly dataSource: DataSource,
@@ -487,6 +562,41 @@ export class DeliveryDriveService {
     return this.resolveActor(workspaceId, memberId, userWorkspaceId, manager);
   }
 
+  private async authorizeCompanyDriveAccess(
+    workspaceId: string,
+    memberId: string,
+    userWorkspaceId: string,
+    companyId: string,
+    manager?: EntityManager,
+  ) {
+    const actor = await this.resolveActor(
+      workspaceId,
+      memberId,
+      userWorkspaceId,
+      manager,
+    );
+    if (actor.isManager) {
+      return actor;
+    }
+    const repo = manager
+      ? manager.getRepository(DeliveryProjectEntity)
+      : this.dataSource.getRepository(DeliveryProjectEntity);
+    const projects = await repo.find({
+      where: { workspaceId, companyId },
+    });
+    const hasCompanyAccess = projects.some(
+      (project) =>
+        Array.isArray(project.memberIds) &&
+        project.memberIds.includes(memberId),
+    );
+    if (!hasCompanyAccess) {
+      throw new ForbiddenException(
+        'Only delivery managers or team members assigned to this client project can link Google Drive folders.',
+      );
+    }
+    return actor;
+  }
+
   private getOAuthCredentials() {
     const clientId = (
       this.twentyConfigService.get('AUTH_GOOGLE_CLIENT_ID') ?? ''
@@ -529,11 +639,12 @@ export class DeliveryDriveService {
     const map = new Map<string, string>();
     try {
       await this.orm.executeInWorkspaceContext(async () => {
-        const companyRepo = await this.orm.getRepository<CompanyWorkspaceEntity>(
-          workspaceId,
-          'company',
-          { shouldBypassPermissionChecks: true },
-        );
+        const companyRepo =
+          await this.orm.getRepository<CompanyWorkspaceEntity>(
+            workspaceId,
+            'company',
+            { shouldBypassPermissionChecks: true },
+          );
         const companies = await companyRepo.find({
           select: ['id', 'name'],
           take: 1000,
@@ -1184,13 +1295,15 @@ export class DeliveryDriveService {
     });
 
     return (res.data.files ?? [])
-      .filter((f): f is { id: string; name: string; webViewLink?: string | null } =>
-        Boolean(f.id && f.name),
+      .filter(
+        (f): f is { id: string; name: string; webViewLink?: string | null } =>
+          Boolean(f.id && f.name),
       )
       .map((f) => ({
         id: f.id,
         name: f.name,
-        webViewLink: f.webViewLink ?? `https://drive.google.com/drive/folders/${f.id}`,
+        webViewLink:
+          f.webViewLink ?? `https://drive.google.com/drive/folders/${f.id}`,
       }));
   }
 
@@ -1219,8 +1332,9 @@ export class DeliveryDriveService {
       includeItemsFromAllDrives: true,
     });
     return (res.data.files ?? [])
-      .filter((f): f is { id: string; name: string; webViewLink?: string | null } =>
-        Boolean(f.id && f.name),
+      .filter(
+        (f): f is { id: string; name: string; webViewLink?: string | null } =>
+          Boolean(f.id && f.name),
       )
       .map((f) => ({
         id: f.id,
@@ -1274,7 +1388,8 @@ export class DeliveryDriveService {
           id: f.id,
           name: f.name,
           kind: isFolder ? 'folder' : 'file',
-          mimeType: f.mimeType ?? (isFolder ? FOLDER_MIME : 'application/octet-stream'),
+          mimeType:
+            f.mimeType ?? (isFolder ? FOLDER_MIME : 'application/octet-stream'),
           webViewLink:
             f.webViewLink ??
             (isFolder
@@ -1295,6 +1410,7 @@ export class DeliveryDriveService {
     search?: string | null,
     requestedRootFolderId?: string | null,
     requestedFolderId?: string | null,
+    projectId?: string | null,
   ): Promise<{
     connected: boolean;
     clientMapped: boolean;
@@ -1310,16 +1426,24 @@ export class DeliveryDriveService {
     expectedMonthFolderName: string;
     matchedMonthFolder: DriveFolderOption | null;
     selectedFolder: DriveFolderOption | null;
+    isDirectRootContainer: boolean;
     monthSubfolders: DriveFolderOption[];
     monthItems: DriveFolderEntryOption[];
     nextSequenceNumber: number;
+    detectedFolderPrefix: string;
+    suggestedFolderName: string;
     monthFolderCount: number;
     monthVideoCount: number;
     suggestedSaveStyle: 'NUMBERED_FOLDER' | 'NUMBERED_FILE';
     subfolders: DriveFolderOption[];
   }> {
     const { workspaceId, memberId, userWorkspaceId } = this.identity(auth);
-    await this.authorizeStaff(workspaceId, memberId, userWorkspaceId);
+    await this.authorizeCompanyDriveAccess(
+      workspaceId,
+      memberId,
+      userWorkspaceId,
+      companyId,
+    );
 
     const connection = await this.dataSource
       .getRepository(DeliveryDriveConnectionEntity)
@@ -1343,8 +1467,11 @@ export class DeliveryDriveService {
 
     const emptySequence = {
       selectedFolder: null as DriveFolderOption | null,
+      isDirectRootContainer: false,
       monthItems: [] as DriveFolderEntryOption[],
       nextSequenceNumber: 1,
+      detectedFolderPrefix: '',
+      suggestedFolderName: 'video 1',
       monthFolderCount: 0,
       monthVideoCount: 0,
       suggestedSaveStyle: 'NUMBERED_FOLDER' as const,
@@ -1396,10 +1523,15 @@ export class DeliveryDriveService {
     }
 
     const requestedTrimmed = requestedRootFolderId?.trim() || '';
+    const projectTrimmed = projectId?.trim() || '';
     const activeRoot =
       (requestedTrimmed
         ? rootFolders.find((f) => f.id === requestedTrimmed)
-        : null) ?? rootFolders[0];
+        : null) ??
+      (projectTrimmed
+        ? rootFolders.find((f) => f.projectId === projectTrimmed)
+        : null) ??
+      rootFolders[0];
 
     const searchTrimmed = search?.trim() || '';
     const requestedFolderTrimmed = requestedFolderId?.trim() || '';
@@ -1418,15 +1550,63 @@ export class DeliveryDriveService {
         monthStartDay,
       });
 
-      const explicitSelectedFolder = requestedFolderTrimmed
-        ? allRootChildren.find((f) => f.id === requestedFolderTrimmed) ?? {
-            id: requestedFolderTrimmed,
-            name: 'Selected Folder',
-            webViewLink: `https://drive.google.com/drive/folders/${requestedFolderTrimmed}`,
+      const rootFolderOption: DriveFolderOption = {
+        id: activeRoot.id,
+        name: activeRoot.name,
+        webViewLink: activeRoot.webViewLink,
+      };
+      const hasAnyMonthSubfolder =
+        Boolean(matchedMonthFolder) ||
+        allRootChildren.some((folder) =>
+          isCalendarMonthFolderName(folder.name),
+        );
+
+      let explicitSelectedFolder: DriveFolderOption | null = null;
+      if (requestedFolderTrimmed) {
+        if (requestedFolderTrimmed === activeRoot.id) {
+          explicitSelectedFolder = rootFolderOption;
+        } else {
+          const directChild = allRootChildren.find(
+            (f) => f.id === requestedFolderTrimmed,
+          );
+          if (directChild) {
+            explicitSelectedFolder = directChild;
+          } else {
+            // Verify requestedFolderId lives under this client's active root so arbitrary Drive folders cannot be enumerated
+            const resolved = await this.resolveParentChainToRoot(
+              drive,
+              requestedFolderTrimmed,
+              new Set([activeRoot.id]),
+            );
+            if (
+              !resolved.matchedRootId ||
+              !resolved.targetMeta ||
+              resolved.targetMeta.mimeType !== FOLDER_MIME
+            ) {
+              throw new ForbiddenException(
+                'Selected folder is outside this client Google Drive root.',
+              );
+            }
+            explicitSelectedFolder = {
+              id: resolved.targetMeta.id,
+              name: resolved.targetMeta.name,
+              webViewLink:
+                resolved.targetMeta.webViewLink ??
+                `https://drive.google.com/drive/folders/${resolved.targetMeta.id}`,
+            };
           }
-        : null;
+        }
+      }
+
+      // When a linked project Drive folder holds numbered video folders directly (e.g. video1..video35) with no month subfolders,
+      // inspect and save directly inside that linked folder instead of force-creating a new month folder.
+      const useDirectRootByDefault =
+        !explicitSelectedFolder && !matchedMonthFolder && !hasAnyMonthSubfolder;
       const activeContainerFolder =
-        explicitSelectedFolder ?? matchedMonthFolder;
+        explicitSelectedFolder ??
+        matchedMonthFolder ??
+        (useDirectRootByDefault ? rootFolderOption : null);
+      const isDirectRootContainer = activeContainerFolder?.id === activeRoot.id;
 
       let allMonthItems: DriveFolderEntryOption[] = [];
       let monthItems: DriveFolderEntryOption[] = [];
@@ -1434,7 +1614,7 @@ export class DeliveryDriveService {
 
       if (activeContainerFolder) {
         try {
-          // Always fetch full unfiltered list first so nextSequenceNumber is 100% accurate even while searching!
+          // Always fetch full unfiltered list first so nextSequenceNumber and suggestedFolderName are accurate even while searching
           allMonthItems = await this.listDirectChildren(
             drive,
             activeContainerFolder.id,
@@ -1495,12 +1675,16 @@ export class DeliveryDriveService {
         expectedMonthFolderName,
         matchedMonthFolder,
         selectedFolder: activeContainerFolder,
+        isDirectRootContainer,
         monthSubfolders,
         monthItems,
         ...seqSummary,
         subfolders,
       };
-    } catch {
+    } catch (error) {
+      if (error instanceof ForbiddenException) {
+        throw error;
+      }
       return {
         connected: true,
         clientMapped: true,
@@ -1697,10 +1881,23 @@ export class DeliveryDriveService {
         };
       };
 
-      let folderId = input.rootFolderId?.trim() || '';
+      const resolveCandidateFolderId = (rawValue: string): string => {
+        const extracted = extractGoogleDriveFolderId(rawValue);
+        if (!extracted) {
+          throw new BadRequestException(
+            'Enter a valid Google Drive folder link (https://drive.google.com/drive/folders/…) or folder ID.',
+          );
+        }
+        return extracted;
+      };
+
+      let folderId = input.rootFolderId?.trim()
+        ? resolveCandidateFolderId(input.rootFolderId)
+        : '';
       let folderName = input.rootFolderName?.trim() || companyName;
       let folderWebUrl: string | null = null;
       let primaryFolderLabelUpdate: string | null | undefined = undefined;
+      let primaryProjectIdUpdate: string | null | undefined = undefined;
       let extraRootFoldersUpdate: StoredExtraRootFolder[] | undefined =
         undefined;
 
@@ -1713,17 +1910,19 @@ export class DeliveryDriveService {
           id: string;
           name?: string;
           label: string | null;
+          projectId: string | null;
           isDefault: boolean;
         }> = [];
         const seenIds = new Set<string>();
         for (const entry of input.rootFolders) {
-          const cleanId = entry.id.trim();
+          const cleanId = resolveCandidateFolderId(entry.id);
           if (!cleanId || seenIds.has(cleanId)) continue;
           seenIds.add(cleanId);
           dedupedInputs.push({
             id: cleanId,
             name: entry.name?.trim(),
             label: entry.label?.trim() ? entry.label.trim().slice(0, 80) : null,
+            projectId: entry.projectId ?? null,
             isDefault: Boolean(entry.isDefault),
           });
         }
@@ -1739,6 +1938,7 @@ export class DeliveryDriveService {
           name: string;
           webViewLink: string;
           label: string | null;
+          projectId: string | null;
           isDefault: boolean;
         }> = [];
         for (const entry of dedupedInputs) {
@@ -1749,6 +1949,7 @@ export class DeliveryDriveService {
           resolvedList.push({
             ...verified,
             label: entry.label,
+            projectId: entry.projectId,
             isDefault: entry.isDefault,
           });
         }
@@ -1762,6 +1963,7 @@ export class DeliveryDriveService {
         folderName = primary.name;
         folderWebUrl = primary.webViewLink;
         primaryFolderLabelUpdate = primary.label;
+        primaryProjectIdUpdate = primary.projectId;
         extraRootFoldersUpdate = resolvedList
           .filter((_, idx) => idx !== defaultIdx)
           .map((item) => ({
@@ -1769,6 +1971,7 @@ export class DeliveryDriveService {
             name: item.name,
             webViewLink: item.webViewLink,
             label: item.label,
+            projectId: item.projectId,
           }));
       } else if (!input.autoCreate && !folderId && mapping?.rootFolderId) {
         // Metadata-only update (e.g. changing monthStartDay or monthFolderPatternOverride)
@@ -1823,6 +2026,7 @@ export class DeliveryDriveService {
         const metaUpdates = {
           monthStartDay: input.monthStartDay,
           primaryFolderLabel: primaryFolderLabelUpdate,
+          primaryProjectId: primaryProjectIdUpdate,
           extraRootFolders: extraRootFoldersUpdate,
         };
         if (folderChanged || patternChanged || monthStartDayChanged) {
@@ -1833,7 +2037,8 @@ export class DeliveryDriveService {
         } else if (
           input.monthStartDay !== undefined ||
           extrasChanged ||
-          primaryFolderLabelUpdate !== undefined
+          primaryFolderLabelUpdate !== undefined ||
+          primaryProjectIdUpdate !== undefined
         ) {
           mapping.monthFolderCache = applyMetaToCache(
             mapping.monthFolderCache,
@@ -1851,6 +2056,7 @@ export class DeliveryDriveService {
           monthFolderCache: buildClearedMonthCache(undefined, {
             monthStartDay: input.monthStartDay ?? null,
             primaryFolderLabel: primaryFolderLabelUpdate ?? null,
+            primaryProjectId: primaryProjectIdUpdate ?? null,
             extraRootFolders: extraRootFoldersUpdate ?? [],
           }),
         });
@@ -1859,7 +2065,11 @@ export class DeliveryDriveService {
     });
 
     const { monthStartDay, source: monthStartDaySource } =
-      await this.resolveClientMonthStartDay(workspaceId, saved.companyId, saved);
+      await this.resolveClientMonthStartDay(
+        workspaceId,
+        saved.companyId,
+        saved,
+      );
     const cycle = resolveClientBillingCycle(monthStartDay);
     const effPattern =
       saved.monthFolderPatternOverride || connection.monthFolderPattern;
@@ -1882,6 +2092,326 @@ export class DeliveryDriveService {
     };
   }
 
+  async linkClientFolderByUrl(
+    auth: WorkspaceAuthContext,
+    rawInput: unknown,
+  ): Promise<{
+    mapping: ClientDriveMappingDTO;
+    linkedFolder: ClientDriveRootFolderOption;
+  }> {
+    const parsed = linkClientDriveFolderSchema.safeParse(rawInput);
+    if (!parsed.success) {
+      throw new BadRequestException(
+        parsed.error.issues[0]?.message ?? 'Invalid Google Drive folder link.',
+      );
+    }
+    const input = parsed.data;
+    const { workspaceId, memberId, userWorkspaceId } = this.identity(auth);
+    const actor = await this.authorizeCompanyDriveAccess(
+      workspaceId,
+      memberId,
+      userWorkspaceId,
+      input.companyId,
+    );
+
+    const projectId = input.projectId ?? null;
+    if (projectId) {
+      const targetProject = await this.dataSource
+        .getRepository(DeliveryProjectEntity)
+        .findOne({
+          where: { id: projectId, workspaceId, companyId: input.companyId },
+        });
+      if (!targetProject) {
+        throw new BadRequestException(
+          'Selected project does not belong to this client.',
+        );
+      }
+      if (
+        !actor.isManager &&
+        (!Array.isArray(targetProject.memberIds) ||
+          !targetProject.memberIds.includes(memberId))
+      ) {
+        throw new ForbiddenException(
+          'You can only link Google Drive folders for projects you are assigned to.',
+        );
+      }
+    }
+
+    const extractedFolderId = extractGoogleDriveFolderId(input.folderUrlOrId);
+    if (!extractedFolderId) {
+      throw new BadRequestException(
+        'Paste a valid Google Drive folder link (https://drive.google.com/drive/folders/…) or folder ID.',
+      );
+    }
+
+    const { drive, connection } =
+      await this.getAuthorizedDriveClient(workspaceId);
+    if (
+      connection.rootFolderId &&
+      extractedFolderId === connection.rootFolderId
+    ) {
+      throw new BadRequestException(
+        'Cannot link the shared workspace root folder to a single client. Paste a client or project folder link instead.',
+      );
+    }
+    let verified: { id: string; name: string; webViewLink: string };
+    try {
+      const meta = await drive.files.get({
+        fileId: extractedFolderId,
+        fields: 'id,name,mimeType,webViewLink,trashed',
+        supportsAllDrives: true,
+      });
+      if (!meta.data.id || meta.data.trashed) {
+        throw new BadRequestException(
+          'That Google Drive folder was not found or is in Trash.',
+        );
+      }
+      if (meta.data.mimeType !== FOLDER_MIME) {
+        throw new BadRequestException(
+          'That Google Drive link points to a file, not a folder. Paste a Drive folder link instead.',
+        );
+      }
+      verified = {
+        id: meta.data.id,
+        name: meta.data.name ?? 'Linked Drive Folder',
+        webViewLink:
+          meta.data.webViewLink ??
+          `https://drive.google.com/drive/folders/${meta.data.id}`,
+      };
+    } catch (error) {
+      if (error instanceof BadRequestException) throw error;
+      const status = extractDriveHttpStatus(error);
+      if (status === 404 || status === 403) {
+        throw new BadRequestException(
+          'Cannot access that Google Drive folder. Share it with the connected Google Drive account and try again.',
+        );
+      }
+      throw new ServiceUnavailableException(
+        'Could not verify the Google Drive folder right now. Try again in a moment.',
+      );
+    }
+
+    const companyNames = await this.loadCompanyNames(workspaceId);
+    const companyName =
+      input.companyName?.trim() ||
+      companyNames.get(input.companyId) ||
+      `Client ${input.companyId.slice(0, 8)}`;
+
+    const cleanLabel = input.label?.trim()
+      ? input.label.trim().slice(0, 80)
+      : null;
+
+    const saved = await this.dataSource.transaction(async (manager) => {
+      await manager.query(
+        'SELECT pg_advisory_xact_lock(hashtextextended($1, 0))',
+        [`drive-client:${workspaceId}:${input.companyId}`],
+      );
+      const repo = manager.getRepository(DeliveryClientDriveMappingEntity);
+      let mapping = await repo.findOne({
+        where: { workspaceId, companyId: input.companyId },
+      });
+
+      const existingList = readClientRootFolders(mapping);
+      const alreadyIndex = existingList.findIndex((f) => f.id === verified.id);
+      if (alreadyIndex < 0 && existingList.length >= 15) {
+        throw new BadRequestException(
+          'You can link up to 15 Google Drive folders per client. Remove an unused link first.',
+        );
+      }
+
+      const nextList: Array<{
+        id: string;
+        name: string;
+        webViewLink: string | null;
+        label: string | null;
+        projectId: string | null;
+        isDefault: boolean;
+      }> = existingList.map((entry) => ({
+        ...entry,
+        projectId:
+          projectId && entry.projectId === projectId && entry.id !== verified.id
+            ? null
+            : entry.projectId,
+      }));
+
+      if (alreadyIndex >= 0) {
+        nextList[alreadyIndex] = {
+          ...nextList[alreadyIndex],
+          name: verified.name,
+          webViewLink: verified.webViewLink,
+          label: cleanLabel ?? nextList[alreadyIndex].label,
+          projectId: projectId ?? nextList[alreadyIndex].projectId,
+        };
+      } else {
+        nextList.push({
+          id: verified.id,
+          name: verified.name,
+          webViewLink: verified.webViewLink,
+          label: cleanLabel,
+          projectId,
+          isDefault: nextList.length === 0,
+        });
+      }
+
+      const makePrimary = Boolean(input.setAsDefault) || nextList.length === 1;
+      const primaryIdx = makePrimary
+        ? nextList.findIndex((item) => item.id === verified.id)
+        : Math.max(
+            0,
+            nextList.findIndex((item) => item.isDefault),
+          );
+      const primary = nextList[Math.max(0, primaryIdx)];
+      const extras: StoredExtraRootFolder[] = nextList
+        .filter((item) => item.id !== primary.id)
+        .map((item) => ({
+          id: item.id,
+          name: item.name,
+          webViewLink: item.webViewLink,
+          label: item.label,
+          projectId: item.projectId,
+        }));
+
+      if (mapping) {
+        const primaryChanged = mapping.rootFolderId !== primary.id;
+        mapping.rootFolderId = primary.id;
+        mapping.rootFolderName = primary.name;
+        mapping.rootFolderWebUrl = primary.webViewLink;
+        const metaUpdates = {
+          primaryFolderLabel: primary.label,
+          primaryProjectId: primary.projectId,
+          extraRootFolders: extras,
+        };
+        mapping.monthFolderCache = primaryChanged
+          ? buildClearedMonthCache(mapping.monthFolderCache, metaUpdates)
+          : applyMetaToCache(mapping.monthFolderCache, metaUpdates);
+      } else {
+        mapping = repo.create({
+          workspaceId,
+          companyId: input.companyId,
+          rootFolderId: primary.id,
+          rootFolderName: primary.name,
+          rootFolderWebUrl: primary.webViewLink,
+          monthFolderPatternOverride: null,
+          monthFolderCache: buildClearedMonthCache(undefined, {
+            primaryFolderLabel: primary.label,
+            primaryProjectId: primary.projectId,
+            extraRootFolders: extras,
+          }),
+        });
+      }
+      return repo.save(mapping);
+    });
+
+    const { monthStartDay, source: monthStartDaySource } =
+      await this.resolveClientMonthStartDay(
+        workspaceId,
+        saved.companyId,
+        saved,
+      );
+    const cycle = resolveClientBillingCycle(monthStartDay);
+    const effPattern =
+      saved.monthFolderPatternOverride || connection.monthFolderPattern;
+    const allRoots = readClientRootFolders(saved);
+    const linkedFolder =
+      allRoots.find((item) => item.id === verified.id) ?? allRoots[0];
+
+    return {
+      mapping: {
+        companyId: saved.companyId,
+        companyName,
+        rootFolderId: saved.rootFolderId,
+        rootFolderName: saved.rootFolderName,
+        rootFolderWebUrl: saved.rootFolderWebUrl,
+        rootFolders: allRoots,
+        monthStartDay,
+        monthStartDaySource,
+        activeMonthKey: cycle.cycleMonthKey,
+        activeCycleLabel: cycle.cycleLabel,
+        monthFolderPatternOverride: saved.monthFolderPatternOverride,
+        monthFolderPreview: formatDriveMonthFolder(
+          cycle.cycleMonthKey,
+          effPattern,
+        ),
+      },
+      linkedFolder,
+    };
+  }
+
+  async removeClientFolder(
+    auth: WorkspaceAuthContext,
+    rawInput: unknown,
+  ): Promise<{ removedFolderId: string; remainingCount: number }> {
+    const parsed = removeClientDriveFolderSchema.safeParse(rawInput);
+    if (!parsed.success) {
+      throw new BadRequestException(
+        parsed.error.issues[0]?.message ?? 'Invalid folder removal input.',
+      );
+    }
+    const input = parsed.data;
+    const { workspaceId, memberId, userWorkspaceId } = this.identity(auth);
+    await this.authorizeCompanyDriveAccess(
+      workspaceId,
+      memberId,
+      userWorkspaceId,
+      input.companyId,
+    );
+
+    const remainingCount = await this.dataSource.transaction(
+      async (manager) => {
+        await manager.query(
+          'SELECT pg_advisory_xact_lock(hashtextextended($1, 0))',
+          [`drive-client:${workspaceId}:${input.companyId}`],
+        );
+        const repo = manager.getRepository(DeliveryClientDriveMappingEntity);
+        const mapping = await repo.findOne({
+          where: { workspaceId, companyId: input.companyId },
+        });
+        if (!mapping) return 0;
+
+        const remaining = readClientRootFolders(mapping).filter(
+          (item) => item.id !== input.folderId,
+        );
+        if (remaining.length === 0) {
+          await repo.remove(mapping);
+          return 0;
+        }
+        const primary = remaining[0];
+        const extras: StoredExtraRootFolder[] = remaining
+          .slice(1)
+          .map((item) => ({
+            id: item.id,
+            name: item.name,
+            webViewLink: item.webViewLink,
+            label: item.label,
+            projectId: item.projectId,
+          }));
+        const primaryChanged = mapping.rootFolderId !== primary.id;
+        mapping.rootFolderId = primary.id;
+        mapping.rootFolderName = primary.name;
+        mapping.rootFolderWebUrl = primary.webViewLink;
+        const metaUpdates = {
+          primaryFolderLabel: primary.label,
+          primaryProjectId: primary.projectId,
+          extraRootFolders: extras,
+        };
+        mapping.monthFolderCache = primaryChanged
+          ? buildClearedMonthCache(mapping.monthFolderCache, metaUpdates)
+          : applyMetaToCache(mapping.monthFolderCache, metaUpdates);
+        await repo.save(mapping);
+        return remaining.length;
+      },
+    );
+
+    return { removedFolderId: input.folderId, remainingCount };
+  }
+
+  async isWorkspaceConnected(workspaceId: string): Promise<boolean> {
+    const connection = await this.dataSource
+      .getRepository(DeliveryDriveConnectionEntity)
+      .findOne({ where: { workspaceId, revokedAt: IsNull() } });
+    return Boolean(connection);
+  }
+
   async enqueueDeliverableSyncIfConnected(
     workspaceId: string,
     deliverableId: string,
@@ -1890,7 +2420,16 @@ export class DeliveryDriveService {
     const connection = await this.dataSource
       .getRepository(DeliveryDriveConnectionEntity)
       .findOne({ where: { workspaceId, revokedAt: IsNull() } });
-    if (!connection) return false;
+    if (!connection) {
+      await this.dataSource
+        .getRepository(DeliveryDeliverableEntity)
+        .update(
+          { workspaceId, id: deliverableId, driveSyncStatus: 'QUEUED' },
+          { driveSyncStatus: 'NOT_SYNCED', driveSyncError: null },
+        )
+        .catch(() => undefined);
+      return false;
+    }
 
     const deliverable = await this.dataSource
       .getRepository(DeliveryDeliverableEntity)
@@ -2045,19 +2584,15 @@ export class DeliveryDriveService {
 
     const requestedRootId = deliverable.mediaMeta?.driveRootFolderId?.trim();
     const linkedRoots = readClientRootFolders(mapping);
-    let effectiveRootId = mapping.rootFolderId;
-    if (requestedRootId && requestedRootId !== mapping.rootFolderId) {
+    const projectMatchedRoot = deliverable.projectId
+      ? linkedRoots.find((f) => f.projectId === deliverable.projectId)
+      : undefined;
+    let effectiveRootId = projectMatchedRoot?.id ?? mapping.rootFolderId;
+    if (requestedRootId && requestedRootId !== effectiveRootId) {
+      // Only honor requestedRootId when it is one of this client's linked roots — never fall back to an unlinked/workspace root folder
       const matchedLinked = linkedRoots.find((f) => f.id === requestedRootId);
       if (matchedLinked) {
         effectiveRootId = matchedLinked.id;
-      } else {
-        const stillValidRoot = await this.verifyFolderActive(
-          drive,
-          requestedRootId,
-        );
-        if (stillValidRoot) {
-          effectiveRootId = requestedRootId;
-        }
       }
     }
 
@@ -2092,8 +2627,9 @@ export class DeliveryDriveService {
         mapping.companyId,
         mapping,
       );
+      let existingChildren: DriveFolderOption[] = [];
       try {
-        const existingChildren = await this.listDirectChildFolders(
+        existingChildren = await this.listDirectChildFolders(
           drive,
           effectiveRootId,
           null,
@@ -2109,6 +2645,33 @@ export class DeliveryDriveService {
       }
 
       if (!monthFolder) {
+        const hasAnyMonthFolder = existingChildren.some((folder) =>
+          isCalendarMonthFolderName(folder.name),
+        );
+        const hasNumberedVideoFolders = existingChildren.some(
+          (folder) => parseDriveNumberedItemName(folder.name) !== null,
+        );
+        // Flat video library root (e.g. video1..video35 directly inside linked Drive link): save sibling folders directly there
+        if (!hasAnyMonthFolder && hasNumberedVideoFolders) {
+          const activeRootMeta = linkedRoots.find(
+            (f) => f.id === effectiveRootId,
+          );
+          const rootTarget: DriveFolderOption = {
+            id: effectiveRootId,
+            name: activeRootMeta?.name ?? mapping.rootFolderName,
+            webViewLink:
+              activeRootMeta?.webViewLink ??
+              `https://drive.google.com/drive/folders/${effectiveRootId}`,
+          };
+          if (subfolderName) {
+            return this.findOrCreateChildFolder(
+              drive,
+              rootTarget.id,
+              sanitizeFolderName(subfolderName),
+            );
+          }
+          return rootTarget;
+        }
         monthFolder = await this.findOrCreateChildFolder(
           drive,
           effectiveRootId,
@@ -2161,6 +2724,7 @@ export class DeliveryDriveService {
       fileName: string;
       mimeType: string;
       existingDriveFileId?: string | null;
+      replaceExistingInFolder?: boolean;
     },
   ): Promise<{ id: string; webViewLink: string }> {
     const driver = this.storage.getCurrentDriver();
@@ -2180,6 +2744,29 @@ export class DeliveryDriveService {
         }
       } catch {
         activeExistingId = null;
+      }
+    }
+    if (!activeExistingId && params.replaceExistingInFolder) {
+      try {
+        const existingInFolder = await drive.files.list({
+          q: [
+            `name = '${escapeDriveQueryValue(params.fileName)}'`,
+            `'${escapeDriveQueryValue(params.parentFolderId)}' in parents`,
+            `mimeType != '${FOLDER_MIME}'`,
+            'trashed = false',
+          ].join(' and '),
+          fields: 'files(id,parents)',
+          pageSize: 1,
+          supportsAllDrives: true,
+          includeItemsFromAllDrives: true,
+        });
+        const match = existingInFolder.data.files?.[0];
+        if (match?.id) {
+          activeExistingId = match.id;
+          existingParents = match.parents ?? [params.parentFolderId];
+        }
+      } catch {
+        // Proceed with creating a fresh file if lookup fails
       }
     }
 
@@ -2244,6 +2831,34 @@ export class DeliveryDriveService {
     workspaceId: string,
     deliverableId: string,
   ): Promise<void> {
+    const syncKey = `${workspaceId}:${deliverableId}`;
+    const inFlight = this.activeDeliverableSyncs.get(syncKey);
+    if (inFlight) {
+      // Queue one clean follow-up pass once the active upload finishes so parallel driveSyncQueue workers never race
+      this.pendingDeliverableResyncs.add(syncKey);
+      await inFlight;
+      return;
+    }
+
+    const runner = (async () => {
+      try {
+        do {
+          this.pendingDeliverableResyncs.delete(syncKey);
+          await this.runSingleDeliverableDriveSync(workspaceId, deliverableId);
+        } while (this.pendingDeliverableResyncs.has(syncKey));
+      } finally {
+        this.activeDeliverableSyncs.delete(syncKey);
+      }
+    })();
+
+    this.activeDeliverableSyncs.set(syncKey, runner);
+    await runner;
+  }
+
+  private async runSingleDeliverableDriveSync(
+    workspaceId: string,
+    deliverableId: string,
+  ): Promise<void> {
     const deliverableRepo = this.dataSource.getRepository(
       DeliveryDeliverableEntity,
     );
@@ -2255,6 +2870,41 @@ export class DeliveryDriveService {
       where: { workspaceId, id: deliverableId },
     });
     if (!deliverable || deliverable.assetKind === 'LINK') {
+      return;
+    }
+
+    const allVariations = await variationRepo.find({
+      where: { workspaceId, deliverableId: deliverable.id },
+      order: { variationNumber: 'ASC' },
+    });
+    const readyVariations = allVariations.filter(
+      (variation) => variation.renderStatus === 'READY',
+    );
+    const hasPendingRenders = allVariations.some(
+      (variation) =>
+        variation.renderStatus === 'QUEUED' ||
+        variation.renderStatus === 'RENDERING',
+    );
+
+    // Never upload a standalone original while hook variations are still rendering — wait for processRenderJob's batch trigger
+    if (allVariations.length > 0 && hasPendingRenders) {
+      await deliverableRepo.update(
+        { workspaceId, id: deliverableId },
+        { driveSyncStatus: 'QUEUED', driveSyncError: null },
+      );
+      return;
+    }
+
+    // Do not mark Drive SYNCED with an original-only folder when every variation render failed or is unrendered
+    if (allVariations.length > 0 && readyVariations.length === 0) {
+      await deliverableRepo.update(
+        { workspaceId, id: deliverableId },
+        {
+          driveSyncStatus: 'FAILED',
+          driveSyncError:
+            'No rendered hook variations are ready to upload to Google Drive.',
+        },
+      );
       return;
     }
 
@@ -2290,14 +2940,6 @@ export class DeliveryDriveService {
           );
           return { mapping, parentFolder: resolvedParent };
         },
-      );
-
-      const allVariations = await variationRepo.find({
-        where: { workspaceId, deliverableId: deliverable.id },
-        order: { variationNumber: 'ASC' },
-      });
-      const readyVariations = allVariations.filter(
-        (variation) => variation.renderStatus === 'READY',
       );
 
       const includeOriginal =
@@ -2381,37 +3023,69 @@ export class DeliveryDriveService {
         return;
       }
 
-      // Deliverable WITH variations: Month / <folderName or sequenceNumber> / v1.mp4, v2.mp4, v3.mp4 (+ optional original.mp4)
+      // Deliverable WITH variations: <parentFolder> / <folderName e.g. "video 36"> / 1.mp4, 2.mp4 (+ original.mp4)
       let itemFolder: DriveFolderOption | null = null;
       const explicitItemFolderName =
         deliverable.mediaMeta?.driveItemFolderName?.trim();
-      const expectedItemFolderName = explicitItemFolderName
+      let expectedItemFolderName = explicitItemFolderName
         ? sanitizeFolderName(explicitItemFolderName)
-        : String(resolvedSequenceNum);
+        : '';
+
+      // Reuse deliverable.driveFolderId when it is still inside parentFolder:
+      // - If explicitItemFolderName is set, require exact name match so requesting "video 36" never renames older "video 35".
+      // - If no explicit name was passed (e.g. Retry / Publish), reuse the existing active folder instead of creating a duplicate "video N+1".
       if (
         deliverable.driveFolderId &&
         deliverable.driveFolderId !== parentFolder.id
       ) {
-        const folderStillActive = await this.verifyFolderActive(
-          drive,
-          deliverable.driveFolderId,
-        );
-        if (folderStillActive) {
-          await this.moveOrRenameDriveFile(
-            drive,
-            deliverable.driveFolderId,
-            expectedItemFolderName,
+        try {
+          const existingMeta = await drive.files.get({
+            fileId: deliverable.driveFolderId,
+            fields: 'id,name,parents,trashed,webViewLink',
+            supportsAllDrives: true,
+          });
+          const sameParent = (existingMeta.data.parents ?? []).includes(
             parentFolder.id,
           );
-          itemFolder = {
-            id: deliverable.driveFolderId,
-            name: expectedItemFolderName,
-            webViewLink: `https://drive.google.com/drive/folders/${deliverable.driveFolderId}`,
-          };
+          const sameName =
+            !expectedItemFolderName ||
+            (existingMeta.data.name ?? '').trim().toLowerCase() ===
+              expectedItemFolderName.trim().toLowerCase();
+          if (
+            existingMeta.data.id &&
+            !existingMeta.data.trashed &&
+            sameParent &&
+            sameName
+          ) {
+            itemFolder = {
+              id: existingMeta.data.id,
+              name: existingMeta.data.name ?? expectedItemFolderName,
+              webViewLink:
+                existingMeta.data.webViewLink ??
+                `https://drive.google.com/drive/folders/${existingMeta.data.id}`,
+            };
+          }
+        } catch {
+          itemFolder = null;
         }
       }
 
       if (!itemFolder) {
+        if (!expectedItemFolderName) {
+          try {
+            const existingEntries = await this.listDirectChildren(
+              drive,
+              parentFolder.id,
+              null,
+              200,
+            );
+            expectedItemFolderName = sanitizeFolderName(
+              computeDriveSequenceSummary(existingEntries).suggestedFolderName,
+            );
+          } catch {
+            expectedItemFolderName = String(resolvedSequenceNum);
+          }
+        }
         itemFolder = await this.findOrCreateChildFolder(
           drive,
           parentFolder.id,
@@ -2419,21 +3093,39 @@ export class DeliveryDriveService {
         );
       }
 
-      // Step 1: Upload ALL ready variations FIRST before touching any existing standalone master file.
+      const isFileInFolder = async (fileId: string, folderId: string) => {
+        try {
+          const meta = await drive.files.get({
+            fileId,
+            fields: 'id,parents,trashed',
+            supportsAllDrives: true,
+          });
+          return Boolean(
+            meta.data.id &&
+            !meta.data.trashed &&
+            (meta.data.parents ?? []).includes(folderId),
+          );
+        } catch {
+          return false;
+        }
+      };
+
+      // Step 1: Upload ALL ready variations as 1.mp4, 2.mp4, ... into itemFolder
       let syncedVariationCount = 0;
+      const uploadErrors: string[] = [];
       for (const variation of readyVariations) {
         const varFileName = formatDriveVariationFilename(
           variation.variationNumber,
           'video/mp4',
         );
-        if (
-          variation.driveSyncStatus === 'SYNCED' &&
+        const existingInSameFolder =
           variation.driveFileId &&
-          (await this.verifyFolderActive(drive, variation.driveFileId))
-        ) {
+          (await isFileInFolder(variation.driveFileId, itemFolder.id));
+
+        if (variation.driveSyncStatus === 'SYNCED' && existingInSameFolder) {
           await this.moveOrRenameDriveFile(
             drive,
-            variation.driveFileId,
+            variation.driveFileId!,
             varFileName,
             itemFolder.id,
           );
@@ -2442,12 +3134,13 @@ export class DeliveryDriveService {
         }
 
         if (!variation.outputStorageKey) {
-          const msg = `Variation v${variation.variationNumber} is marked READY but its rendered video file is missing.`;
+          const msg = `Variation ${variation.variationNumber} is marked READY but its rendered video file is missing.`;
           await variationRepo.update(
             { workspaceId, id: variation.id },
             { driveSyncStatus: 'FAILED', driveSyncError: msg },
           );
-          throw new Error(msg);
+          uploadErrors.push(msg);
+          continue;
         }
 
         await variationRepo.update(
@@ -2461,7 +3154,10 @@ export class DeliveryDriveService {
             parentFolderId: itemFolder.id,
             fileName: varFileName,
             mimeType: 'video/mp4',
-            existingDriveFileId: variation.driveFileId,
+            existingDriveFileId: existingInSameFolder
+              ? variation.driveFileId
+              : null,
+            replaceExistingInFolder: true,
           });
           await variationRepo.update(
             { workspaceId, id: variation.id },
@@ -2478,7 +3174,7 @@ export class DeliveryDriveService {
           const msg =
             varErr instanceof Error
               ? varErr.message
-              : 'Variation upload failed.';
+              : `Variation ${variation.variationNumber} upload failed.`;
           await variationRepo.update(
             { workspaceId, id: variation.id },
             {
@@ -2486,61 +3182,99 @@ export class DeliveryDriveService {
               driveSyncError: msg.slice(0, 500),
             },
           );
-          throw varErr;
+          uploadErrors.push(`#${variation.variationNumber}: ${msg}`);
         }
       }
 
-      // Step 2: Handle master original file ONLY AFTER variations are safely uploaded.
+      // Step 2: Upload original.mp4 into the same itemFolder (never leaving only original outside)
       let masterDriveFileId = deliverable.driveFileId;
       const originalFileName = `original.${deliverable.mimeType ? formatDriveDeliverableFilename(1, deliverable.mimeType).split('.').pop() : 'mp4'}`;
       const everyVariationReadyAndSynced =
         allVariations.length > 0 &&
         syncedVariationCount === allVariations.length;
 
-      if (masterDriveFileId) {
-        const masterExists = await this.verifyFolderActive(
-          drive,
-          masterDriveFileId,
-        );
-        if (masterExists) {
-          if (includeOriginal) {
-            await this.moveOrRenameDriveFile(
-              drive,
-              masterDriveFileId,
-              originalFileName,
-              itemFolder.id,
-            );
-          } else if (everyVariationReadyAndSynced) {
-            // Safe promotion: ALL variations are READY + SYNCED, so trash standalone `3.mp4` and clear DB ref immediately.
-            await drive.files.update({
+      const masterInSameFolder =
+        masterDriveFileId &&
+        (await isFileInFolder(masterDriveFileId, itemFolder.id));
+
+      if (includeOriginal) {
+        if (masterInSameFolder && masterDriveFileId) {
+          await this.moveOrRenameDriveFile(
+            drive,
+            masterDriveFileId,
+            originalFileName,
+            itemFolder.id,
+          );
+        } else if (deliverable.storageKey) {
+          try {
+            const uploadedOrig = await this.uploadLocalFileToDrive(drive, {
+              storageKey: deliverable.storageKey,
+              parentFolderId: itemFolder.id,
+              fileName: originalFileName,
+              mimeType: deliverable.mimeType ?? 'video/mp4',
+              existingDriveFileId: null,
+              replaceExistingInFolder: true,
+            });
+            masterDriveFileId = uploadedOrig.id;
+          } catch (origErr) {
+            const msg =
+              origErr instanceof Error
+                ? origErr.message
+                : 'Original video upload failed.';
+            uploadErrors.push(`original: ${msg}`);
+          }
+        } else if (
+          masterDriveFileId &&
+          (await this.verifyFolderActive(drive, masterDriveFileId))
+        ) {
+          // Copy instead of moving when local VPS storage was purged so older folders (e.g. video 35) keep their original.mp4
+          try {
+            const copied = await drive.files.copy({
               fileId: masterDriveFileId,
-              requestBody: { trashed: true },
+              requestBody: {
+                name: originalFileName,
+                parents: [itemFolder.id],
+              },
+              fields: 'id,webViewLink',
               supportsAllDrives: true,
             });
-            masterDriveFileId = null;
+            if (copied.data.id) {
+              masterDriveFileId = copied.data.id;
+            }
+          } catch (copyErr) {
+            const msg =
+              copyErr instanceof Error
+                ? copyErr.message
+                : 'Original video copy failed.';
+            uploadErrors.push(`original: ${msg}`);
           }
-        } else {
-          masterDriveFileId = null;
         }
-      } else if (includeOriginal && deliverable.storageKey) {
-        const uploadedOrig = await this.uploadLocalFileToDrive(drive, {
-          storageKey: deliverable.storageKey,
-          parentFolderId: itemFolder.id,
-          fileName: originalFileName,
-          mimeType: deliverable.mimeType ?? 'video/mp4',
+      } else if (
+        masterDriveFileId &&
+        everyVariationReadyAndSynced &&
+        (await isFileInFolder(masterDriveFileId, parentFolder.id))
+      ) {
+        // Safe promotion: ALL variations are READY + SYNCED, so trash standalone master inside parentFolder
+        await drive.files.update({
+          fileId: masterDriveFileId,
+          requestBody: { trashed: true },
+          supportsAllDrives: true,
         });
-        masterDriveFileId = uploadedOrig.id;
+        masterDriveFileId = null;
       }
 
+      const hasFailures = uploadErrors.length > 0;
       await deliverableRepo.update(
         { workspaceId, id: deliverable.id },
         {
           driveFileId: masterDriveFileId,
           driveFolderId: itemFolder.id,
           driveWebUrl: itemFolder.webViewLink,
-          driveSyncStatus: 'SYNCED',
-          driveSyncedAt: new Date(),
-          driveSyncError: null,
+          driveSyncStatus: hasFailures ? 'FAILED' : 'SYNCED',
+          driveSyncedAt: hasFailures ? deliverable.driveSyncedAt : new Date(),
+          driveSyncError: hasFailures
+            ? uploadErrors.join(' | ').slice(0, 500)
+            : null,
         },
       );
     } catch (error) {
@@ -2639,7 +3373,9 @@ export class DeliveryDriveService {
       if (error instanceof NotFoundException) throw error;
       const status = extractDriveHttpStatus(error);
       if (status === 404) {
-        throw new NotFoundException('Video file was not found in Google Drive.');
+        throw new NotFoundException(
+          'Video file was not found in Google Drive.',
+        );
       }
       throw new ServiceUnavailableException(
         'Google Drive media is temporarily unavailable. Try again or open the Drive link directly.',
@@ -2653,9 +3389,7 @@ export class DeliveryDriveService {
       params.forceDownload || safeMime === 'application/octet-stream';
 
     const parsedRange =
-      totalSize > 0
-        ? parseByteRangeHeader(req.headers.range, totalSize)
-        : null;
+      totalSize > 0 ? parseByteRangeHeader(req.headers.range, totalSize) : null;
     if (parsedRange === 'INVALID') {
       res.status(HttpStatus.REQUESTED_RANGE_NOT_SATISFIABLE);
       res.setHeader('Content-Range', `bytes */${totalSize}`);
@@ -2685,7 +3419,9 @@ export class DeliveryDriveService {
     } catch (error) {
       const status = extractDriveHttpStatus(error);
       if (status === 404) {
-        throw new NotFoundException('Video file was not found in Google Drive.');
+        throw new NotFoundException(
+          'Video file was not found in Google Drive.',
+        );
       }
       throw new ServiceUnavailableException(
         'Unable to stream media from Google Drive right now.',
@@ -2821,7 +3557,8 @@ export class DeliveryDriveService {
 
       const meta: { data: drive_v3.Schema$File } = await drive.files.get({
         fileId: currentId,
-        fields: 'id,name,mimeType,size,webViewLink,modifiedTime,parents,trashed',
+        fields:
+          'id,name,mimeType,size,webViewLink,modifiedTime,parents,trashed',
         supportsAllDrives: true,
       });
       const data: drive_v3.Schema$File = meta.data;
@@ -3017,14 +3754,20 @@ export class DeliveryDriveService {
       if (resolved.matchedRootId && resolved.chain.length > 0) {
         browseFolderId = cleanRequestedFolder;
         browseFolderName =
-          resolved.chain[resolved.chain.length - 1]?.name ?? activeProject.label;
+          resolved.chain[resolved.chain.length - 1]?.name ??
+          activeProject.label;
         breadcrumbs = resolved.chain.map((crumb, idx) =>
           idx === 0 ? { ...crumb, name: activeProject.label } : crumb,
         );
       }
     }
 
-    const entries = await this.listDirectChildren(drive, browseFolderId, null, 200);
+    const entries = await this.listDirectChildren(
+      drive,
+      browseFolderId,
+      null,
+      200,
+    );
     const subfolders = entries
       .filter((e) => e.kind === 'folder')
       .map((e) => ({
@@ -3040,8 +3783,7 @@ export class DeliveryDriveService {
         const mime = (e.mimeType || '').toLowerCase();
         const lowerName = e.name.toLowerCase();
         const isVideo =
-          mime.startsWith('video/') ||
-          /\.(mp4|mov|webm|m4v)$/i.test(lowerName);
+          mime.startsWith('video/') || /\.(mp4|mov|webm|m4v)$/i.test(lowerName);
         const isImage =
           mime.startsWith('image/') ||
           /\.(png|jpg|jpeg|webp|gif)$/i.test(lowerName);
@@ -3072,4 +3814,3 @@ export class DeliveryDriveService {
     };
   }
 }
-

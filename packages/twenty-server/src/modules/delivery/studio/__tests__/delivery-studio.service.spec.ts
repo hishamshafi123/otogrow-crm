@@ -14,26 +14,21 @@ import { DeliveryStudioProductKitEntity } from 'src/modules/delivery/studio/enti
 import { DeliveryStudioProviderConfigEntity } from 'src/modules/delivery/studio/entities/delivery-studio-provider-config.entity';
 import { DeliveryStudioReferenceVideoEntity } from 'src/modules/delivery/studio/entities/delivery-studio-reference-video.entity';
 
-jest.mock(
-  'src/modules/otogrow-activity/record-otogrow-activity',
-  () => ({
-    recordOtogrowActivity: jest.fn().mockResolvedValue(undefined),
-  }),
-);
+jest.mock('src/modules/otogrow-activity/record-otogrow-activity', () => ({
+  recordOtogrowActivity: jest.fn().mockResolvedValue(undefined),
+}));
 
-jest.mock(
-  'src/modules/delivery/knowledge/delivery-knowledge-context',
-  () => ({
-    readDeliveryKnowledgeContext: jest.fn().mockResolvedValue({
-      sources: [
-        {
-          title: 'Hokuro Brand Guide',
-          knowledge: 'Luxury minimalist streetwear from Tokyo, clean editorial tone.',
-        },
-      ],
-    }),
+jest.mock('src/modules/delivery/knowledge/delivery-knowledge-context', () => ({
+  readDeliveryKnowledgeContext: jest.fn().mockResolvedValue({
+    sources: [
+      {
+        title: 'Hokuro Brand Guide',
+        knowledge:
+          'Luxury minimalist streetwear from Tokyo, clean editorial tone.',
+      },
+    ],
   }),
-);
+}));
 
 const WORKSPACE_ID = '11111111-1111-4111-8111-111111111111';
 const MEMBER_ID = '22222222-2222-4222-8222-222222222222';
@@ -225,9 +220,11 @@ describe('DeliveryStudioService', () => {
     };
     const companies = {
       list: jest.fn().mockResolvedValue({ companies: [] }),
-      listByIds: jest.fn().mockResolvedValue([
-        { id: COMPANY_ID, name: 'Hokuro Apparel', domain: 'hokuro.com' },
-      ]),
+      listByIds: jest
+        .fn()
+        .mockResolvedValue([
+          { id: COMPANY_ID, name: 'Hokuro Apparel', domain: 'hokuro.com' },
+        ]),
     };
     const encryption = {
       encryptVersioned: jest.fn((plain: string) => `enc:v2:${plain}`),
@@ -239,7 +236,9 @@ describe('DeliveryStudioService', () => {
       get: jest.fn(() => 'test-app-secret-for-studio'),
     };
     const storageDriver = {
-      readFile: jest.fn(async () => Readable.from(Buffer.from('fake-media-bytes'))),
+      readFile: jest.fn(async () =>
+        Readable.from(Buffer.from('fake-media-bytes')),
+      ),
       writeFile: jest.fn(async () => undefined),
       writeFileStream: jest.fn(
         async ({ stream }: { stream?: NodeJS.ReadableStream }) => {
@@ -262,12 +261,10 @@ describe('DeliveryStudioService', () => {
         height: 1920,
       }),
       extractVideoThumbnail: jest.fn().mockResolvedValue(null),
-      trimVideo: jest.fn(
-        async (_inputPath: string, outputPath: string) => {
-          await fs.writeFile(outputPath, Buffer.from('trimmed-mp4-bytes'));
-          return outputPath;
-        },
-      ),
+      trimVideo: jest.fn(async (_inputPath: string, outputPath: string) => {
+        await fs.writeFile(outputPath, Buffer.from('trimmed-mp4-bytes'));
+        return outputPath;
+      }),
     };
     const router = {
       verifyProviderKey: jest.fn().mockResolvedValue({
@@ -528,6 +525,14 @@ describe('DeliveryStudioService', () => {
     });
 
     expect(deliverables.createUploadedDeliverable).toHaveBeenCalledTimes(1);
+    expect(deliverables.createUploadedDeliverable).toHaveBeenCalledWith(
+      expect.anything(),
+      MEMBER_ID,
+      USER_WS_ID,
+      expect.objectContaining({
+        skipAutoDriveSync: true,
+      }),
+    );
     expect(videoHooks.analyzeContext).toHaveBeenCalledWith(
       expect.anything(),
       expect.objectContaining({ deliverableId: DELIVERABLE_ID }),
@@ -568,8 +573,14 @@ describe('DeliveryStudioService', () => {
       expect.objectContaining({
         deliverableId: DELIVERABLE_ID,
         variations: expect.arrayContaining([
-          expect.objectContaining({ variationNumber: 1, hookText: 'Hook variation 1' }),
-          expect.objectContaining({ variationNumber: 4, hookText: 'Hook variation 4' }),
+          expect.objectContaining({
+            variationNumber: 1,
+            hookText: 'Hook variation 1',
+          }),
+          expect.objectContaining({
+            variationNumber: 4,
+            hookText: 'Hook variation 4',
+          }),
         ]),
       }),
     );
@@ -579,11 +590,51 @@ describe('DeliveryStudioService', () => {
         variationIds: ['var-1', 'var-2', 'var-3', 'var-4'],
       }),
     );
+    // Drive sync must NOT fire prematurely while variations are still QUEUED;
+    // DeliveryVideoHooksService triggers ONE complete batch upload once all renders finish.
+    expect(
+      driveService.enqueueDeliverableSyncIfConnected,
+    ).not.toHaveBeenCalled();
+    expect(rendered.hookProject.variations).toHaveLength(4);
+  });
+
+  it('triggers Drive sync immediately only when all variations are already READY and defaults includeOriginalInVariationFolder to true', async () => {
+    const { service, deliverables, videoHooks, driveService } = buildHarness();
+    videoHooks.queueRender.mockResolvedValueOnce({
+      id: 'hook-proj-ready',
+      deliverableId: DELIVERABLE_ID,
+      status: 'READY',
+      variations: [
+        { id: 'var-1', variationNumber: 1, renderStatus: 'READY' },
+        { id: 'var-2', variationNumber: 2, renderStatus: 'READY' },
+      ],
+    });
+
+    await service.renderSelectedHooksForVideo(makeAuth(), {
+      assetId: VID_ASSET_ID,
+      stylePreset: 'TIKTOK_PILL',
+      syncToDrive: true,
+      driveItemFolderName: 'video 36',
+      hooks: [{ hookText: 'Hook 1' }, { hookText: 'Hook 2' }],
+    });
+
+    expect(deliverables.createUploadedDeliverable).toHaveBeenCalledWith(
+      expect.anything(),
+      MEMBER_ID,
+      USER_WS_ID,
+      expect.objectContaining({
+        skipAutoDriveSync: true,
+        mediaMeta: expect.objectContaining({
+          driveItemFolderName: 'video 36',
+          includeOriginalInVariationFolder: true,
+          syncToDriveRequested: true,
+        }),
+      }),
+    );
     expect(driveService.enqueueDeliverableSyncIfConnected).toHaveBeenCalledWith(
       WORKSPACE_ID,
       DELIVERABLE_ID,
     );
-    expect(rendered.hookProject.variations).toHaveLength(4);
   });
 
   it('publishes a self-describing agentic capabilities manifest', () => {
@@ -598,7 +649,9 @@ describe('DeliveryStudioService', () => {
     expect(manifest.models.some((m) => m.key === 'wan-3.0-prime')).toBe(true);
     expect(
       manifest.endpoints.some(
-        (e) => e.path === '/portal/delivery-studio/agent/videos/:assetId/hooks/render-and-sync',
+        (e) =>
+          e.path ===
+          '/portal/delivery-studio/agent/videos/:assetId/hooks/render-and-sync',
       ),
     ).toBe(true);
   });
@@ -611,7 +664,8 @@ describe('DeliveryStudioService', () => {
     ) as Record<string, unknown>;
     charAsset.metadataJson = {
       environmentName: 'Golden Hour Tokyo Street',
-      environmentPrompt: 'Golden hour Tokyo street with warm sunlight and clean shadows',
+      environmentPrompt:
+        'Golden hour Tokyo street with warm sunlight and clean shadows',
     };
 
     const res = await service.queueVideoGeneration(makeAuth(), {
@@ -702,7 +756,9 @@ describe('DeliveryStudioService', () => {
       configJson: {},
     });
 
-    expect(updated.thumbnailPath).toContain('/delivery-studio/media/preset-thumb/');
+    expect(updated.thumbnailPath).toContain(
+      '/delivery-studio/media/preset-thumb/',
+    );
     expect(
       (updated.configJson as Record<string, unknown>).referenceImageStorageKey,
     ).toBe('delivery-studio/ws/presets/avatar.png');
@@ -713,7 +769,11 @@ describe('DeliveryStudioService', () => {
 
     const wsDefault = await service.saveHookDefault(makeAuth(), {
       companyId: null,
-      styleConfig: { fontSizePct: 4.4, borderRadiusPx: 14, presetKey: 'TIKTOK_PILL' },
+      styleConfig: {
+        fontSizePct: 4.4,
+        borderRadiusPx: 14,
+        presetKey: 'TIKTOK_PILL',
+      },
       startSec: 0,
       durationSec: 3.5,
     });
@@ -771,9 +831,9 @@ describe('DeliveryStudioService', () => {
     expect(trimmedInPlace.id).toBe(REF_VIDEO_ID);
     expect(trimmedInPlace.title).toBe('Viral Walk Hook Ref (Trimmed)');
     expect(trimmedInPlace.streamPath).toContain('&v=');
-    expect((refRepo.store[0] as Record<string, unknown>).stagedUrlsJson).toEqual(
-      {},
-    );
+    expect(
+      (refRepo.store[0] as Record<string, unknown>).stagedUrlsJson,
+    ).toEqual({});
     expect(refRepo.store).toHaveLength(1);
 
     const trimmedCopy = await service.trimReferenceVideo(makeAuth(), {
@@ -876,7 +936,8 @@ describe('DeliveryStudioService', () => {
       mode: 'video',
     });
     const refineVideoPrompt = jest.fn().mockResolvedValue({
-      prompt: 'Slower camera push with warmer golden-hour lighting on @image1 wearing @image2.',
+      prompt:
+        'Slower camera push with warmer golden-hour lighting on @image1 wearing @image2.',
       source: 'GEMINI' as const,
       modelId: 'gemini-2.5-flash',
       summary: 'Updated prompt with gemini-2.5-flash.',
@@ -918,7 +979,9 @@ describe('DeliveryStudioService', () => {
 
     // Verify video analysis is persisted into the reference video DB record
     const savedRef = refRepo.store[0] as {
-      mediaMeta?: { aiVideoAnalysis?: { analysisText: string; sha256: string } };
+      mediaMeta?: {
+        aiVideoAnalysis?: { analysisText: string; sha256: string };
+      };
     };
     expect(savedRef.mediaMeta?.aiVideoAnalysis?.analysisText).toContain(
       'Handheld tracking push',
@@ -952,7 +1015,11 @@ describe('DeliveryStudioService', () => {
     analyzeReferenceVideo.mockClear();
     promptAi.generateVideoPromptFromMedia.mockImplementationOnce(
       async (input: {
-        images: Array<{ token: string; cachedAnalysis?: string; bytes?: Buffer }>;
+        images: Array<{
+          token: string;
+          cachedAnalysis?: string;
+          bytes?: Buffer;
+        }>;
         video?: { cachedAnalysis?: string; filePath?: string };
       }) => {
         expect(input.video?.cachedAnalysis).toContain('Handheld tracking push');
@@ -1141,7 +1208,9 @@ describe('DeliveryStudioService', () => {
       wavespeedApiKey: 'ws_test_1234567890abcdef',
     });
 
-    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'studio-logo-test-'));
+    const tmpDir = await fs.mkdtemp(
+      path.join(os.tmpdir(), 'studio-logo-test-'),
+    );
     try {
       const logoV1Path = path.join(tmpDir, 'hokuro-logo.png');
       const logoV2Path = path.join(tmpDir, 'hokuro-logo-v2.png');
@@ -1208,20 +1277,23 @@ describe('DeliveryStudioService', () => {
     );
 
     // 4. Queue 3s End Screen video on seedance-2.5 (API min 4s -> sets trimOutputToSec: 3)
-    const queuedShort = await service.queueEndScreenVideoGeneration(makeAuth(), {
-      companyId: COMPANY_ID,
-      projectId: PROJECT_ID,
-      useBrandLogo: true,
-      sampleVideoId: REF_VIDEO_ID,
-      productKitId: KIT_ID,
-      productAssetIds: [PROD_IMG_1],
-      promoPrompt: '20% OFF · Code DROP20 · hokuro.com',
-      durationSec: 3,
-      modelKey: 'seedance-2.5',
-      aspectRatio: '9:16',
-      resolution: '1080p',
-      generateAudio: false,
-    });
+    const queuedShort = await service.queueEndScreenVideoGeneration(
+      makeAuth(),
+      {
+        companyId: COMPANY_ID,
+        projectId: PROJECT_ID,
+        useBrandLogo: true,
+        sampleVideoId: REF_VIDEO_ID,
+        productKitId: KIT_ID,
+        productAssetIds: [PROD_IMG_1],
+        promoPrompt: '20% OFF · Code DROP20 · hokuro.com',
+        durationSec: 3,
+        modelKey: 'seedance-2.5',
+        aspectRatio: '9:16',
+        resolution: '1080p',
+        generateAudio: false,
+      },
+    );
 
     const jobRepo = repos.get(DeliveryStudioJobEntity)!;
     const shortJob = jobRepo.store.find(
@@ -1254,19 +1326,22 @@ describe('DeliveryStudioService', () => {
     );
 
     // 5. Queue 5s End Screen video on seedance-2.5 -> no trimming needed
-    const queuedExact = await service.queueEndScreenVideoGeneration(makeAuth(), {
-      companyId: COMPANY_ID,
-      projectId: PROJECT_ID,
-      useBrandLogo: false,
-      productKitId: KIT_ID,
-      productAssetIds: [PROD_IMG_1],
-      promoPrompt: 'Shop now at hokuro.com',
-      durationSec: 5,
-      modelKey: 'seedance-2.5',
-      aspectRatio: '9:16',
-      resolution: '720p',
-      generateAudio: false,
-    });
+    const queuedExact = await service.queueEndScreenVideoGeneration(
+      makeAuth(),
+      {
+        companyId: COMPANY_ID,
+        projectId: PROJECT_ID,
+        useBrandLogo: false,
+        productKitId: KIT_ID,
+        productAssetIds: [PROD_IMG_1],
+        promoPrompt: 'Shop now at hokuro.com',
+        durationSec: 5,
+        modelKey: 'seedance-2.5',
+        aspectRatio: '9:16',
+        resolution: '720p',
+        generateAudio: false,
+      },
+    );
 
     const exactJob = jobRepo.store.find(
       (j) => (j as { id: string }).id === queuedExact.job.id,
@@ -1293,5 +1368,3 @@ describe('DeliveryStudioService', () => {
     expect(storageDriver.delete).toHaveBeenCalledTimes(2);
   });
 });
-
-

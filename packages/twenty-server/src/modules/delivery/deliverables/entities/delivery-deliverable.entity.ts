@@ -62,6 +62,7 @@ export type DeliverableMediaMeta = {
   driveItemFolderName?: string | null;
   driveFileBaseName?: string | null;
   includeOriginalInVariationFolder?: boolean | null;
+  syncToDriveRequested?: boolean | null;
   aiVideoAnalysis?: StudioCachedVideoAnalysis | null;
 };
 

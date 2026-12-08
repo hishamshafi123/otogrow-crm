@@ -64,6 +64,44 @@ describe('DeliveryVideoHooks policy & DeliveryHookRenderAdapter', () => {
       expect(svg).toContain('&#39;time&#39;');
       expect(svg).toContain('font-family="Black &amp; Bold, sans-serif"');
     });
+
+    it('renders exact maxWidthPct box width when boxWidthMode is FIXED vs shrink-wrapped when FIT', () => {
+      const fixedSvg = buildHookOverlaySvg(1080, 1920, 'Watch now', {
+        ...DEFAULT_HOOK_STYLE,
+        maxWidthPct: 86,
+        boxWidthMode: 'FIXED',
+        backgroundOpacity: 0.95,
+      });
+      const fitSvg = buildHookOverlaySvg(1080, 1920, 'Watch now', {
+        ...DEFAULT_HOOK_STYLE,
+        maxWidthPct: 86,
+        boxWidthMode: 'FIT',
+        backgroundOpacity: 0.95,
+      });
+
+      const expectedFixedWidth = Math.round((1080 * 86) / 100);
+      const fixedRectMatch = /<rect[^>]*width="(\d+)"/.exec(fixedSvg);
+      const fitRectMatch = /<rect[^>]*width="(\d+)"/.exec(fitSvg);
+
+      expect(Number(fixedRectMatch?.[1])).toBe(expectedFixedWidth);
+      expect(Number(fitRectMatch?.[1])).toBeLessThan(expectedFixedWidth);
+
+      // At 96% width (> 94%), box must stay horizontally centered rather than pinned to 3% left margin
+      const wideSvg = buildHookOverlaySvg(1080, 1920, 'Watch now', {
+        ...DEFAULT_HOOK_STYLE,
+        maxWidthPct: 96,
+        boxWidthMode: 'FIXED',
+        backgroundOpacity: 0.95,
+      });
+      const wideBoxWidth = Math.round((1080 * 96) / 100);
+      const wideRectMatch = /<rect[^>]*x="(\d+)"[^>]*width="(\d+)"/.exec(
+        wideSvg,
+      );
+      expect(Number(wideRectMatch?.[2])).toBe(wideBoxWidth);
+      expect(Number(wideRectMatch?.[1])).toBe(
+        Math.round((1080 - wideBoxWidth) / 2),
+      );
+    });
   });
 
   describe('real FFmpeg zero-loss render pipeline', () => {
@@ -147,113 +185,105 @@ describe('DeliveryVideoHooks policy & DeliveryHookRenderAdapter', () => {
       }
     });
 
-    it(
-      'renders transparent overlay PNG and preserves native resolution, fps, and AAC audio',
-      async () => {
-        if (!ffmpegAvailable) {
-          return;
-        }
-        const probe = new DeliveryMediaProbeService();
-        const adapter = new DeliveryHookRenderAdapter(probe);
+    it('renders transparent overlay PNG and preserves native resolution, fps, and AAC audio', async () => {
+      if (!ffmpegAvailable) {
+        return;
+      }
+      const probe = new DeliveryMediaProbeService();
+      const adapter = new DeliveryHookRenderAdapter(probe);
 
-        const overlayPngPath = path.join(tempDir, 'overlay.png');
-        const outputVideoPath = path.join(tempDir, 'v1.mp4');
-        const outputThumbPath = path.join(tempDir, 'v1.thumb.jpg');
+      const overlayPngPath = path.join(tempDir, 'overlay.png');
+      const outputVideoPath = path.join(tempDir, 'v1.mp4');
+      const outputThumbPath = path.join(tempDir, 'v1.thumb.jpg');
 
-        await adapter.renderSvgOverlayToPng({
-          width: 720,
-          height: 1280,
-          hookText: 'Stop scrolling — watch this 3-second trick',
-          style: {
-            ...DEFAULT_HOOK_STYLE,
-            ...HOOK_STYLE_PRESETS.TIKTOK_PILL,
-            xPct: 50,
-            yPct: 24,
-          },
-          outputPngPath: overlayPngPath,
-        });
+      await adapter.renderSvgOverlayToPng({
+        width: 720,
+        height: 1280,
+        hookText: 'Stop scrolling — watch this 3-second trick',
+        style: {
+          ...DEFAULT_HOOK_STYLE,
+          ...HOOK_STYLE_PRESETS.TIKTOK_PILL,
+          xPct: 50,
+          yPct: 24,
+        },
+        outputPngPath: overlayPngPath,
+      });
 
-        const pngHeader = (await fs.readFile(overlayPngPath)).subarray(0, 4);
-        expect(pngHeader.equals(Buffer.from([0x89, 0x50, 0x4e, 0x47]))).toBe(
-          true,
-        );
+      const pngHeader = (await fs.readFile(overlayPngPath)).subarray(0, 4);
+      expect(pngHeader.equals(Buffer.from([0x89, 0x50, 0x4e, 0x47]))).toBe(
+        true,
+      );
 
-        const progressUpdates: number[] = [];
-        const rendered = await adapter.renderHookVariationVideo({
-          inputVideoPath: sourceVideoPath,
-          overlayPngPath,
-          outputVideoPath,
-          outputThumbnailPath: outputThumbPath,
-          startSec: 0,
-          endSec: 2.0,
-          fadeInSec: 0.15,
-          fadeOutSec: 0.2,
-          onProgress: (pct) => progressUpdates.push(pct),
-        });
+      const progressUpdates: number[] = [];
+      const rendered = await adapter.renderHookVariationVideo({
+        inputVideoPath: sourceVideoPath,
+        overlayPngPath,
+        outputVideoPath,
+        outputThumbnailPath: outputThumbPath,
+        startSec: 0,
+        endSec: 2.0,
+        fadeInSec: 0.15,
+        fadeOutSec: 0.2,
+        onProgress: (pct) => progressUpdates.push(pct),
+      });
 
-        expect(rendered.sizeBytes).toBeGreaterThan(10_000);
-        expect(rendered.mediaMeta.width).toBe(720);
-        expect(rendered.mediaMeta.height).toBe(1280);
-        expect(rendered.mediaMeta.videoCodec).toBe('h264');
-        expect(rendered.mediaMeta.audioCodec).toBe('aac');
-        expect(rendered.mediaMeta.fps).toBeCloseTo(30, 0);
-        expect(rendered.mediaMeta.durationSec).toBeGreaterThan(2.0);
-        expect(rendered.thumbnailCreated).toBe(true);
+      expect(rendered.sizeBytes).toBeGreaterThan(10_000);
+      expect(rendered.mediaMeta.width).toBe(720);
+      expect(rendered.mediaMeta.height).toBe(1280);
+      expect(rendered.mediaMeta.videoCodec).toBe('h264');
+      expect(rendered.mediaMeta.audioCodec).toBe('aac');
+      expect(rendered.mediaMeta.fps).toBeCloseTo(30, 0);
+      expect(rendered.mediaMeta.durationSec).toBeGreaterThan(2.0);
+      expect(rendered.thumbnailCreated).toBe(true);
 
-        const thumbStats = await fs.stat(outputThumbPath);
-        expect(thumbStats.size).toBeGreaterThan(1000);
+      const thumbStats = await fs.stat(outputThumbPath);
+      expect(thumbStats.size).toBeGreaterThan(1000);
 
-        const proxyPath = path.join(tempDir, 'proxy.mp4');
-        const proxyBuf = await adapter.prepareLightweightAnalysisProxy(
-          sourceVideoPath,
-          proxyPath,
-        );
-        expect(proxyBuf.length).toBeGreaterThan(1000);
-        expect(proxyBuf.length).toBeLessThanOrEqual(18 * 1024 * 1024);
-        expect(proxyBuf.subarray(4, 8).toString('ascii')).toBe('ftyp');
-      },
-      45_000,
-    );
+      const proxyPath = path.join(tempDir, 'proxy.mp4');
+      const proxyBuf = await adapter.prepareLightweightAnalysisProxy(
+        sourceVideoPath,
+        proxyPath,
+      );
+      expect(proxyBuf.length).toBeGreaterThan(1000);
+      expect(proxyBuf.length).toBeLessThanOrEqual(18 * 1024 * 1024);
+      expect(proxyBuf.subarray(4, 8).toString('ascii')).toBe('ftyp');
+    }, 45_000);
 
-    it(
-      'transcodes non-MP4-copyable PCM audio in .mov master to AAC cleanly',
-      async () => {
-        if (!ffmpegAvailable) {
-          return;
-        }
-        const probe = new DeliveryMediaProbeService();
-        const adapter = new DeliveryHookRenderAdapter(probe);
+    it('transcodes non-MP4-copyable PCM audio in .mov master to AAC cleanly', async () => {
+      if (!ffmpegAvailable) {
+        return;
+      }
+      const probe = new DeliveryMediaProbeService();
+      const adapter = new DeliveryHookRenderAdapter(probe);
 
-        const overlayPngPath = path.join(tempDir, 'overlay_pcm.png');
-        const outputVideoPath = path.join(tempDir, 'v_pcm.mp4');
-        const outputThumbPath = path.join(tempDir, 'v_pcm.thumb.jpg');
+      const overlayPngPath = path.join(tempDir, 'overlay_pcm.png');
+      const outputVideoPath = path.join(tempDir, 'v_pcm.mp4');
+      const outputThumbPath = path.join(tempDir, 'v_pcm.thumb.jpg');
 
-        await adapter.renderSvgOverlayToPng({
-          width: 720,
-          height: 1280,
-          hookText: 'MOV PCM Audio Test',
-          style: DEFAULT_HOOK_STYLE,
-          outputPngPath: overlayPngPath,
-        });
+      await adapter.renderSvgOverlayToPng({
+        width: 720,
+        height: 1280,
+        hookText: 'MOV PCM Audio Test',
+        style: DEFAULT_HOOK_STYLE,
+        outputPngPath: overlayPngPath,
+      });
 
-        const rendered = await adapter.renderHookVariationVideo({
-          inputVideoPath: movPcmVideoPath,
-          overlayPngPath,
-          outputVideoPath,
-          outputThumbnailPath: outputThumbPath,
-          startSec: 0,
-          endSec: 1.2,
-          fadeInSec: 0.1,
-          fadeOutSec: 0.1,
-        });
+      const rendered = await adapter.renderHookVariationVideo({
+        inputVideoPath: movPcmVideoPath,
+        overlayPngPath,
+        outputVideoPath,
+        outputThumbnailPath: outputThumbPath,
+        startSec: 0,
+        endSec: 1.2,
+        fadeInSec: 0.1,
+        fadeOutSec: 0.1,
+      });
 
-        expect(rendered.sizeBytes).toBeGreaterThan(10_000);
-        expect(rendered.mediaMeta.videoCodec).toBe('h264');
-        expect(rendered.mediaMeta.audioCodec).toBe('aac');
-        expect(rendered.mediaMeta.width).toBe(720);
-        expect(rendered.mediaMeta.height).toBe(1280);
-      },
-      45_000,
-    );
+      expect(rendered.sizeBytes).toBeGreaterThan(10_000);
+      expect(rendered.mediaMeta.videoCodec).toBe('h264');
+      expect(rendered.mediaMeta.audioCodec).toBe('aac');
+      expect(rendered.mediaMeta.width).toBe(720);
+      expect(rendered.mediaMeta.height).toBe(1280);
+    }, 45_000);
   });
 });
