@@ -3037,13 +3037,19 @@ export const DeliveryAiStudioPage = () => {
     ) {
       const refSec = Math.ceil(effectiveRefDurationSec ?? outSec);
       const minRatio = currentVideoModel.pricing.minRefVideoRatioOfOutput ?? 0;
+      const refWeight = currentVideoModel.pricing.inputVideoDurationWeight ?? 1;
       const billedIn = Math.max(
         2,
         Math.min(currentVideoModel.capabilities.maxInputVideoSec ?? 15, refSec),
         minRatio ? Math.ceil(outSec * minRatio) : 0,
       );
-      const totalBilled = outSec + billedIn;
-      return `${providerPrefix}${modelLabel} · ${activeTab.videoResolution} · ${billedIn}s ref + ${outSec}s out (${totalBilled}s billed)${compareVideoModel ? ` + ${compareVideoModel.label}` : ''}`;
+      const weightedRefSec = Math.round(billedIn * refWeight * 100) / 100;
+      const totalBilled = Math.round((outSec + weightedRefSec) * 100) / 100;
+      const refDetail =
+        refWeight !== 1
+          ? `${billedIn}s ref (${Math.round(refWeight * 100)}%)`
+          : `${billedIn}s ref`;
+      return `${providerPrefix}${modelLabel} · ${activeTab.videoResolution} · ${refDetail} + ${outSec}s out (${totalBilled}s billed)${compareVideoModel ? ` + ${compareVideoModel.label}` : ''}`;
     }
     return `${providerPrefix}${modelLabel} · ${activeTab.videoResolution} · ${outSec}s output${compareVideoModel ? ` + ${compareVideoModel.label}` : ''}`;
   }, [
@@ -3099,7 +3105,9 @@ export const DeliveryAiStudioPage = () => {
 
   const plannedVideoApiSnapshot = useMemo<StudioApiRequestSnapshotDTO>(() => {
     const model = currentVideoModel;
-    const usesAtTokens = activeTab.videoModelKey.startsWith('seedance');
+    const usesAtTokens =
+      model?.capabilities.usesAtMentionTokens ??
+      activeTab.videoModelKey.startsWith('seedance');
     const imgPrefix = usesAtTokens ? '@image' : 'Image ';
     const vidPrefix = usesAtTokens ? '@video' : 'Video ';
     const maxImages = model?.capabilities.maxReferenceImages ?? 9;

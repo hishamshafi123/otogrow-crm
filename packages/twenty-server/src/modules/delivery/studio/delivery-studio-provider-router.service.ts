@@ -520,7 +520,7 @@ export class DeliveryStudioProviderRouterService {
       prompt: request.prompt,
     };
 
-    if (request.aspectRatio) {
+    if (request.aspectRatio && !spec.wavespeed.omitAspectRatio) {
       body.aspect_ratio = request.aspectRatio;
     }
 
@@ -542,7 +542,7 @@ export class DeliveryStudioProviderRouterService {
       if (request.resolution && !spec.wavespeed.omitResolution) {
         body.resolution = request.resolution.toLowerCase();
       }
-      if (request.durationSec) {
+      if (request.durationSec && !spec.wavespeed.omitDuration) {
         body.duration = request.durationSec;
       }
       if (
@@ -989,13 +989,15 @@ export class DeliveryStudioProviderRouterService {
             : normalizedRes;
       }
 
+      const taskTypeField =
+        spec.kie.referenceTaskTypeField ?? 'omni_reference_task_type';
       if (isKieEditMode) {
-        input.omni_reference_task_type = 'edit';
+        input[taskTypeField] = 'edit';
         input.aspect_ratio = 'adaptive';
         input.duration = -1;
       } else {
         if (spec.kie.omniReferenceTaskType === 'reference' && hasRefs) {
-          input.omni_reference_task_type = 'reference';
+          input[taskTypeField] = 'reference';
         }
         if (request.durationSec) {
           input.duration = spec.kie.durationAsNumber

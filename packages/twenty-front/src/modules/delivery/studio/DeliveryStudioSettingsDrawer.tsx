@@ -568,6 +568,14 @@ export const DeliveryStudioSettingsDrawer = ({
                   );
                   const nextMin = nextModel?.capabilities.minDurationSec ?? 4;
                   const nextMax = nextModel?.capabilities.maxDurationSec ?? 30;
+                  const nextResolutions = nextModel?.capabilities.resolutions;
+                  const nextResolution =
+                    nextResolutions &&
+                    nextResolutions.length > 0 &&
+                    !nextResolutions.includes(tab.videoResolution)
+                      ? nextModel?.capabilities.defaultResolution ||
+                        nextResolutions[0]
+                      : tab.videoResolution;
                   const baseDur =
                     tab.videoDurationAutoMatched &&
                     typeof referenceVideoDurationSec === 'number' &&
@@ -576,6 +584,7 @@ export const DeliveryStudioSettingsDrawer = ({
                       : tab.videoDurationSec;
                   onPatchTab({
                     videoModelKey: e.target.value,
+                    videoResolution: nextResolution,
                     videoDurationSec: Math.max(
                       nextMin,
                       Math.min(nextMax, baseDur),

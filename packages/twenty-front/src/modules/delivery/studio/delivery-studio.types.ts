@@ -57,6 +57,7 @@ export type StudioModelSpecDTO = {
     baseUsd?: number;
     resolutionMultipliers?: Record<string, number>;
     billsInputVideoDuration?: boolean;
+    inputVideoDurationWeight?: number;
     minRefVideoRatioOfOutput?: number;
     providerCreditRates?: {
       wavespeed?: {
@@ -681,7 +682,10 @@ export const estimateModelCostUsd = (
     const minFloor = model.pricing.minRefVideoRatioOfOutput
       ? Math.ceil(outputSec * model.pricing.minRefVideoRatioOfOutput)
       : 0;
-    totalBilledSec = outputSec + Math.max(normalizedRef, minFloor);
+    const refWeight = model.pricing.inputVideoDurationWeight ?? 1;
+    const billedRefSec =
+      Math.round(Math.max(normalizedRef, minFloor) * refWeight * 100) / 100;
+    totalBilledSec = Math.round((outputSec + billedRefSec) * 100) / 100;
   }
 
   const rateMap = hasRefVideo
@@ -753,7 +757,10 @@ export const estimateModelCredits = (
     const minFloor = model.pricing.minRefVideoRatioOfOutput
       ? Math.ceil(outputSec * model.pricing.minRefVideoRatioOfOutput)
       : 0;
-    totalBilledSec = outputSec + Math.max(normalizedRef, minFloor);
+    const refWeight = model.pricing.inputVideoDurationWeight ?? 1;
+    const billedRefSec =
+      Math.round(Math.max(normalizedRef, minFloor) * refWeight * 100) / 100;
+    totalBilledSec = Math.round((outputSec + billedRefSec) * 100) / 100;
   }
 
   const rateMap = hasRefVideo

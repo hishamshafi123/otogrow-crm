@@ -977,6 +977,7 @@ export class DeliveryStudioService {
           baseRateCredits: usdToStudioCredits(model.pricing.baseRateUsd),
           resolutionMultipliers: model.pricing.resolutionMultipliers,
           billsInputVideoDuration: model.pricing.billsInputVideoDuration,
+          inputVideoDurationWeight: model.pricing.inputVideoDurationWeight,
           minRefVideoRatioOfOutput: model.pricing.minRefVideoRatioOfOutput,
           providerCreditRates,
           ...(isAdmin

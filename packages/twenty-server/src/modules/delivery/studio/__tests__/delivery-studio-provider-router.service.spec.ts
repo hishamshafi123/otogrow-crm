@@ -8,6 +8,7 @@ import {
 } from 'src/modules/delivery/studio/delivery-studio-catalog';
 import { buildStructuredFallbackVideoPrompt } from 'src/modules/delivery/studio/delivery-studio-prompt-ai.service';
 import {
+  generateVideoSchema,
   signStudioMediaToken,
   verifyStudioMediaToken,
 } from 'src/modules/delivery/studio/delivery-studio.policy';
@@ -88,6 +89,9 @@ describe('AI Studio Catalog, Policy & Provider Router (Loop 1)', () => {
           'magi-2',
           'wan-3.0',
           'wan-3.0-prime',
+          'happywan',
+          'happywan-prime',
+          'happywan-edit',
         ]),
       );
       for (const spec of STUDIO_MODEL_CATALOG) {
@@ -168,6 +172,58 @@ describe('AI Studio Catalog, Policy & Provider Router (Loop 1)', () => {
           }),
         ),
       ).toBeCloseTo(2.66, 4);
+
+      // HappyWan 720p with 5s ref video + 5s output -> 10 billed seconds
+      // WaveSpeedAI: $0.095/s × 10s = $0.95; Kie.ai: $0.10/s × 10s = $1.00
+      expect(
+        Number(
+          estimateStudioJobCostUsd({
+            modelKey: 'happywan',
+            resolution: '720p',
+            durationSec: 5,
+            referenceVideoDurationSec: 5,
+            provider: 'wavespeed',
+          }),
+        ),
+      ).toBeCloseTo(0.95, 4);
+
+      expect(
+        Number(
+          estimateStudioJobCostUsd({
+            modelKey: 'happywan',
+            resolution: '720p',
+            durationSec: 5,
+            referenceVideoDurationSec: 5,
+            provider: 'kie',
+          }),
+        ),
+      ).toBeCloseTo(1.0, 4);
+
+      // HappyWan Prime 720p with 5s ref video (60% = 3s) + 5s output -> 8 billed seconds
+      // WaveSpeedAI: $0.133/s × 8s = $1.064; Kie.ai: $0.14/s × 8s = $1.12
+      expect(
+        Number(
+          estimateStudioJobCostUsd({
+            modelKey: 'happywan-prime',
+            resolution: '720p',
+            durationSec: 5,
+            referenceVideoDurationSec: 5,
+            provider: 'wavespeed',
+          }),
+        ),
+      ).toBeCloseTo(1.064, 4);
+
+      expect(
+        Number(
+          estimateStudioJobCostUsd({
+            modelKey: 'happywan-prime',
+            resolution: '720p',
+            durationSec: 5,
+            referenceVideoDurationSec: 5,
+            provider: 'kie',
+          }),
+        ),
+      ).toBeCloseTo(1.12, 4);
     });
 
     it('compiles dynamic master prompt templates and appends environment override when missing from template', () => {
@@ -660,6 +716,138 @@ describe('AI Studio Catalog, Policy & Provider Router (Loop 1)', () => {
         ['https://cdn.wavespeed.ai/ref.mp4'],
       );
       expect(wanPrimePayload.video).toBe('https://cdn.wavespeed.ai/ref.mp4');
+    });
+
+    it('maps WaveSpeedAI and Kie.ai HappyWan (Standard, Prime, Video Edit) payloads and accepts 2-45s durations', () => {
+      const happywanSpec = getStudioModelSpec('happywan')!;
+      const happywanPrimeSpec = getStudioModelSpec('happywan-prime')!;
+      const happywanEditSpec = getStudioModelSpec('happywan-edit')!;
+
+      const wsHappywan = router.buildWaveSpeedPayload(
+        happywanSpec,
+        {
+          modelKey: happywanSpec.key,
+          prompt: 'Use Image 1 and Video 1',
+          routingMode: 'WAVESPEED_ONLY',
+          aspectRatio: '9:16',
+          resolution: '720p',
+          durationSec: 20,
+          generateAudio: true,
+          referenceImages: [],
+          referenceVideos: [],
+        },
+        ['https://cdn.wavespeed.ai/sheet.png'],
+        ['https://cdn.wavespeed.ai/ref.mp4'],
+      );
+      expect(wsHappywan).toEqual({
+        prompt: 'Use Image 1 and Video 1',
+        aspect_ratio: '9:16',
+        resolution: '720p',
+        duration: 20,
+        generate_audio: true,
+        reference_images: ['https://cdn.wavespeed.ai/sheet.png'],
+        reference_videos: ['https://cdn.wavespeed.ai/ref.mp4'],
+      });
+
+      const wsHappywanEdit = router.buildWaveSpeedPayload(
+        happywanEditSpec,
+        {
+          modelKey: happywanEditSpec.key,
+          prompt: 'Swap garment using Image 1',
+          routingMode: 'WAVESPEED_ONLY',
+          aspectRatio: '9:16',
+          resolution: '1080p',
+          durationSec: 12,
+          generateAudio: false,
+          referenceImages: [],
+          referenceVideos: [],
+        },
+        ['https://cdn.wavespeed.ai/sheet.png'],
+        ['https://cdn.wavespeed.ai/ref.mp4'],
+      );
+      expect(wsHappywanEdit).toEqual({
+        prompt: 'Swap garment using Image 1',
+        resolution: '1080p',
+        generate_audio: false,
+        reference_images: ['https://cdn.wavespeed.ai/sheet.png'],
+        video: 'https://cdn.wavespeed.ai/ref.mp4',
+      });
+      expect(wsHappywanEdit).not.toHaveProperty('duration');
+      expect(wsHappywanEdit).not.toHaveProperty('aspect_ratio');
+
+      const kieHappywanPrime = router.buildKiePayload(
+        happywanPrimeSpec,
+        {
+          modelKey: happywanPrimeSpec.key,
+          prompt: 'Use Image 1 and Video 1',
+          routingMode: 'KIE_ONLY',
+          aspectRatio: '9:16',
+          resolution: '720p',
+          durationSec: 45,
+          generateAudio: true,
+          referenceImages: [],
+          referenceVideos: [],
+        },
+        ['https://tempfile.redpandaai.co/sheet.png'],
+        ['https://tempfile.redpandaai.co/ref.mp4'],
+      );
+      expect(kieHappywanPrime.model).toBe('happywan/video-prime');
+      expect(kieHappywanPrime.input).toMatchObject({
+        reference_image_urls: ['https://tempfile.redpandaai.co/sheet.png'],
+        reference_video_urls: ['https://tempfile.redpandaai.co/ref.mp4'],
+        resolution: '720P',
+        duration: 45,
+        audio: true,
+      });
+      expect(kieHappywanPrime.input).not.toHaveProperty('generate_audio');
+
+      const kieHappywanEdit = router.buildKiePayload(
+        happywanEditSpec,
+        {
+          modelKey: happywanEditSpec.key,
+          prompt: 'Edit outfit with Image 1',
+          routingMode: 'KIE_ONLY',
+          aspectRatio: '9:16',
+          resolution: '1080p',
+          durationSec: 10,
+          generateAudio: true,
+          referenceImages: [],
+          referenceVideos: [],
+        },
+        ['https://tempfile.redpandaai.co/sheet.png'],
+        ['https://tempfile.redpandaai.co/ref.mp4'],
+      );
+      expect(kieHappywanEdit.model).toBe('happywan/video');
+      expect(kieHappywanEdit.input).toMatchObject({
+        reference_task_type: 'edit',
+        aspect_ratio: 'adaptive',
+        duration: -1,
+        resolution: '1080P',
+        audio: true,
+        reference_image_urls: ['https://tempfile.redpandaai.co/sheet.png'],
+        reference_video_urls: ['https://tempfile.redpandaai.co/ref.mp4'],
+      });
+      expect(kieHappywanEdit.input).not.toHaveProperty(
+        'omni_reference_task_type',
+      );
+
+      expect(
+        generateVideoSchema.safeParse({
+          companyId: '00000000-0000-4000-8000-000000000001',
+          referenceVideoId: '00000000-0000-4000-8000-000000000002',
+          modelKeys: ['happywan', 'happywan-prime', 'happywan-edit'],
+          durationSec: 45,
+        }).success,
+      ).toBe(true);
+
+      expect(
+        generateVideoSchema.safeParse({
+          companyId: '00000000-0000-4000-8000-000000000001',
+          referenceVideoId: '00000000-0000-4000-8000-000000000002',
+          modelKeys: ['happywan'],
+          durationSec: 2,
+        }).success,
+      ).toBe(true);
     });
 
     it('survives transient 502 errors during polling and captures actual WaveSpeed billing cost', async () => {

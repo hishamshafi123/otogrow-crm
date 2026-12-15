@@ -203,7 +203,7 @@ export const generateVideoSchema = z
     customNotes: z.string().trim().max(2000).optional(),
     aspectRatio: z.string().trim().max(16).optional(),
     resolution: z.string().trim().max(16).optional(),
-    durationSec: z.number().int().min(4).max(30).optional(),
+    durationSec: z.number().int().min(2).max(45).optional(),
     generateAudio: z.boolean().optional(),
     autoPromptWithGemini: z.boolean().optional(),
   })
@@ -281,7 +281,7 @@ export const batchGenerateVideosSchema = z
     masterPrompt: z.string().trim().max(8000).optional(),
     aspectRatio: z.string().trim().max(16).optional(),
     resolution: z.string().trim().max(16).optional(),
-    durationSec: z.number().int().min(4).max(30).optional(),
+    durationSec: z.number().int().min(2).max(45).optional(),
     generateAudio: z.boolean().optional(),
     items: z
       .array(
@@ -447,7 +447,7 @@ export const animateEndScreenSchema = z
     routingMode: z
       .enum(['AUTO_FAILOVER', 'WAVESPEED_ONLY', 'KIE_ONLY'])
       .optional(),
-    durationSec: z.number().int().min(3).max(15).optional(),
+    durationSec: z.number().int().min(2).max(15).optional(),
     aspectRatio: z.string().trim().max(16).optional(),
     resolution: z.string().trim().max(16).optional(),
     generateAudio: z.boolean().optional(),

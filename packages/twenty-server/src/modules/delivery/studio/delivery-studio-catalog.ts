@@ -17,6 +17,8 @@ export type StudioModelSpec = {
     imageInputField?: 'images' | 'reference_images' | 'image';
     videoInputField?: 'reference_videos' | 'videos' | 'video';
     omitResolution?: boolean;
+    omitDuration?: boolean;
+    omitAspectRatio?: boolean;
     supportsSyncMode?: boolean;
   };
   kie: {
@@ -29,6 +31,7 @@ export type StudioModelSpec = {
     videoInputField?: 'reference_video_urls' | 'video_urls' | 'video_url';
     audioInputField?: 'generate_audio' | 'audio';
     omniReferenceTaskType?: 'reference' | 'edit';
+    referenceTaskTypeField?: 'omni_reference_task_type' | 'reference_task_type';
     resolutionFormat?: 'LOWER' | 'UPPER';
     maxResolution?: '480p' | '720p' | '1080p';
     durationAsNumber?: boolean;
@@ -53,6 +56,8 @@ export type StudioModelSpec = {
     resolutionMultipliers?: Record<string, number>;
     // True when provider bills (inputVideoDurationSec + outputDurationSec) * rate
     billsInputVideoDuration?: boolean;
+    // Multiplier applied to input video seconds relative to output rate (e.g. 0.6 for HappyWan Prime)
+    inputVideoDurationWeight?: number;
     // WaveSpeed Seedance floor: billed reference duration >= ceil(outputSec * 2/3)
     minRefVideoRatioOfOutput?: number;
     // Verified exact provider USD rates by resolution
@@ -551,6 +556,170 @@ export const STUDIO_MODEL_CATALOG: readonly StudioModelSpec[] = [
       },
     },
   },
+  {
+    key: 'happywan',
+    label: 'HappyWan Reference-to-Video',
+    vendor: 'Alibaba',
+    kind: 'VIDEO',
+    tier: 'FLAGSHIP',
+    description:
+      'Alibaba HappyWan multimodal video engine — 2–45s single-pass clips with up to 50 ref images, 10 ref videos & native audio.',
+    wavespeed: {
+      endpoint: 'alibaba/happywan/reference-to-video',
+      imageInputField: 'reference_images',
+      videoInputField: 'reference_videos',
+    },
+    kie: {
+      model: 'happywan/video',
+      imageInputField: 'reference_image_urls',
+      videoInputField: 'reference_video_urls',
+      audioInputField: 'audio',
+      resolutionFormat: 'UPPER',
+      durationAsNumber: true,
+    },
+    capabilities: {
+      maxReferenceImages: 50,
+      maxReferenceVideos: 10,
+      minDurationSec: 2,
+      maxDurationSec: 45,
+      maxInputVideoSec: 45,
+      aspectRatios: ['9:16', '16:9', '1:1', '3:4', '4:3', '21:9'],
+      resolutions: ['480p', '720p', '1080p'],
+      defaultResolution: '720p',
+      supportsAudio: true,
+      supportsDraftMode: true,
+      usesAtMentionTokens: false,
+    },
+    pricing: {
+      unit: 'PER_SECOND',
+      baseRateUsd: 0.095,
+      resolutionMultipliers: { '480p': 0.5, '720p': 1, '1080p': 2 },
+      billsInputVideoDuration: true,
+      providerRates: {
+        // WaveSpeedAI (-5% current rate; list 480p=$0.05/s, 720p=$0.10/s, 1080p=$0.20/s)
+        wavespeed: {
+          perSecWithoutRefVideo: { '480p': 0.0475, '720p': 0.095, '1080p': 0.19 },
+          perSecWithRefVideo: { '480p': 0.0475, '720p': 0.095, '1080p': 0.19 },
+        },
+        // Kie.ai (480P=10cr=$0.05/s, 720P=20cr=$0.10/s, 1080P=40cr=$0.20/s)
+        kie: {
+          perSecWithoutRefVideo: { '480p': 0.05, '720p': 0.1, '1080p': 0.2 },
+          perSecWithRefVideo: { '480p': 0.05, '720p': 0.1, '1080p': 0.2 },
+        },
+      },
+    },
+  },
+  {
+    key: 'happywan-prime',
+    label: 'HappyWan Prime (Fast)',
+    vendor: 'Alibaba',
+    kind: 'VIDEO',
+    tier: 'FAST',
+    description:
+      'Faster HappyWan Prime tier — same 2–45s multimodal reference-to-video & native audio with 60% input-video billing.',
+    wavespeed: {
+      endpoint: 'alibaba/happywan-prime/reference-to-video',
+      imageInputField: 'reference_images',
+      videoInputField: 'reference_videos',
+    },
+    kie: {
+      model: 'happywan/video-prime',
+      imageInputField: 'reference_image_urls',
+      videoInputField: 'reference_video_urls',
+      audioInputField: 'audio',
+      resolutionFormat: 'UPPER',
+      durationAsNumber: true,
+    },
+    capabilities: {
+      maxReferenceImages: 50,
+      maxReferenceVideos: 10,
+      minDurationSec: 2,
+      maxDurationSec: 45,
+      maxInputVideoSec: 45,
+      aspectRatios: ['9:16', '16:9', '1:1', '3:4', '4:3', '21:9'],
+      resolutions: ['480p', '720p', '1080p'],
+      defaultResolution: '720p',
+      supportsAudio: true,
+      supportsDraftMode: true,
+      usesAtMentionTokens: false,
+    },
+    pricing: {
+      unit: 'PER_SECOND',
+      baseRateUsd: 0.133,
+      resolutionMultipliers: { '480p': 0.5, '720p': 1, '1080p': 2 },
+      billsInputVideoDuration: true,
+      inputVideoDurationWeight: 0.6,
+      providerRates: {
+        // WaveSpeedAI (-5% current rate; list 480p=$0.07/s, 720p=$0.14/s, 1080p=$0.28/s; ref video at 60%)
+        wavespeed: {
+          perSecWithoutRefVideo: { '480p': 0.0665, '720p': 0.133, '1080p': 0.266 },
+          perSecWithRefVideo: { '480p': 0.0665, '720p': 0.133, '1080p': 0.266 },
+        },
+        // Kie.ai (480P=13.6cr=$0.068/s, 720P=28cr=$0.14/s, 1080P=56cr=$0.28/s; ref video at 60%)
+        kie: {
+          perSecWithoutRefVideo: { '480p': 0.068, '720p': 0.14, '1080p': 0.28 },
+          perSecWithRefVideo: { '480p': 0.068, '720p': 0.14, '1080p': 0.28 },
+        },
+      },
+    },
+  },
+  {
+    key: 'happywan-edit',
+    label: 'HappyWan Video Edit',
+    vendor: 'Alibaba',
+    kind: 'VIDEO',
+    tier: 'SPECIALIZED',
+    description:
+      'Direct video-to-video editing up to 45s guided by up to 50 reference images, preserving original pacing & optional original audio.',
+    wavespeed: {
+      endpoint: 'alibaba/happywan/video-edit',
+      imageInputField: 'reference_images',
+      videoInputField: 'video',
+      omitDuration: true,
+      omitAspectRatio: true,
+    },
+    kie: {
+      model: 'happywan/video',
+      imageInputField: 'reference_image_urls',
+      videoInputField: 'reference_video_urls',
+      audioInputField: 'audio',
+      omniReferenceTaskType: 'edit',
+      referenceTaskTypeField: 'reference_task_type',
+      resolutionFormat: 'UPPER',
+      durationAsNumber: true,
+    },
+    capabilities: {
+      maxReferenceImages: 50,
+      maxReferenceVideos: 1,
+      minDurationSec: 2,
+      maxDurationSec: 45,
+      maxInputVideoSec: 45,
+      aspectRatios: ['9:16', '16:9', '1:1', '3:4', '4:3', '21:9'],
+      resolutions: ['480p', '720p', '1080p'],
+      defaultResolution: '720p',
+      supportsAudio: true,
+      supportsDraftMode: false,
+      usesAtMentionTokens: false,
+    },
+    pricing: {
+      unit: 'PER_SECOND',
+      baseRateUsd: 0.095,
+      resolutionMultipliers: { '480p': 0.5, '720p': 1, '1080p': 2 },
+      billsInputVideoDuration: true,
+      providerRates: {
+        // WaveSpeedAI (input + output both billed at input duration: 480p=$0.0475/s, 720p=$0.095/s, 1080p=$0.19/s)
+        wavespeed: {
+          perSecWithoutRefVideo: { '480p': 0.0475, '720p': 0.095, '1080p': 0.19 },
+          perSecWithRefVideo: { '480p': 0.0475, '720p': 0.095, '1080p': 0.19 },
+        },
+        // Kie.ai (480P=10cr=$0.05/s, 720P=20cr=$0.10/s, 1080P=40cr=$0.20/s)
+        kie: {
+          perSecWithoutRefVideo: { '480p': 0.05, '720p': 0.1, '1080p': 0.2 },
+          perSecWithRefVideo: { '480p': 0.05, '720p': 0.1, '1080p': 0.2 },
+        },
+      },
+    },
+  },
 ];
 
 export const getStudioModelSpec = (modelKey: string): StudioModelSpec | null =>
@@ -594,12 +763,14 @@ export const computeBilledVideoSeconds = (params: {
   const minFloor = params.spec.pricing.minRefVideoRatioOfOutput
     ? Math.ceil(outputSec * params.spec.pricing.minRefVideoRatioOfOutput)
     : 0;
-  const billedRefSec = Math.max(normalizedRef, minFloor);
+  const refWeight = params.spec.pricing.inputVideoDurationWeight ?? 1;
+  const billedRefSec =
+    Math.round(Math.max(normalizedRef, minFloor) * refWeight * 100) / 100;
 
   return {
     outputSec,
     billedRefSec,
-    totalBilledSec: outputSec + billedRefSec,
+    totalBilledSec: Math.round((outputSec + billedRefSec) * 100) / 100,
     hasRefVideo: true,
   };
 };

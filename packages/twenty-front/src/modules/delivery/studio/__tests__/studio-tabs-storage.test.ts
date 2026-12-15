@@ -1,5 +1,6 @@
 import {
   estimateModelCostUsd,
+  estimateModelCredits,
   formatUsdEstimate,
   type StudioModelSpecDTO,
 } from '@/delivery/studio/delivery-studio.types';
@@ -179,5 +180,67 @@ describe('studio-tabs-storage & cost helpers', () => {
         estimateModelCostUsd(backendCatalogModel, { resolution: '4K', count: 1 }),
       ),
     ).toBe('$0.10');
+
+    const happywanPrime: StudioModelSpecDTO = {
+      key: 'happywan-prime',
+      label: 'HappyWan Prime (Fast)',
+      vendor: 'Alibaba',
+      kind: 'VIDEO',
+      tier: 'FAST',
+      capabilities: {
+        maxReferenceImages: 50,
+        maxReferenceVideos: 10,
+        minDurationSec: 2,
+        maxDurationSec: 45,
+        maxInputVideoSec: 45,
+        resolutions: ['480p', '720p', '1080p'],
+        defaultResolution: '720p',
+      },
+      pricing: {
+        unit: 'PER_SECOND',
+        baseRateUsd: 0.133,
+        baseRateCredits: 1.33,
+        billsInputVideoDuration: true,
+        inputVideoDurationWeight: 0.6,
+        providerRates: {
+          wavespeed: {
+            perSecWithRefVideo: { '480p': 0.0665, '720p': 0.133, '1080p': 0.266 },
+          },
+          kie: {
+            perSecWithRefVideo: { '480p': 0.068, '720p': 0.14, '1080p': 0.28 },
+          },
+        },
+        providerCreditRates: {
+          wavespeed: {
+            perSecWithRefVideo: { '480p': 0.665, '720p': 1.33, '1080p': 2.66 },
+          },
+        },
+      },
+    };
+    // 5s ref * 60% (= 3s) + 5s output = 8 billed seconds
+    expect(
+      estimateModelCostUsd(happywanPrime, {
+        resolution: '720p',
+        durationSec: 5,
+        referenceVideoDurationSec: 5,
+        provider: 'wavespeed',
+      }),
+    ).toBeCloseTo(1.064, 4);
+    expect(
+      estimateModelCostUsd(happywanPrime, {
+        resolution: '720p',
+        durationSec: 5,
+        referenceVideoDurationSec: 5,
+        provider: 'kie',
+      }),
+    ).toBeCloseTo(1.12, 4);
+    expect(
+      estimateModelCredits(happywanPrime, {
+        resolution: '720p',
+        durationSec: 5,
+        referenceVideoDurationSec: 5,
+        provider: 'wavespeed',
+      }),
+    ).toBeCloseTo(10.64, 2);
   });
 });
