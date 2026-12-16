@@ -1478,7 +1478,7 @@ export const DeliveryStudioHooksStage = ({
       setAwaitingDriveRefresh(true);
       const timer = window.setInterval(() => {
         void refetchHookProject();
-      }, 3000);
+      }, 1500);
       return () => window.clearInterval(timer);
     }
     if (awaitingDriveRefresh && deliverableDriveStatus === 'SYNCED') {

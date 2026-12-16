@@ -5867,38 +5867,40 @@ export class DeliveryStudioService {
       .getRepository(WorkspaceEntity)
       .findOneBy({ id: id.workspaceId });
     if (workspace) {
-      for (let idx = 0; idx < input.hooks.length; idx++) {
-        const dataUrl = input.hooks[idx]?.overlayPngDataUrl;
-        const targetVar = savedProject.variations[idx];
-        if (!dataUrl || !targetVar) continue;
-        const match = /^data:image\/png;base64,([A-Za-z0-9+/=]+)$/.exec(
-          dataUrl.trim(),
-        );
-        if (!match) continue;
-        const pngBuf = Buffer.from(match[1], 'base64');
-        if (pngBuf.length === 0 || pngBuf.length > 20 * 1024 * 1024) continue;
-        const tmpFile = path.join(
-          os.tmpdir(),
-          `otogrow-studio-overlay-${targetVar.id}-${v4().slice(0, 8)}.png`,
-        );
-        try {
-          await fs.writeFile(tmpFile, pngBuf);
-          await this.videoHooks.saveVariationOverlayPng(
-            workspace,
-            id.memberId,
-            id.userWorkspaceId,
-            targetVar.id,
-            tmpFile,
-            pngBuf.length,
+      await Promise.all(
+        input.hooks.map(async (hook, idx) => {
+          const dataUrl = hook?.overlayPngDataUrl;
+          const targetVar = savedProject.variations[idx];
+          if (!dataUrl || !targetVar) return;
+          const match = /^data:image\/png;base64,([A-Za-z0-9+/=]+)$/.exec(
+            dataUrl.trim(),
           );
-        } catch (err) {
-          this.logger.warn(
-            `Could not save Canvas PNG overlay for variation ${targetVar.id}: ${err instanceof Error ? err.message : String(err)}`,
+          if (!match) return;
+          const pngBuf = Buffer.from(match[1], 'base64');
+          if (pngBuf.length === 0 || pngBuf.length > 20 * 1024 * 1024) return;
+          const tmpFile = path.join(
+            os.tmpdir(),
+            `otogrow-studio-overlay-${targetVar.id}-${v4().slice(0, 8)}.png`,
           );
-        } finally {
-          await fs.rm(tmpFile, { force: true }).catch(() => undefined);
-        }
-      }
+          try {
+            await fs.writeFile(tmpFile, pngBuf);
+            await this.videoHooks.saveVariationOverlayPng(
+              workspace,
+              id.memberId,
+              id.userWorkspaceId,
+              targetVar.id,
+              tmpFile,
+              pngBuf.length,
+            );
+          } catch (err) {
+            this.logger.warn(
+              `Could not save Canvas PNG overlay for variation ${targetVar.id}: ${err instanceof Error ? err.message : String(err)}`,
+            );
+          } finally {
+            await fs.rm(tmpFile, { force: true }).catch(() => undefined);
+          }
+        }),
+      );
     }
 
     // Queue FFmpeg renders — DeliveryVideoHooksService triggers ONE complete Drive sync once all variations finish rendering

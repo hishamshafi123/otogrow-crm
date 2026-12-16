@@ -3110,10 +3110,13 @@ export class DeliveryDriveService {
         }
       };
 
-      // Step 1: Upload ALL ready variations as 1.mp4, 2.mp4, ... into itemFolder
+      // Step 1: Upload ALL ready variations as 1.mp4, 2.mp4, ... into itemFolder with bounded concurrency
+      const VARIATION_UPLOAD_CONCURRENCY = 3;
       let syncedVariationCount = 0;
       const uploadErrors: string[] = [];
-      for (const variation of readyVariations) {
+      const uploadVariation = async (
+        variation: DeliveryVideoHookVariationEntity,
+      ) => {
         const varFileName = formatDriveVariationFilename(
           variation.variationNumber,
           'video/mp4',
@@ -3130,7 +3133,7 @@ export class DeliveryDriveService {
             itemFolder.id,
           );
           syncedVariationCount += 1;
-          continue;
+          return;
         }
 
         if (!variation.outputStorageKey) {
@@ -3140,7 +3143,7 @@ export class DeliveryDriveService {
             { driveSyncStatus: 'FAILED', driveSyncError: msg },
           );
           uploadErrors.push(msg);
-          continue;
+          return;
         }
 
         await variationRepo.update(
@@ -3184,6 +3187,18 @@ export class DeliveryDriveService {
           );
           uploadErrors.push(`#${variation.variationNumber}: ${msg}`);
         }
+      };
+
+      for (
+        let batchStart = 0;
+        batchStart < readyVariations.length;
+        batchStart += VARIATION_UPLOAD_CONCURRENCY
+      ) {
+        await Promise.all(
+          readyVariations
+            .slice(batchStart, batchStart + VARIATION_UPLOAD_CONCURRENCY)
+            .map((variation) => uploadVariation(variation)),
+        );
       }
 
       // Step 2: Upload original.mp4 into the same itemFolder (never leaving only original outside)

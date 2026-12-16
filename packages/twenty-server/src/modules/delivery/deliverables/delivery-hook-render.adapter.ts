@@ -19,9 +19,175 @@ const execFileAsync = promisify(execFile);
 
 const MAX_RENDER_TIMEOUT_MS = 9 * 60 * 1000; // 9 minutes (fits inside 10m BullMQ lockDuration)
 const MAX_PROXY_BYTES = 6 * 1024 * 1024; // 6 MiB low-RAM proxy ceiling for Gemini multimodal analysis
+const OVERLAY_FADE_FPS = 25;
+const HOOK_VIDEO_CRF = '18';
+const HOOK_VIDEO_PRESET = 'veryfast';
 
 type SharpFactory = (input: Buffer) => {
   png: () => { toFile: (outputPath: string) => Promise<unknown> };
+};
+
+export type HookRenderFfmpegArgsParams = {
+  inputVideoPath: string;
+  overlayPngPath: string;
+  outputVideoPath: string;
+  width: number;
+  height: number;
+  overlayDimensions?: { width: number; height: number } | null;
+  timing: ReturnType<typeof computeSafeFadeTimings>;
+  sourceMeta: DeliverableMediaMeta;
+};
+
+// Reads PNG IHDR dimensions directly so FFmpeg can skip per-frame scaling when the canvas PNG already matches video size.
+export const readPngDimensions = async (
+  filePath: string,
+): Promise<{ width: number; height: number } | null> => {
+  try {
+    const handle = await fs.open(filePath, 'r');
+    try {
+      const header = Buffer.alloc(24);
+      const { bytesRead } = await handle.read(header, 0, 24, 0);
+      if (bytesRead < 24) return null;
+      if (
+        header[0] !== 0x89 ||
+        header[1] !== 0x50 ||
+        header[2] !== 0x4e ||
+        header[3] !== 0x47 ||
+        header.subarray(12, 16).toString('ascii') !== 'IHDR'
+      ) {
+        return null;
+      }
+      const width = header.readUInt32BE(16);
+      const height = header.readUInt32BE(20);
+      if (width <= 0 || height <= 0) return null;
+      return { width, height };
+    } finally {
+      await handle.close();
+    }
+  } catch {
+    return null;
+  }
+};
+
+export const buildHookRenderFfmpegArgs = (
+  params: HookRenderFfmpegArgsParams,
+): string[] => {
+  const { width, height, timing, sourceMeta } = params;
+  const needsScale =
+    !params.overlayDimensions ||
+    params.overlayDimensions.width !== width ||
+    params.overlayDimensions.height !== height;
+  const hasFade = timing.fadeIn > 0.01 || timing.fadeOut > 0.01;
+
+  // Prepare the static PNG once before looping so FFmpeg never re-decodes or re-scales the overlay on every video frame.
+  const overlayFilters: string[] = [];
+  if (needsScale) {
+    overlayFilters.push(`scale=${width}:${height}:flags=lanczos`);
+  }
+  overlayFilters.push('format=rgba');
+
+  let overlayInputArgs: string[];
+  let overlayEofAction: 'repeat' | 'pass';
+
+  if (hasFade) {
+    // Bound the fade loop to the hook window + small buffer; eof_action=pass lets frames after timing.end bypass overlay compositing.
+    const overlayWindowStartSec =
+      timing.start > 0.1
+        ? Number(Math.max(0, timing.start - 0.08).toFixed(2))
+        : 0;
+    const overlayWindowEndSec = Number((timing.end + 0.12).toFixed(2));
+    const windowDurationSec = Math.max(
+      0.2,
+      overlayWindowEndSec - overlayWindowStartSec,
+    );
+    const loopCount = Math.max(
+      1,
+      Math.ceil(windowDurationSec * OVERLAY_FADE_FPS),
+    );
+    const ptsExpr =
+      overlayWindowStartSec > 0
+        ? `N/(${OVERLAY_FADE_FPS}*TB)+${overlayWindowStartSec}/TB`
+        : `N/(${OVERLAY_FADE_FPS}*TB)`;
+
+    overlayFilters.push(
+      `loop=loop=${loopCount}:size=1:start=0`,
+      `setpts=${ptsExpr}`,
+    );
+    if (timing.fadeIn > 0.01) {
+      overlayFilters.push(
+        `fade=t=in:st=${timing.start}:d=${timing.fadeIn}:alpha=1`,
+      );
+    }
+    if (timing.fadeOut > 0.01) {
+      overlayFilters.push(
+        `fade=t=out:st=${timing.fadeOutStart}:d=${timing.fadeOut}:alpha=1`,
+      );
+    }
+    overlayInputArgs = [
+      '-framerate',
+      String(OVERLAY_FADE_FPS),
+      '-i',
+      params.overlayPngPath,
+    ];
+    overlayEofAction = 'pass';
+  } else {
+    overlayInputArgs = ['-i', params.overlayPngPath];
+    overlayEofAction = 'repeat';
+  }
+
+  const filterComplex = `[1:v]${overlayFilters.join(',')}[ov];[0:v][ov]overlay=0:0:enable='between(t,${timing.start},${timing.end})':eof_action=${overlayEofAction}[v]`;
+
+  const colorArgs: string[] = [];
+  if (sourceMeta.colorPrimaries === 'bt709') {
+    colorArgs.push('-color_primaries', 'bt709');
+  }
+  if (sourceMeta.colorTransfer === 'bt709') {
+    colorArgs.push('-color_trc', 'bt709');
+  }
+  if (sourceMeta.colorSpace === 'bt709') {
+    colorArgs.push('-colorspace', 'bt709');
+  }
+
+  const hasAudio = Boolean(sourceMeta.audioCodec);
+  const audioCodecLower = (sourceMeta.audioCodec ?? '').toLowerCase();
+  const mp4CopyableAudio = new Set(['aac', 'mp3', 'ac3', 'eac3', 'alac']);
+  const audioArgs = !hasAudio
+    ? ['-an']
+    : mp4CopyableAudio.has(audioCodecLower)
+      ? ['-map', '0:a:0?', '-c:a', 'copy']
+      : ['-map', '0:a:0?', '-c:a', 'aac', '-b:a', '192k'];
+
+  return [
+    '-nostdin',
+    '-hide_banner',
+    '-y',
+    '-loglevel',
+    'error',
+    '-progress',
+    'pipe:1',
+    '-i',
+    params.inputVideoPath,
+    ...overlayInputArgs,
+    '-filter_complex',
+    filterComplex,
+    '-map',
+    '[v]',
+    ...audioArgs,
+    '-c:v',
+    'libx264',
+    '-crf',
+    HOOK_VIDEO_CRF,
+    '-preset',
+    HOOK_VIDEO_PRESET,
+    '-profile:v',
+    'high',
+    '-pix_fmt',
+    'yuv420p',
+    ...colorArgs,
+    '-movflags',
+    '+faststart',
+    params.outputVideoPath,
+  ];
 };
 
 @Injectable()
@@ -110,10 +276,12 @@ export class DeliveryHookRenderAdapter {
     mediaMeta: DeliverableMediaMeta;
     thumbnailCreated: boolean;
   }> {
-    const sourceMeta =
+    const [sourceMeta, overlayDimensions] = await Promise.all([
       params.mediaMeta?.width && params.mediaMeta?.height
-        ? params.mediaMeta
-        : await this.probe.probeMedia(params.inputVideoPath);
+        ? Promise.resolve(params.mediaMeta)
+        : this.probe.probeMedia(params.inputVideoPath),
+      readPngDimensions(params.overlayPngPath),
+    ]);
 
     const width = sourceMeta.width ?? 1080;
     const height = sourceMeta.height ?? 1920;
@@ -127,78 +295,16 @@ export class DeliveryHookRenderAdapter {
       videoDurationSec: durationSec > 0 ? durationSec : undefined,
     });
 
-    // Build fade filter chain on the transparent RGBA PNG overlay so it fades smoothly in & out without touching video fidelity
-    const overlayFilters: string[] = [
-      `scale=${width}:${height}:flags=lanczos`,
-      'format=rgba',
-    ];
-    if (timing.fadeIn > 0.01) {
-      overlayFilters.push(
-        `fade=t=in:st=${timing.start}:d=${timing.fadeIn}:alpha=1`,
-      );
-    }
-    if (timing.fadeOut > 0.01) {
-      overlayFilters.push(
-        `fade=t=out:st=${timing.fadeOutStart}:d=${timing.fadeOut}:alpha=1`,
-      );
-    }
-
-    const filterComplex = `[1:v]${overlayFilters.join(',')}[ov];[0:v][ov]overlay=0:0:enable='between(t,${timing.start},${timing.end})':shortest=1[v]`;
-
-    const colorArgs: string[] = [];
-    if (sourceMeta.colorPrimaries === 'bt709') {
-      colorArgs.push('-color_primaries', 'bt709');
-    }
-    if (sourceMeta.colorTransfer === 'bt709') {
-      colorArgs.push('-color_trc', 'bt709');
-    }
-    if (sourceMeta.colorSpace === 'bt709') {
-      colorArgs.push('-colorspace', 'bt709');
-    }
-
-    const hasAudio = Boolean(sourceMeta.audioCodec);
-    const audioCodecLower = (sourceMeta.audioCodec ?? '').toLowerCase();
-    const mp4CopyableAudio = new Set(['aac', 'mp3', 'ac3', 'eac3', 'alac']);
-    const audioArgs = !hasAudio
-      ? ['-an']
-      : mp4CopyableAudio.has(audioCodecLower)
-        ? ['-map', '0:a:0?', '-c:a', 'copy']
-        : ['-map', '0:a:0?', '-c:a', 'aac', '-b:a', '192k'];
-
-    const args: string[] = [
-      '-nostdin',
-      '-hide_banner',
-      '-y',
-      '-loglevel',
-      'error',
-      '-progress',
-      'pipe:1',
-      '-i',
-      params.inputVideoPath,
-      '-loop',
-      '1',
-      '-i',
-      params.overlayPngPath,
-      '-filter_complex',
-      filterComplex,
-      '-map',
-      '[v]',
-      ...audioArgs,
-      '-c:v',
-      'libx264',
-      '-crf',
-      '15',
-      '-preset',
-      'slow',
-      '-profile:v',
-      'high',
-      '-pix_fmt',
-      'yuv420p',
-      ...colorArgs,
-      '-movflags',
-      '+faststart',
-      params.outputVideoPath,
-    ];
+    const args = buildHookRenderFfmpegArgs({
+      inputVideoPath: params.inputVideoPath,
+      overlayPngPath: params.overlayPngPath,
+      outputVideoPath: params.outputVideoPath,
+      width,
+      height,
+      overlayDimensions,
+      timing,
+      sourceMeta,
+    });
 
     await this.runFfmpegWithProgress(args, durationSec, params.onProgress);
 
@@ -207,18 +313,19 @@ export class DeliveryHookRenderAdapter {
       throw new Error('FFmpeg produced an empty rendered video file.');
     }
 
-    const outputMediaMeta = await this.probe.probeMedia(params.outputVideoPath);
-
-    // Extract thumbnail mid-hook so managers & clients immediately see the hook on the video card!
+    // Extract thumbnail mid-hook in parallel with output probing so managers & clients immediately see the hook on the video card
     const thumbSeekSec = Math.min(
       Math.max(timing.start + (timing.end - timing.start) * 0.45, 0.2),
-      Math.max(0.2, (outputMediaMeta.durationSec ?? durationSec ?? 1) - 0.1),
+      Math.max(0.2, (durationSec > 0 ? durationSec : timing.end) - 0.1),
     );
-    const thumbnailCreated = await this.extractHookFrameThumbnail(
-      params.outputVideoPath,
-      params.outputThumbnailPath,
-      thumbSeekSec,
-    );
+    const [outputMediaMeta, thumbnailCreated] = await Promise.all([
+      this.probe.probeMedia(params.outputVideoPath),
+      this.extractHookFrameThumbnail(
+        params.outputVideoPath,
+        params.outputThumbnailPath,
+        thumbSeekSec,
+      ),
+    ]);
 
     return {
       sizeBytes: outStats.size,

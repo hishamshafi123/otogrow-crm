@@ -1563,25 +1563,24 @@ export class DeliveryVideoHooksService {
       const outputVideoPath = path.join(tempDir, 'rendered.mp4');
       const outputThumbPath = path.join(tempDir, 'thumb.jpg');
 
-      await this.rehydrateMasterVideoToPath(
-        workspaceId,
-        deliverable,
-        sourcePath,
-      );
-
-      let hasOverlayPng = false;
-      if (variation.overlayPngStorageKey) {
+      const fetchOverlayPng = async (): Promise<boolean> => {
+        if (!variation.overlayPngStorageKey) return false;
         try {
           const pngStream = await driver.readFile({
             filePath: variation.overlayPngStorageKey,
           });
           await pipeline(pngStream, createWriteStream(overlayPath));
           const stats = await fs.stat(overlayPath).catch(() => null);
-          hasOverlayPng = Boolean(stats && stats.size > 0);
+          return Boolean(stats && stats.size > 0);
         } catch {
-          hasOverlayPng = false;
+          return false;
         }
-      }
+      };
+
+      const [, hasOverlayPng] = await Promise.all([
+        this.rehydrateMasterVideoToPath(workspaceId, deliverable, sourcePath),
+        fetchOverlayPng(),
+      ]);
 
       if (!hasOverlayPng) {
         await this.renderAdapter.renderSvgOverlayToPng({
@@ -1620,23 +1619,22 @@ export class DeliveryVideoHooksService {
         ? `${workspaceId}/delivery-deliverables/${deliverable.companyId}/hooks/${variation.id}-${fileToken}.thumb.jpg`
         : null;
 
-      await driver.writeFileStream({
-        filePath: outputKey,
-        stream: createReadStream(outputVideoPath),
-        mimeType: 'video/mp4',
-      });
-
-      if (thumbKey) {
-        try {
-          await driver.writeFileStream({
-            filePath: thumbKey,
-            stream: createReadStream(outputThumbPath),
-            mimeType: 'image/jpeg',
-          });
-        } catch {
-          // Thumbnail failure should not fail the rendered MP4
-        }
-      }
+      await Promise.all([
+        driver.writeFileStream({
+          filePath: outputKey,
+          stream: createReadStream(outputVideoPath),
+          mimeType: 'video/mp4',
+        }),
+        thumbKey
+          ? driver
+              .writeFileStream({
+                filePath: thumbKey,
+                stream: createReadStream(outputThumbPath),
+                mimeType: 'image/jpeg',
+              })
+              .catch(() => undefined)
+          : Promise.resolve(),
+      ]);
 
       let commitResult: {
         committed: boolean;

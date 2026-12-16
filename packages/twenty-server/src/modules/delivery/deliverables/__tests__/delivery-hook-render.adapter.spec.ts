@@ -3,7 +3,11 @@ import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { promisify } from 'node:util';
-import { DeliveryHookRenderAdapter } from 'src/modules/delivery/deliverables/delivery-hook-render.adapter';
+import {
+  buildHookRenderFfmpegArgs,
+  DeliveryHookRenderAdapter,
+  readPngDimensions,
+} from 'src/modules/delivery/deliverables/delivery-hook-render.adapter';
 import { DeliveryMediaProbeService } from 'src/modules/delivery/deliverables/delivery-media-probe.service';
 import {
   buildHookOverlaySvg,
@@ -101,6 +105,138 @@ describe('DeliveryVideoHooks policy & DeliveryHookRenderAdapter', () => {
       expect(Number(wideRectMatch?.[1])).toBe(
         Math.round((1080 - wideBoxWidth) / 2),
       );
+    });
+  });
+
+  describe('FFmpeg render arg optimization & PNG dimension detection', () => {
+    it('reads PNG IHDR dimensions without invoking ffprobe', async () => {
+      const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'otogrow-png-hdr-'));
+      try {
+        const pngPath = path.join(dir, 'sample.png');
+        const buf = Buffer.alloc(24);
+        Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(
+          buf,
+          0,
+        );
+        buf.writeUInt32BE(13, 8);
+        buf.write('IHDR', 12, 'ascii');
+        buf.writeUInt32BE(1080, 16);
+        buf.writeUInt32BE(1920, 20);
+        await fs.writeFile(pngPath, buf);
+
+        await expect(readPngDimensions(pngPath)).resolves.toEqual({
+          width: 1080,
+          height: 1920,
+        });
+
+        const invalidPath = path.join(dir, 'not-a-png.bin');
+        await fs.writeFile(invalidPath, Buffer.from('hello world'));
+        await expect(readPngDimensions(invalidPath)).resolves.toBeNull();
+      } finally {
+        await fs
+          .rm(dir, { recursive: true, force: true })
+          .catch(() => undefined);
+      }
+    });
+
+    it('uses veryfast/CRF 18, skips scale when PNG matches video size, and bounds fade loop with eof_action=pass', () => {
+      const timing = computeSafeFadeTimings({
+        startSec: 0,
+        endSec: 3.5,
+        fadeInSec: 0.15,
+        fadeOutSec: 0.2,
+        videoDurationSec: 14,
+      });
+      const args = buildHookRenderFfmpegArgs({
+        inputVideoPath: '/tmp/in.mp4',
+        overlayPngPath: '/tmp/ov.png',
+        outputVideoPath: '/tmp/out.mp4',
+        width: 1080,
+        height: 1920,
+        overlayDimensions: { width: 1080, height: 1920 },
+        timing,
+        sourceMeta: {
+          width: 1080,
+          height: 1920,
+          durationSec: 14,
+          audioCodec: 'aac',
+          colorPrimaries: 'bt709',
+          colorTransfer: 'bt709',
+          colorSpace: 'bt709',
+        },
+      });
+
+      expect(args).not.toContain('-loop');
+      expect(args[args.indexOf('-preset') + 1]).toBe('veryfast');
+      expect(args[args.indexOf('-crf') + 1]).toBe('18');
+      expect(args[args.indexOf('-c:a') + 1]).toBe('copy');
+      expect(args).toContain('-color_primaries');
+
+      const filter = args[args.indexOf('-filter_complex') + 1];
+      expect(filter).not.toContain('scale=');
+      expect(filter).toContain('format=rgba,loop=loop=');
+      expect(filter).toContain('setpts=N/(25*TB)');
+      expect(filter).toContain('fade=t=in:st=0:d=0.15:alpha=1');
+      expect(filter).toContain('fade=t=out:st=3.3:d=0.2:alpha=1');
+      expect(filter).toContain(':eof_action=pass[v]');
+      expect(filter).not.toContain('shortest=1');
+    });
+
+    it('scales PNG once before loop when dimensions differ and uses eof_action=repeat when fades are off', () => {
+      const fadeTiming = computeSafeFadeTimings({
+        startSec: 4,
+        endSec: 7.5,
+        fadeInSec: 0.15,
+        fadeOutSec: 0.15,
+        videoDurationSec: 15,
+      });
+      const scaledFadeArgs = buildHookRenderFfmpegArgs({
+        inputVideoPath: '/tmp/in.mp4',
+        overlayPngPath: '/tmp/ov.png',
+        outputVideoPath: '/tmp/out.mp4',
+        width: 1080,
+        height: 1920,
+        overlayDimensions: { width: 720, height: 1280 },
+        timing: fadeTiming,
+        sourceMeta: { width: 1080, height: 1920, durationSec: 15 },
+      });
+      const scaledFadeFilter =
+        scaledFadeArgs[scaledFadeArgs.indexOf('-filter_complex') + 1];
+      expect(
+        scaledFadeFilter.indexOf('scale=1080:1920:flags=lanczos'),
+      ).toBeLessThan(scaledFadeFilter.indexOf('loop=loop='));
+      expect(scaledFadeFilter).toContain('setpts=N/(25*TB)+3.92/TB');
+      expect(scaledFadeArgs).toContain('-an');
+
+      const noFadeTiming = computeSafeFadeTimings({
+        startSec: 0,
+        endSec: 3.5,
+        fadeInSec: 0,
+        fadeOutSec: 0,
+        videoDurationSec: 15,
+      });
+      const noFadeArgs = buildHookRenderFfmpegArgs({
+        inputVideoPath: '/tmp/in.mp4',
+        overlayPngPath: '/tmp/ov.png',
+        outputVideoPath: '/tmp/out.mp4',
+        width: 1080,
+        height: 1920,
+        overlayDimensions: { width: 1080, height: 1920 },
+        timing: noFadeTiming,
+        sourceMeta: {
+          width: 1080,
+          height: 1920,
+          durationSec: 15,
+          audioCodec: 'pcm_s16le',
+        },
+      });
+      const noFadeFilter =
+        noFadeArgs[noFadeArgs.indexOf('-filter_complex') + 1];
+      expect(noFadeArgs).not.toContain('-framerate');
+      expect(noFadeFilter).not.toContain('loop=');
+      expect(noFadeFilter).not.toContain('fade=');
+      expect(noFadeFilter).toContain(':eof_action=repeat[v]');
+      expect(noFadeArgs[noFadeArgs.indexOf('-c:a') + 1]).toBe('aac');
     });
   });
 
