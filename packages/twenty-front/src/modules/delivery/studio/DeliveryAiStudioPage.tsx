@@ -74,6 +74,8 @@ import {
 } from '@/delivery/studio/studio-cast-outfits';
 import { uploadStudioMultipart } from '@/delivery/studio/studio-upload';
 
+// Avoid overflow: clip on a rounded outer shell wrapping <video> / sticky layers;
+// Chromium on macOS can fail its synthesized clip mask and blank the whole interior.
 const StyledShell = styled.div`
   background: ${themeCssVariables.background.primary};
   border: 1px solid ${themeCssVariables.border.color.light};
@@ -81,13 +83,13 @@ const StyledShell = styled.div`
   display: flex;
   flex-direction: column;
   min-height: calc(100vh - 148px);
-  overflow: clip;
 `;
 
 const StyledTopBar = styled.div`
   align-items: center;
   background: ${themeCssVariables.background.secondary};
   border-bottom: 1px solid ${themeCssVariables.border.color.light};
+  border-radius: 13px 13px 0 0;
   display: flex;
   flex-wrap: wrap;
   gap: 10px;
@@ -1230,7 +1232,13 @@ const initials = (name: string) =>
     .map((w) => w[0]?.toUpperCase() ?? '')
     .join('');
 
-export const DeliveryAiStudioPage = () => {
+export const DeliveryAiStudioPage = () => (
+  <DeliveryOperationalPage view="studio">
+    <DeliveryAiStudioWorkspace />
+  </DeliveryOperationalPage>
+);
+
+const DeliveryAiStudioWorkspace = () => {
   const store = useStore();
   const [searchParams, setSearchParams] = useSearchParams();
   const [tabsState, setTabsState] = useState<StudioTabsState>(() =>
@@ -3374,7 +3382,7 @@ export const DeliveryAiStudioPage = () => {
         ];
 
   return (
-    <DeliveryOperationalPage view="studio">
+    <>
       <StyledShell>
         {/* Slim, ultra-clean Top Bar */}
         <StyledTopBar>
@@ -3556,6 +3564,32 @@ export const DeliveryAiStudioPage = () => {
 
         {/* Main Canvas */}
         <StyledCanvas>
+          {workspaceQuery.error && (
+            <div style={{ marginBottom: 16 }}>
+              <StyledMessage
+                role="alert"
+                data-tone="error"
+                style={{
+                  alignItems: 'center',
+                  display: 'flex',
+                  gap: 12,
+                  justifyContent: 'space-between',
+                }}
+              >
+                <span>
+                  Could not load AI Studio workspace:{' '}
+                  {workspaceQuery.error.message || 'Please try again.'}
+                </span>
+                <StyledSubtleBtn
+                  type="button"
+                  onClick={() => void workspaceQuery.refetch()}
+                >
+                  Retry
+                </StyledSubtleBtn>
+              </StyledMessage>
+            </div>
+          )}
+
           {banner && (
             <div style={{ marginBottom: 16 }}>
               <StyledMessage data-tone={banner.tone}>
@@ -3569,6 +3603,8 @@ export const DeliveryAiStudioPage = () => {
               <StyledEmptyState>
                 {workspaceQuery.loading ? (
                   'Loading your clients…'
+                ) : workspaceQuery.error ? (
+                  'Unable to load clients right now. Click Retry above to reconnect.'
                 ) : (
                   <>
                     Add a client in the{' '}
@@ -5344,9 +5380,14 @@ export const DeliveryAiStudioPage = () => {
                           <StyledAssetMedia data-video="true">
                             <video
                               src={studioMediaUrl(vid.mediaPath)}
-                              poster={studioMediaUrl(vid.thumbnailPath)}
+                              poster={
+                                vid.thumbnailPath
+                                  ? studioMediaUrl(vid.thumbnailPath)
+                                  : undefined
+                              }
                               controls
                               playsInline
+                              preload={vid.thumbnailPath ? 'none' : 'metadata'}
                             />
                           </StyledAssetMedia>
                           <StyledAssetFooter>
@@ -5936,6 +5977,6 @@ export const DeliveryAiStudioPage = () => {
           onUpdated={() => void workspaceQuery.refetch()}
         />
       )}
-    </DeliveryOperationalPage>
+    </>
   );
 };

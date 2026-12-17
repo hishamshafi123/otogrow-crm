@@ -243,4 +243,44 @@ describe('studio-tabs-storage & cost helpers', () => {
       }),
     ).toBeCloseTo(10.64, 2);
   });
+
+  it('sanitizes malformed or partial persisted tab drafts without crashing', () => {
+    const storage = createMemoryStorage();
+    storage.setItem(
+      'otogrow.aiStudio.tabs.v1',
+      JSON.stringify({
+        activeTabId: 'broken-tab',
+        tabs: [
+          {
+            id: 'broken-tab',
+            companyId: 'comp-belfort',
+            stage: 'UNKNOWN_STAGE',
+            videoModelKey: null,
+            videoMasterPrompt: null,
+            videoEnvironmentOverride: 123,
+            videoCustomNotes: null,
+            selectedProductAssetIds: null,
+            selectedCharacterAssetIds: 'bad',
+            castOutfitAssignments: ['invalid'],
+            batchRows: [null, { title: 'Row 1' }],
+          },
+          null,
+        ],
+      }),
+    );
+
+    const restored = loadStudioTabsState(storage);
+    expect(restored.tabs).toHaveLength(2);
+    expect(restored.activeTabId).toBe('broken-tab');
+    expect(restored.tabs[0].stage).toBe('CHARACTER_SHEET');
+    expect(restored.tabs[0].videoModelKey).toBe('seedance-2.5');
+    expect(restored.tabs[0].videoMasterPrompt).toBe('');
+    expect(restored.tabs[0].videoEnvironmentOverride).toBe('');
+    expect(restored.tabs[0].videoCustomNotes).toBe('');
+    expect(restored.tabs[0].selectedProductAssetIds).toEqual([]);
+    expect(restored.tabs[0].selectedCharacterAssetIds).toEqual([]);
+    expect(restored.tabs[0].castOutfitAssignments).toEqual({});
+    expect(restored.tabs[0].batchRows).toHaveLength(1);
+    expect(restored.tabs[0].batchRows[0].title).toBe('Row 1');
+  });
 });

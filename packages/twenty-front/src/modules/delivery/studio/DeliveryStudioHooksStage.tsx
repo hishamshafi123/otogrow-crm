@@ -2430,9 +2430,14 @@ export const DeliveryStudioHooksStage = ({
           >
             <video
               src={studioMediaUrl(selectedVideo.mediaPath)}
-              poster={studioMediaUrl(selectedVideo.thumbnailPath)}
+              poster={
+                selectedVideo.thumbnailPath
+                  ? studioMediaUrl(selectedVideo.thumbnailPath)
+                  : undefined
+              }
               controls
               playsInline
+              preload="metadata"
               onPlay={() => setIsPlaying(true)}
               onPause={() => setIsPlaying(false)}
               onTimeUpdate={(e) =>

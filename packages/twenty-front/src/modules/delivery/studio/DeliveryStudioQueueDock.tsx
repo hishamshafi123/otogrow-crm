@@ -17,6 +17,7 @@ import { StyledDeliveryButton } from '@/delivery/deliveryStyles';
 
 const StyledDock = styled.div`
   background: ${themeCssVariables.background.secondary};
+  border-radius: 0 0 13px 13px;
   border-top: 1px solid ${themeCssVariables.border.color.medium};
   display: flex;
   flex-direction: column;

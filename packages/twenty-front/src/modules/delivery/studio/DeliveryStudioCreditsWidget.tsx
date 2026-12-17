@@ -127,7 +127,7 @@ export const DeliveryStudioCreditsWidget = () => {
           ? 'Soft credit tracking active — you can keep generating; balance is tracked for admin review.'
           : 'AI Studio credit balance. Click to open AI Studio.'
       }
-      onClick={() => navigate('/delivery?view=ai-studio')}
+      onClick={() => navigate('/delivery?view=studio')}
     >
       <StyledTopRow>
         <StyledLabel>

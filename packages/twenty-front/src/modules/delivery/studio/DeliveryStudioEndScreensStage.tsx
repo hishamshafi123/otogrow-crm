@@ -1612,7 +1612,7 @@ export const DeliveryStudioEndScreensStage = ({
                           muted
                           loop
                           playsInline
-                          preload="metadata"
+                          preload={vid.thumbnailPath ? 'none' : 'metadata'}
                           onMouseEnter={(e) => {
                             void e.currentTarget.play().catch(() => undefined);
                           }}
@@ -1988,7 +1988,7 @@ export const DeliveryStudioEndScreensStage = ({
                       }
                       controls
                       playsInline
-                      preload="metadata"
+                      preload={clip.thumbnailPath ? 'none' : 'metadata'}
                     />
                     {clip.mediaMeta?.durationSec ? (
                       <StyledDurationTag>
